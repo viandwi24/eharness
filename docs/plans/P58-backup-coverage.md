@@ -16,9 +16,9 @@ through the real app, exports, imports into a fresh instance and compares entity
 |---|---|---|
 | (a) `zip` | Restorable through the workspace zip import (an entity document, rows in `data/<table>/`, the encrypted secrets file, or library files). The database snapshot has it too. | 51 |
 | (b) `snapshot` | Covered only by the database snapshot: restore it with "Restore whole database". | 21 |
-| (c) `derived` | Derived, cache or ephemeral: nothing to back up (the reason is in the table below). | 20 |
+| (c) `derived` | Derived, cache or ephemeral: nothing to back up (the reason is in the table below). | 23 |
 
-Total: 92 tables (the 90 drizzle tables plus two SQLite
+Total: 95 tables (the 93 drizzle tables plus two SQLite
 bookkeeping tables).
 
 ## The coverage map
@@ -138,6 +138,9 @@ bookkeeping tables).
 | `tgu_leases` | Telegram account lease | which instance runs the account now; a restored lease would be a stale claim |
 | `turn_retries` | Turn retry queue | a retry of a turn in flight; stale after a restore |
 | `workspaces` | Workspace row of the first design | never written by any code today (the workspace id is a constant); the settings hold the workspace |
+| `session_warm_tools` | Tools a session loads up front | computed again for a new session from the tool usage |
+| `provider_health` | Health of each provider profile | rebuilt from the next model calls and probes |
+| `provider_pauses` | Routines paused by a provider outage | kept only until the provider is healthy again; a restored routine stays paused until resumed |
 
 ## How the zip carries it
 

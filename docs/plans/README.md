@@ -2,7 +2,8 @@
 
 Goal of this board: ship **eharness 0.1.0** — the skeleton described in `docs/specs/*` — and the
 releases after it (P9–P12: 0.3.0; P13–P20: 0.4.0; P21–P29: 0.5.0; P30–P31: 0.6.0 and 0.7.0;
-P33–P39: 0.8.0, published 2026-10-11; P40–P48 and later fixes: pending, 0.9.0 next, see [roadmap.md](roadmap.md#090-next)).
+P33–P39: 0.8.0, published 2026-10-11; P40–P61 and fixes: 0.9.0; P62: 0.10.0 and 0.11.0; P63: 0.13.0;
+P64: 0.14.0, published with 0.14.1; next: see [roadmap.md](roadmap.md)).
 
 Status legend: `todo` · `in progress` · `blocked` · `review` · `done`.
 Update this table in the same commit that changes a phase's status.
