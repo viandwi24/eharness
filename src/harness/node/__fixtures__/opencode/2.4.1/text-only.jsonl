@@ -1,0 +1,3 @@
+{"type":"step_start","timestamp":1700000002105,"sessionID":"ses_SESSION001","part":{"id":"prt_PART004","sessionID":"ses_SESSION001","messageID":"msg_MESSAGE002","type":"step-start"}}
+{"type":"text","timestamp":1700000002741,"sessionID":"ses_SESSION001","part":{"id":"prt_PART005","sessionID":"ses_SESSION001","messageID":"msg_MESSAGE002","type":"text","text":"The secret word is **banana**.","time":{"start":1700000002734,"end":1700000002741}}}
+{"type":"step_finish","timestamp":1700000002743,"sessionID":"ses_SESSION001","part":{"id":"prt_PART006","sessionID":"ses_SESSION001","messageID":"msg_MESSAGE002","type":"step-finish","reason":"stop","cost":0,"tokens":{"input":45,"output":19,"reasoning":9,"cache":{"read":6144,"write":0}}}}

@@ -4,6 +4,8 @@ import {
   defineHarnessRuntime,
   extraArgsProblem,
   matchesReservedFlag,
+  opencodeAsset,
+  opencodeFallbackAsset,
 } from './runtimes.ts'
 import type { HarnessProfileSettings, HarnessRuntimeDefinition } from './types.ts'
 
@@ -38,6 +40,7 @@ describe('builtin runtimes: environment builders', () => {
       'claude-code',
       'codex',
       'antigravity',
+      'opencode',
     ])
   })
 
@@ -123,7 +126,106 @@ describe('builtin runtimes: environment builders', () => {
     expect(def.configFiles(s)).toEqual([])
   })
 
+  test('opencode: isolated dirs, the key goes to the variable of the model provider', () => {
+    const def = byId('opencode')
+    expect(def.package.installer).toBe('github')
+    const s = settings({ version: 'system', model: 'openrouter/openai/gpt-4o-mini' })
+    const env = def.env(s, ctx(s))
+    expect(env).toMatchObject({
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_CONFIG: '/data/profiles/work/opencode/opencode.json',
+      XDG_DATA_HOME: '/data/profiles/work/opencode/data',
+      XDG_CONFIG_HOME: '/data/profiles/work/opencode/config',
+      OPENROUTER_API_KEY: 'sk-test-0123456789',
+    })
+    expect(Object.keys(env)).not.toContain('HOME')
+    const anthropic = settings({ version: 'system', model: 'anthropic/claude-sonnet-4-6' })
+    expect(def.env(anthropic, ctx(anthropic)).ANTHROPIC_API_KEY).toBe('sk-test-0123456789')
+    // a login profile carries no key; a system profile keeps the host's dirs
+    const sys = settings({ version: 'system', authMethod: 'system', apiKey: undefined })
+    const sysEnv = def.env({ ...sys, model: 'openai/gpt-5' }, ctx(sys))
+    expect(sysEnv.XDG_DATA_HOME).toBeUndefined()
+    expect(sysEnv.OPENCODE_CONFIG).toBe('/data/profiles/work/opencode/opencode.json')
+  })
+
+  test('opencode: opencode.json holds the permission map per mode and never a secret', () => {
+    const def = byId('opencode')
+    const perm = (mode: 'read-only' | 'edit' | 'full'): Record<string, unknown> => {
+      const [file] = def.configFiles(
+        settings({ version: 'system', model: 'openai/gpt-5', permissionMode: mode }),
+      )
+      expect(file?.path).toBe('opencode/opencode.json')
+      const json = JSON.parse(file?.content ?? '{}')
+      expect(json.autoupdate).toBe(false)
+      expect(json.share).toBe('disabled')
+      expect(file?.content).not.toContain('sk-test')
+      return json.permission
+    }
+    // Code Mode `execute` and the automation tools (a scheduled shell) are off outside `full`
+    const noCode = { execute: 'deny', 'automation_*': 'deny', 'opencode_*': 'deny' }
+    expect(perm('read-only')).toEqual({
+      edit: 'deny',
+      bash: 'deny',
+      webfetch: 'allow',
+      ...noCode,
+    })
+    expect(perm('edit')).toEqual({ edit: 'allow', bash: 'deny', webfetch: 'allow', ...noCode })
+    expect(perm('full')).toEqual({ edit: 'allow', bash: 'allow', webfetch: 'allow' })
+    const [gw] = def.configFiles(
+      settings({ version: 'system', model: 'openai/gpt-5', baseURL: 'https://gw.example.test' }),
+    )
+    expect(JSON.parse(gw?.content ?? '{}').provider.openai.options.baseURL).toBe(
+      'https://gw.example.test',
+    )
+  })
+
+  test('opencode: the release asset per platform and the baseline fallback', () => {
+    expect(opencodeAsset({ os: 'linux', arch: 'x64', libc: 'glibc' })).toBe(
+      'opencode-linux-x64.tar.gz',
+    )
+    expect(opencodeAsset({ os: 'linux', arch: 'arm64', libc: 'musl' })).toBe(
+      'opencode-linux-arm64-musl.tar.gz',
+    )
+    expect(opencodeAsset({ os: 'darwin', arch: 'arm64' })).toBe('opencode-darwin-arm64.zip')
+    expect(opencodeAsset({ os: 'win32', arch: 'x64' })).toBeUndefined()
+    expect(opencodeFallbackAsset({ os: 'linux', arch: 'x64', libc: 'glibc' })).toBe(
+      'opencode-linux-x64-baseline.tar.gz',
+    )
+    expect(opencodeFallbackAsset({ os: 'linux', arch: 'x64', libc: 'musl' })).toBe(
+      'opencode-linux-x64-baseline-musl.tar.gz',
+    )
+    expect(opencodeFallbackAsset({ os: 'linux', arch: 'arm64', libc: 'glibc' })).toBeUndefined()
+  })
+
+  test('opencode: the gateway base URL is https (or local http) and holds no credentials', () => {
+    const validate = byId('opencode').validate
+    const ok = { model: 'openai/gpt-5', authMethod: 'api-key' as const }
+    const check = (baseURL: string): string[] => validate?.(settings({ ...ok, baseURL })) ?? []
+    expect(check('https://gw.example.test/v1')).toEqual([])
+    expect(check('http://localhost:4000')).toEqual([])
+    expect(check('http://gw.example.test')[0]).toContain('https')
+    expect(check('https://user:pw@gw.example.test')[0]).toContain('credentials')
+    expect(check('not a url')[0]).toContain('valid URL')
+  })
+
+  test('opencode: the model is required as provider/model and an api-key provider must be known', () => {
+    const validate = byId('opencode').validate
+    expect(validate?.(settings({ version: 'system' }))[0]).toMatch(/provider\/model/)
+    expect(validate?.(settings({ version: 'system', model: 'gpt-5' }))[0]).toMatch(
+      /provider\/model/,
+    )
+    expect(validate?.(settings({ version: 'system', model: 'openai/' }))[0]).toMatch(
+      /provider\/model/,
+    )
+    expect(validate?.(settings({ version: 'system', model: 'openrouter/x/y' }))).toEqual([])
+    expect(validate?.(settings({ version: 'system', model: 'acme/m' }))[0]).toMatch(/acme/)
+    expect(
+      validate?.(settings({ version: 'system', model: 'acme/m', authMethod: 'cli-login' })),
+    ).toEqual([])
+  })
+
   test('reserved flags cover what the drivers set', () => {
+    expect(byId('opencode').reservedFlags).toContain('--standalone')
     expect(byId('claude-code').reservedFlags).toContain('--permission-prompts')
     expect(byId('codex').reservedFlags).toContain('--skip-git-repo-check')
     expect(byId('antigravity').reservedFlags).toContain('--mode')

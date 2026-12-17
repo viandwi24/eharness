@@ -1,5 +1,5 @@
 /**
- * `eharness/harness/node`: run Claude Code, Codex and Antigravity for real (Node-only, ADR-0036,
+ * `eharness/harness/node`: run Claude Code, Codex, Antigravity and OpenCode for real (Node-only, ADR-0036,
  * ADR-0075): the npm installer, the CLI drivers, login sessions and the orphan reaper.
  *
  * **Draft:** every symbol of this subpath is experimental and may change in a minor release
@@ -14,6 +14,7 @@ export {
   claudeCodeDriver,
   codexDriver,
   createCliDriver,
+  opencodeDriver,
 } from './node/drivers.ts'
 export {
   type HarnessInstall,

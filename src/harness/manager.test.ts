@@ -80,6 +80,8 @@ describe('harness manager: profiles', () => {
       put({ settings: { ...API, extraArgs: ['--'] } }),
       put({ settings: { ...API, extraArgs: ['--plugin-dir=/x'] } }),
       put({ runtime: 'antigravity', settings: { ...API, version: '1.0.0' } }),
+      // OpenCode needs a provider/model
+      put({ runtime: 'opencode', settings: { ...API, version: 'system' } }),
     ]
     for (const input of bad) {
       const error = await manager.put(input).catch((e) => e)
@@ -100,7 +102,7 @@ describe('harness manager: profiles', () => {
     const { manager } = setup()
     await manager.put(put())
     const d = await manager.describe()
-    expect(d.runtimes.map((r) => r.id)).toEqual(['claude-code', 'codex', 'antigravity'])
+    expect(d.runtimes.map((r) => r.id)).toEqual(['claude-code', 'codex', 'antigravity', 'opencode'])
     expect(JSON.stringify(d.profiles)).not.toContain('sk-test-0123456789')
     expect(d.form.fields.some((f) => f.path === 'apiKey' && f.secret)).toBe(true)
   })

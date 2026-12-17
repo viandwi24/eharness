@@ -13,7 +13,7 @@ import type {
 } from '../providers/index.ts'
 
 /** Id of a runtime (an external agent CLI). */
-export type HarnessRuntimeId = 'claude-code' | 'codex' | 'antigravity' | (string & {})
+export type HarnessRuntimeId = 'claude-code' | 'codex' | 'antigravity' | 'opencode' | (string & {})
 /** How a profile authenticates the CLI. */
 export type HarnessAuthMethod = 'api-key' | 'oauth-token' | 'cli-login' | 'system'
 /** One eharness name per permission level; each driver maps it to the CLI's own flags. */
@@ -63,6 +63,29 @@ export interface HarnessConfigFile {
   content: string
 }
 
+/** The host a CLI archive is picked for. */
+export interface HarnessPlatform {
+  os: 'darwin' | 'linux' | 'win32'
+  arch: 'x64' | 'arm64'
+  /** Linux only. */
+  libc?: 'glibc' | 'musl'
+}
+
+/** Where release archives of a CLI live (spec 37 §6.1). */
+export interface HarnessGithubSource {
+  /** `owner/name`. */
+  repo: string
+  /** The release asset for a platform (`.tar.gz` or `.zip`), or `undefined` when there is none. */
+  asset(platform: HarnessPlatform): string | undefined
+  /**
+   * A second asset for the same platform, installed once when the first dies with `SIGILL` on
+   * verification (an x64 build for CPUs without AVX2). `undefined` when there is none.
+   */
+  fallbackAsset?(platform: HarnessPlatform): string | undefined
+  /** Prepended to a version to get its release tag (`v` for `v2.6.0`). Default none. */
+  tagPrefix?: string
+}
+
 /** What a CLI is: how to find it, authenticate it and isolate its configuration (spec 37 §2). */
 export interface HarnessRuntimeDefinition {
   /** Runtime id (`[a-z][a-z0-9-]{0,31}`). */
@@ -70,7 +93,13 @@ export interface HarnessRuntimeDefinition {
   /** Name shown to people and models. */
   label: string
   /** How versions are found and installed. */
-  package: { npm?: string; binary: string; installer?: 'npm' | 'script' | 'system-only' }
+  package: {
+    npm?: string
+    /** Versions published as GitHub release assets (installer `'github'`). */
+    github?: HarnessGithubSource
+    binary: string
+    installer?: 'npm' | 'script' | 'github' | 'system-only'
+  }
   /** Authentication methods the CLI supports. */
   authMethods: HarnessAuthMethod[]
   /** What the CLI can do: resume a session, report cost, limit turns or budget. */
@@ -87,6 +116,11 @@ export interface HarnessRuntimeDefinition {
   ): Record<string, string>
   /** Files written into the profile dir before a run (settings.json, config.toml). Pure. */
   configFiles(settings: HarnessProfileSettings): HarnessConfigFile[]
+  /**
+   * Problems of the settings that only this runtime knows (for example a required `model`), one
+   * sentence each without a trailing period. Checked when a profile is stored. Pure.
+   */
+  validate?(settings: HarnessProfileSettings): string[]
 }
 
 /** A configured runtime (`kind: 'harness'`, `definitionId` is the runtime id). */

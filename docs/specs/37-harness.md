@@ -7,7 +7,7 @@ ADR-0036). Design: [ADR-0075](../decisions/0075-external-agent-runtimes.md). Pla
 (usage, cost), 20 (subagents: delegation, background), 23 §2–3 (profiles, forms, secrets).
 
 An eharness agent hands a task to an **external agent runtime**: an official coding-agent CLI such
-as Claude Code, Codex or Antigravity, installed at a pinned version and run as a separate process.
+as Claude Code, Codex, Antigravity or OpenCode, installed at a pinned version and run as a separate process.
 The CLI owns its loop, tools and sandbox; eharness owns the profile, the version, the process, the
 progress shown to people, the cost and the resume handle.
 
@@ -26,7 +26,7 @@ agent ── tool delegate_to_<profile> ──► HarnessManager ──► resol
 ```
 
 - **Runtime definition**: what a CLI is (id, label, package, settings schema, capabilities, how to
-  build its environment and config files). Shipped: `claude-code`, `codex`, `antigravity`.
+  build its environment and config files). Shipped: `claude-code`, `codex`, `antigravity`, `opencode`.
 - **Profile**: a configured runtime (`ConfigProfile` with `kind: 'harness'`): pinned version, auth
   method, model, permission mode, limits. Settings may hold secrets (API keys, tokens); store them
   sealed (ADR-0052).
@@ -38,7 +38,7 @@ agent ── tool delegate_to_<profile> ──► HarnessManager ──► resol
 ## 2. Runtime definitions
 
 ```ts
-type HarnessRuntimeId = 'claude-code' | 'codex' | 'antigravity' | (string & {})
+type HarnessRuntimeId = 'claude-code' | 'codex' | 'antigravity' | 'opencode' | (string & {})
 type HarnessAuthMethod = 'api-key' | 'oauth-token' | 'cli-login' | 'system'
 type HarnessPermissionMode = 'read-only' | 'edit' | 'full'
 
@@ -46,7 +46,9 @@ interface HarnessRuntimeDefinition {
   id: HarnessRuntimeId
   label: string
   /** How versions are found and installed. */
-  package: { npm?: string; binary: string; installer?: 'npm' | 'script' | 'system-only' }
+  package: { npm?: string; github?: HarnessGithubSource; binary: string; installer?: 'npm' | 'script' | 'github' | 'system-only' }
+interface HarnessGithubSource { repo: string; asset(platform: HarnessPlatform): string | undefined; tagPrefix?: string }
+interface HarnessPlatform { os: 'darwin' | 'linux' | 'win32'; arch: 'x64' | 'arm64'; libc?: 'glibc' | 'musl' }
   authMethods: HarnessAuthMethod[]
   capabilities: { resume: boolean; costUsd: boolean; maxTurns: boolean; budgetFlag: boolean }
   /** Flags `extraArgs` may not contain (any spelling, see below); the driver sets them. */
@@ -55,6 +57,8 @@ interface HarnessRuntimeDefinition {
   env(settings: HarnessProfileSettings, ctx: { profileDir: string; secrets: HarnessSecrets }): Record<string, string>
   /** Files written into the profile dir before a run (settings.json, config.toml). Pure. */
   configFiles(settings: HarnessProfileSettings): Array<{ path: string; content: string }>
+  /** Problems only this runtime knows (OpenCode: `model` as `provider/model`); checked by `put`. Pure. */
+  validate?(settings: HarnessProfileSettings): string[]
 }
 ```
 
@@ -69,10 +73,10 @@ flags a driver sets, the reserved lists hold the flags that load code or widen a
 `--plugin-dir`, `--agents`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`,
 `--add-dir`, `--settings`, `--mcp-config`; Codex `--oss`, `-c`/`--config`,
 `--dangerously-bypass-approvals-and-sandbox`, `--full-auto`; Antigravity `--dangerously-skip-permissions`,
-`--sandbox`.
+`--sandbox`; OpenCode `--auto`, `--standalone`, `--server`, `--agent`, `--session`, `--model`, `--format`.
 
 `defineHarnessRuntime(def)` validates and returns a definition; `builtinHarnessRuntimes()` returns
-the three shipped ones. Applications may add their own (another CLI) with a matching driver.
+the four shipped ones. Applications may add their own (another CLI) with a matching driver.
 
 ### 2.1 Permission modes
 
@@ -96,7 +100,7 @@ interface HarnessProfileSettings {
   apiKey?: string                    // secret; api-key
   oauthToken?: string                // secret; oauth-token (e.g. `claude setup-token` output)
   baseURL?: string                   // gateway for api-key
-  model?: string
+  model?: string                     // OpenCode: required, `provider/model`
   permissionMode: HarnessPermissionMode
   sandbox?: 'none' | 'os'            // 'os' wraps the CLI in the OS sandbox when available
   allowUnsandboxedFull?: boolean
@@ -284,7 +288,7 @@ usage, costUsd, durationMs, toolCalls }` (`version` is the CLI's real version wh
 ### 6.1 Installer
 
 ```ts
-function nodeHarnessInstaller(options: { root: string; fetch?: typeof fetch; npm?: string; registry?: string; runtimes?: HarnessRuntimeDefinition[]; protocols?: (runtime: string) => HarnessProtocol | undefined; extraDirs?: string[]; timeoutMs?: number; fetchTimeoutMs?: number; maxRegistryBytes?: number }): HarnessInstaller
+function nodeHarnessInstaller(options: { root: string; fetch?: typeof fetch; npm?: string; registry?: string; githubApi?: string; githubToken?: string; platform?: HarnessPlatform; runtimes?: HarnessRuntimeDefinition[]; protocols?: (runtime: string) => HarnessProtocol | undefined; extraDirs?: string[]; timeoutMs?: number; fetchTimeoutMs?: number; maxRegistryBytes?: number }): HarnessInstaller
 interface HarnessInstaller extends HarnessInstallRegistry {
   available(runtime: string): Promise<{ versions: string[]; tags: Record<string, string> }>
   install(runtime: string, version: string, options?: { signal?: AbortSignal; onProgress?: (p: HarnessInstallProgress) => void }): Promise<HarnessInstall>
@@ -293,7 +297,7 @@ interface HarnessInstaller extends HarnessInstallRegistry {
   binary(runtime: string, version: string): Promise<string | undefined>   // from HarnessInstallRegistry
   system(runtime: string): Promise<{ path: string; version: string } | undefined>
 }
-interface HarnessInstall { runtime: string; version: string; path: string; source: 'npm' | 'script' | 'system'; installedAt: number; sizeBytes?: number }
+interface HarnessInstall { runtime: string; version: string; path: string; source: 'npm' | 'script' | 'github' | 'system'; installedAt: number; sizeBytes?: number }
 ```
 
 - npm runtimes install with `npm install --prefix <root>/runtimes/<runtime>/<version>.part
@@ -303,6 +307,33 @@ interface HarnessInstall { runtime: string; version: string; path: string; sourc
   optional dependencies and install scripts, so `--ignore-scripts` would break them. A tag
   (`latest`) is looked up as an own property of the registry's `dist-tags`, must resolve to an
   exact version (anything else is refused) and is never stored.
+- **GitHub releases** (`package.github`, installer `github`; OpenCode 2.x). `available()` lists
+  `GET <githubApi>/repos/<repo>/releases?per_page=50` (default `https://api.github.com`), skips
+  drafts, prereleases and tags without the `tagPrefix`, and answers the versions (tag minus prefix,
+  exact only) with `tags: { latest: <newest> }` (same timeout and size cap as the registry read).
+  `install()` resolves a tag to an exact version, reads `/releases/tags/<prefix><version>`, picks
+  `asset(platform)` (the platform is detected: OS, CPU and, on Linux, glibc or musl through
+  `process.report`, then `/lib` and `/usr/lib` `ld-musl-*` files and `ldd --version` output (5 s,
+  explicit environment); none for Windows yet) and **requires a sha256**: the asset's `digest:
+  "sha256:<hex>"`, else the line of a `SHA256SUMS` asset (the first match wins; two different
+  digests for the asset refuse the install), else the install is refused. Download URLs must be
+  https (http only for localhost, also after redirects). The digest is integrity, not authenticity:
+  it comes from the same release that serves the file. `available()` reads up to three pages of
+  50 releases. A source may name a `fallbackAsset(platform)` (OpenCode: the `-baseline` x64 build);
+  when the verified binary dies with `SIGILL`, the install is redone once with it. The archive is
+  downloaded into the `.part` dir (size cap = asset size plus 1 MB, `timeoutMs`, progress as
+  messages), its sha256 is computed while streaming and must match. Only `.tar.gz` (`tar`) and
+  `.zip` (`ditto` on macOS, else `unzip`) are unpacked, with an explicit scrubbed environment; the
+  tools are run by absolute path (`/usr/bin`, `/bin`). The plain and the verbose listings
+  (`tar -tzf`/`-tvzf`, `unzip -Z1`/`-Z -s`) are checked first: only regular files and
+  directories pass (no symlink, hard link, device or fifo), no absolute or `..` path, no name with a
+  line break, at most 20 000 entries and 2 GB unpacked; anything else refuses the install. The
+  archive is unpacked into a fresh `0700` dir (`--no-same-owner --no-same-permissions`, GNU tar also
+  `--no-overwrite-dir`); an unpacked link or special file refuses it too. The binary
+  (`package.binary`, shallowest match; a regular file with `nlink === 1`) is made `0755` and must print the pinned version through
+  `versionArgs`; then `install.json` (`source: 'github'`, repo, tag, asset, sha256) and the atomic
+  rename, with the same lock, cancel and timeout behaviour as npm. `githubToken` is sent to the API
+  only, never to the asset download; without it no credentials are sent.
 - Only the definition's package name and the explicit registry (the one `available()` reads) are
   used.
 - Every public method validates the runtime against the known definitions (`remove`/`list`/
@@ -320,8 +351,8 @@ interface HarnessInstall { runtime: string; version: string; path: string; sourc
 - `system(runtime)` finds the binary on `PATH` (and the usual per-user install dirs) and reads its
   version by running `<binary> --version`; the answer (also "not found") is cached per runtime for
   60 s. A `system` profile runs it as is (no pin; the UI shows the version).
-- Runtimes without an npm package (`antigravity`) are `system-only` until an official versioned
-  download is documented.
+- Runtimes with neither an npm package nor release assets (`antigravity`) are `system-only` until
+  an official versioned download is documented.
 
 `HarnessInstallProgress` is `{ phase: 'resolve' | 'install' | 'verify' | 'finalize'; message? }`.
 One install per `(runtime, version)` runs at a time (later callers share it); a cancelled or failed
@@ -355,7 +386,7 @@ name and is renamed over the target, and an existing profile dir is restricted t
 
 ### 6.3 Drivers
 
-`claudeCodeDriver()`, `codexDriver()`, `antigravityDriver()`. Each builds the argument list from
+`claudeCodeDriver()`, `codexDriver()`, `antigravityDriver()`, `opencodeDriver()`. Each builds the argument list from
 the profile (§7), parses its CLI's JSON lines into `HarnessEvent`s, enforces `timeoutMs` and
 `idleTimeoutMs` (stdout lines reset the idle timer, stderr does not), and maps exit codes to
 `finish`. Unknown event types are skipped. A run that was interrupted and did not complete by
@@ -377,21 +408,21 @@ detail }` with emails and ids redacted.
 Recorded fixtures live in `src/harness/node/__fixtures__/<runtime>/<version>/`. The table is
 maintained with each version bump.
 
-| | Claude Code (2.1.339) | Codex (0.166.0) | Antigravity (1.5.31) |
-|---|---|---|---|
-| headless | `claude -p --output-format=stream-json --verbose --include-partial-messages --safe-mode --permission-prompts=none`, prompt on stdin | `codex exec --json --skip-git-repo-check -s <sandbox> -c approval_policy="never" [-m <model>] -- -`, prompt on stdin | `agy -p <prompt> --output-format stream-json --mode <mode>` (stdin closed) |
-| resume | `--resume=<session_id>` (same id) | `codex exec resume … -c sandbox_mode="…" -- <thread_id> -` (same id; `-s` and `-C` are rejected) | `--conversation <id>` (same id) |
-| config dir | `CLAUDE_CONFIG_DIR=<profileDir>/claude` | `CODEX_HOME=<profileDir>/codex` | none: `HOME=<profileDir>` |
-| api key | `ANTHROPIC_API_KEY` (+ `ANTHROPIC_BASE_URL`) | `CODEX_API_KEY` / `OPENAI_API_KEY` (+ `OPENAI_BASE_URL`) | `GEMINI_API_KEY` (unverified) |
-| token | `CLAUDE_CODE_OAUTH_TOKEN` | none | none |
-| modes | `read-only` → `--permission-mode=dontAsk` + `--tools`/`--allowedTools` = `Read,Glob,Grep,WebFetch,WebSearch`; `edit` → `acceptEdits`; `full` → `bypassPermissions` | `read-only` → `read-only`; `edit` → `workspace-write`; `full` → `danger-full-access` | `read-only` → `--mode plan`; `edit` → `accept-edits`; `full` → `auto` |
-| updates off | `DISABLE_AUTOUPDATER=1` (+ `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) | config `check_for_update_on_startup = false` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` (unverified) |
-| installer | npm, exact pin | npm, exact pin | `system-only` |
-| events | `system/init`, `stream_event` deltas, `assistant`, `user`, `result` | `thread.started`, `item.*`, `turn.completed`, `turn.failed`, `error` | `init`, `step_update`, `result` |
-| cost / budget / turns | `total_cost_usd`; `--max-budget-usd`; `--max-turns` (hidden) | none | none |
-| auth status | `claude auth status` (JSON) | `codex login status` (text, exit 0 both ways) | `agy login --status` (exit 0 = signed in) |
-| login | `claude auth login` (URL, paste the code back) | `codex login --device-auth` (URL and a code to enter) | `agy login --no-browser` (URL, paste the code back) |
-| version | `claude --version` → `2.1.339 (Claude Code)` | `codex --version` → `codex-cli 0.166.0` | `agy --version` → `1.5.31` |
+| | Claude Code (2.1.339) | Codex (0.166.0) | Antigravity (1.5.31) | OpenCode (2.4.1) |
+|---|---|---|---|---|
+| headless | `claude -p --output-format=stream-json --verbose --include-partial-messages --safe-mode --permission-prompts=none`, prompt on stdin | `codex exec --json --skip-git-repo-check -s <sandbox> -c approval_policy="never" [-m <model>] -- -`, prompt on stdin | `agy -p <prompt> --output-format stream-json --mode <mode>` (stdin closed) | `opencode run --standalone --format json --model <provider/model>`, prompt on stdin |
+| resume | `--resume=<session_id>` (same id) | `codex exec resume … -c sandbox_mode="…" -- <thread_id> -` (same id; `-s` and `-C` are rejected) | `--conversation <id>` (same id) | `--session <id>` (same id) |
+| config dir | `CLAUDE_CONFIG_DIR=<profileDir>/claude` | `CODEX_HOME=<profileDir>/codex` | none: `HOME=<profileDir>` | `XDG_{CONFIG,DATA,CACHE,STATE}_HOME=<profileDir>/opencode/*`, `OPENCODE_CONFIG=<profileDir>/opencode/opencode.json` |
+| api key | `ANTHROPIC_API_KEY` (+ `ANTHROPIC_BASE_URL`) | `CODEX_API_KEY` / `OPENAI_API_KEY` (+ `OPENAI_BASE_URL`) | `GEMINI_API_KEY` (unverified) | the provider's own variable, from the model prefix (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, ...) |
+| token | `CLAUDE_CODE_OAUTH_TOKEN` | none | none | none |
+| modes | `read-only` → `--permission-mode=dontAsk` + `--tools`/`--allowedTools` = `Read,Glob,Grep,WebFetch,WebSearch`; `edit` → `acceptEdits`; `full` → `bypassPermissions` | `read-only` → `read-only`; `edit` → `workspace-write`; `full` → `danger-full-access` | `read-only` → `--mode plan`; `edit` → `accept-edits`; `full` → `auto` | `opencode.json` `permission`: `read-only` → edit and bash `deny`; `edit` → edit `allow`, bash `deny`; `full` → all `allow` + `--auto` |
+| updates off | `DISABLE_AUTOUPDATER=1` (+ `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`) | config `check_for_update_on_startup = false` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` (unverified) | `OPENCODE_DISABLE_AUTOUPDATE=1` + `autoupdate: false`, `share: "disabled"` |
+| installer | npm, exact pin | npm, exact pin | `system-only` | `github`, exact pin (2.x is a GitHub release; npm `opencode-ai` is 1.x) |
+| events | `system/init`, `stream_event` deltas, `assistant`, `user`, `result` | `thread.started`, `item.*`, `turn.completed`, `turn.failed`, `error` | `init`, `step_update`, `result` | `step_start`, `text`, `tool_use`, `step_finish`, `error` |
+| cost / budget / turns | `total_cost_usd`; `--max-budget-usd`; `--max-turns` (hidden) | none | none | `step_finish.cost`; none; none |
+| auth status | `claude auth status` (JSON) | `codex login status` (text, exit 0 both ways) | `agy login --status` (exit 0 = signed in) | `opencode auth list --standalone` (text) |
+| login | `claude auth login` (URL, paste the code back) | `codex login --device-auth` (URL and a code to enter) | `agy login --no-browser` (URL, paste the code back) | `opencode auth login --standalone` (interactive provider picker) |
+| version | `claude --version` → `2.1.339 (Claude Code)` | `codex --version` → `codex-cli 0.166.0` | `agy --version` → `1.5.31` | `opencode --version` → `opencode v2.4.1` |
 
 ### 7.1 Notes per runtime
 
@@ -470,6 +501,64 @@ definition's `reservedFlags`.
   with a clear error instead of an argv the OS would reject.
 - No npm package and no version pin in the installer: `system-only`.
 
+**OpenCode.**
+- V: the 2.x line (installed here as 2.4.1 from Homebrew) is not on npm: `opencode-ai` is at 1.x
+  and has no 2.x version, 2.x ships as GitHub release assets (`anomalyco/opencode`) and Homebrew,
+  so the installer is `github` (§6.1): the CLI archive (`opencode-darwin-<arch>.zip`,
+  `opencode-linux-<arch>[-musl].tar.gz`, one `opencode` binary inside) of the release `v<version>`,
+  verified by its sha256 digest; `version: system` (the host binary) stays allowed.
+- V: `opencode run --format json` prints one JSON object per line: `step_start`, `text` (the whole
+  text part, once, `part.time.end` set), `tool_use` (one event per finished tool: `part.tool`,
+  `part.state.{status,input,output}`; one call and its result), `step_finish` (`reason`, `cost`,
+  `tokens {input, output, reasoning, cache {read, write}}`: `input` excludes the cache and `output`
+  excludes reasoning, the parser adds them back) and `error` (`error.{type,message,status}`).
+  Every event carries `sessionID`. There is no final event: exit code 0 is the success, a failed run
+  prints an `error` event and exits 1. A repeated `text` part would only emit its new tail.
+- V: the prompt is read from stdin when no message argument is given (so a prompt starting with `-`
+  is safe); `--session <id>` resumes and keeps the id; the session store follows `XDG_DATA_HOME` (a
+  resume with another `HOME` and the same `XDG_*` found the session).
+- V: **`--standalone` is required.** Without it every command (`run`, `auth list`) starts a detached
+  background service (`opencode serve --service`) that survives the command, is shared across
+  environments and would not see the profile's environment. The driver and the auth-status command
+  always pass it; `--version` and `models` start nothing.
+- V: permissions: `opencode.json` `permission` with `edit: deny` or `bash: deny` removes the tool
+  from the model's toolset (the model says it has no such tool), `edit: allow` writes without
+  `--auto`. `OPENCODE_CONFIG` is read (`share`, `autoupdate` and `permission` keys accepted). The
+  read-only mode has no read-only shell: `bash` is denied. U: `ask` in headless mode (never used),
+  the pattern form `bash: { "ls *": "allow" }`, `--auto` for `full`, the precedence of
+  `OPENCODE_CONFIG` over the host's global config on a `system` profile, and
+  `OPENCODE_DISABLE_PROJECT_CONFIG` / `OPENCODE_DISABLE_CLAUDE_CODE` (strings in the binary).
+  On a `system` profile the host's global OpenCode config (agent-level permissions, MCP servers,
+  plugins) is also read and may override the profile's permission map: for agents use an `api-key`
+  or `cli-login` profile (isolated config).
+- V: auth: `opencode auth list` prints `No authenticated integrations`, or one line per integration
+  (an API key in the environment is listed as `OpenRouter  OPENROUTER_API_KEY  environment`);
+  `--format json` lists stored credentials only (`[]` with env keys), its item shape was not
+  recorded, so the parser reads the text form. The provider variables of the driver's map were
+  checked this way (each variable makes `auth list` show its provider); provider ids by model prefix
+  follow models.dev and were verified only for `openrouter` and `opencode`. `auth login [target]
+  [--method m] [--answer k=v]` is an interactive provider picker: it cannot be scripted generically
+  (U: its output through the login session), so the API-key route is the supported one for servers.
+- V: error text: a rejected key or limit is `error.type: "provider.auth"` with the provider's
+  message (the fixture is an OpenRouter key over its limit). A tool failure (`state.status:
+  "error"`, `state.error`) was not observed (U), taken from the CLI's source.
+- Models: `provider/model[#variant]`, any provider OpenCode knows (`opencode models` lists those
+  with a credential). The driver needs `model` (the profile refuses to be stored without it): the
+  CLI's default depends on the host's login. Cost is `step_finish.cost` (0 for free models; U for
+  paid ones: not recorded).
+- V (live, 2.4.1, `opencode/big-pickle`, tool names listed by the model): 2.x ships a Code Mode
+  `execute` tool that `edit: deny` and `bash: deny` do not remove; through it `tools.automation.create`
+  schedules a shell command or prompt. `permission.execute: "deny"` removes `execute` but then the
+  `automation_*` and `opencode_*` tools (sessions, worktrees, MCP) become direct tools, so
+  `read-only` and `edit` set `execute`, `automation_*` and `opencode_*` to `deny` (wildcard keys
+  work); the model then lists no `execute`, automation or shell tool (`opencode_worktree_remove`
+  stays in `edit`, it is edit-class). `full` keeps them. `tools: { execute: false }` changed nothing.
+  The `subagent` tool remains; run OpenCode profiles in a scratch folder with the OS sandbox (§8).
+- `webfetch` stays allowed in `read-only` for OpenCode, as `WebFetch`/`WebSearch` do for Claude
+  Code (§8).
+- Fixtures: `text-only` is the last turn of `tool-use`; `permission-edit` has its `execute` output
+  shortened; `permission-readonly` is the tool list of a read-only run.
+
 ## 8. Security
 
 - No parent secrets in a CLI's environment; secrets go in env, never argv.
@@ -478,6 +567,9 @@ definition's `reservedFlags`.
 - `extraArgs` cannot reach reserved or code-loading flags, `--` or positionals (§2).
 - Working directories are scratch directories, never the app's data dir.
 - `full` requires a sandbox or an explicit opt-out per profile.
+- `read-only` still allows reading the web (Claude Code `WebFetch`/`WebSearch`, OpenCode
+  `webfetch`): a prompt-injected agent can send what it has read to a URL it fetches (exfiltration).
+- A gateway `baseURL` must be https (http only for localhost) and hold no credentials.
 - The CLI's answer is untrusted text for the calling agent (framed like subagent output).
 - Personal logins are owner-only by default (§5); apps that open them to others must say so to the
   owner (vendor terms restrict serving others through one person's plan).

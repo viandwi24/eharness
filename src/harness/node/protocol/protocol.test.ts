@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { collectHarnessRun } from '../../events.ts'
 import type { HarnessDriverInput, HarnessEvent, HarnessProfileSettings } from '../../types.ts'
-import { antigravityProtocol, claudeCodeProtocol, codexProtocol, protocolFor } from './index.ts'
+import {
+  antigravityProtocol,
+  claudeCodeProtocol,
+  codexProtocol,
+  opencodeProtocol,
+  protocolFor,
+} from './index.ts'
 import type { HarnessEndInfo, HarnessProtocol } from './types.ts'
 
 const FIXTURES = join(import.meta.dir, '..', '__fixtures__')
@@ -537,11 +543,151 @@ describe('antigravity args', () => {
   })
 })
 
+describe('opencode parser', () => {
+  const p = opencodeProtocol()
+  const V = '2.4.1'
+  test('text only: one session, the whole text, usage with cache and cost, stop', () => {
+    const events = parse(p, fixture('opencode', V, 'text-only'))
+    checkShape(events)
+    expect(events[0]).toEqual({ type: 'session', id: 'ses_SESSION001' })
+    expect(textOf(events)).toBe('The secret word is **banana**.')
+    const usage = events.find((e) => e.type === 'usage')
+    expect(usage).toMatchObject({ costUsd: 0 })
+    if (usage?.type === 'usage') {
+      // input excludes the cache, output excludes reasoning
+      expect(usage.usage.inputTokens).toBe(45 + 6144)
+      expect(usage.usage.inputTokenDetails).toMatchObject({
+        noCacheTokens: 45,
+        cacheReadTokens: 6144,
+      })
+      expect(usage.usage.outputTokens).toBe(19 + 9)
+      expect(usage.usage.outputTokenDetails.reasoningTokens).toBe(9)
+    }
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+  test('tool use: a completed tool part is a call and its result, usage per step', () => {
+    const events = parse(p, fixture('opencode', V, 'tool-use'))
+    checkShape(events)
+    expect(events.filter((e) => e.type === 'tool-call')).toEqual([
+      { type: 'tool-call', id: 'prt_PART002', name: 'read', input: { path: 'hello.txt' } },
+    ])
+    const result = events.find((e) => e.type === 'tool-result')
+    expect(result).toMatchObject({ id: 'prt_PART002' })
+    expect(result).not.toHaveProperty('isError')
+    expect(textOf(events)).toBe('The secret word is **banana**.')
+    expect(events.filter((e) => e.type === 'usage')).toHaveLength(2)
+  })
+  test('a resumed run keeps the session id it was given', () => {
+    const events = parse(p, fixture('opencode', V, 'resume'))
+    checkShape(events)
+    expect(events[0]).toEqual({ type: 'session', id: 'ses_SESSION001' })
+    expect(textOf(events)).toContain('banana')
+  })
+  test('a denied tool is absent: the edit-mode run writes, the shell is not offered', () => {
+    const events = parse(p, fixture('opencode', V, 'permission-edit'))
+    checkShape(events)
+    const names = events.flatMap((e) => (e.type === 'tool-call' ? [e.name] : []))
+    expect(names).toContain('write')
+    expect(names).not.toContain('bash')
+  })
+  test('a read-only run offers no execute, automation or shell tool (live 2.4.1)', () => {
+    const events = parse(p, fixture('opencode', V, 'permission-readonly'))
+    checkShape(events)
+    const text = textOf(events)
+    for (const tool of ['bash', 'write', 'edit', 'execute', 'automation_create']) {
+      expect(text.split(/[\s,]+/)).not.toContain(tool)
+    }
+    expect(text).toContain('I do not have an `execute` tool')
+  })
+  test('error: a provider error is a notice, the non-zero exit fails the run with its message', () => {
+    const events = parse(p, fixture('opencode', V, 'error'), { exitCode: 1 })
+    checkShape(events)
+    expect(events.find((e) => e.type === 'notice')).toBeDefined()
+    const [finish] = finishes(events)
+    expect(finish).toMatchObject({ reason: 'error' })
+    expect((finish as { message: string }).message).toContain('Key limit exceeded')
+  })
+  test('a failed tool part is an error result; a repeated text part is not doubled', () => {
+    const line = (o: Record<string, unknown>): string => JSON.stringify(o)
+    const events = parse(p, [
+      line({
+        type: 'tool_use',
+        sessionID: 's',
+        part: {
+          id: 't1',
+          tool: 'read',
+          state: { status: 'error', input: { path: 'x' }, error: 'No such file' },
+        },
+      }),
+      line({ type: 'text', sessionID: 's', part: { id: 'p1', text: 'He' } }),
+      line({ type: 'text', sessionID: 's', part: { id: 'p1', text: 'Hello' } }),
+    ])
+    checkShape(events)
+    expect(events.find((e) => e.type === 'tool-result')).toMatchObject({
+      isError: true,
+      output: 'No such file',
+    })
+    expect(textOf(events)).toBe('Hello')
+  })
+  test('no final event: exit 0 is a stop, a crash without a message is an error', () => {
+    expect(finishes(parse(p, [], { exitCode: 0 }))).toEqual([{ type: 'finish', reason: 'stop' }])
+    expect(finishes(parse(p, [], { exitCode: 2 }))[0]).toMatchObject({ reason: 'error' })
+    expect(finishes(parse(p, [], { interrupted: true, exitCode: null }))).toEqual([
+      { type: 'finish', reason: 'interrupted' },
+    ])
+  })
+})
+
+describe('opencode args', () => {
+  const p = opencodeProtocol()
+  test('standalone json run, the model, the prompt on stdin, resume by session id', () => {
+    const args = p.args(input({ resumeId: 'ses_1' }, { model: 'openrouter/openai/gpt-4o-mini' }))
+    expect(args.slice(0, 4)).toEqual(['run', '--standalone', '--format', 'json'])
+    expect(args[args.indexOf('--model') + 1]).toBe('openrouter/openai/gpt-4o-mini')
+    expect(args[args.indexOf('--session') + 1]).toBe('ses_1')
+    expect(args).not.toContain('--auto')
+    expect(args).not.toContain('do the thing')
+    expect(p.stdin?.(input())).toBe('do the thing')
+    expect(p.args(input({}, { model: 'a/b', permissionMode: 'full' }))).toContain('--auto')
+  })
+  test('a model is required; no secrets in argv; reserved refused', () => {
+    expect(() => p.args(input())).toThrow(/provider\/model/)
+    const s = { model: 'a/b' }
+    expect(p.args(input({}, s)).join(' ')).not.toContain('sk-secret')
+    expect(() => p.args(input({}, { ...s, extraArgs: ['--agent=build'] }))).toThrow(/reserved/)
+    expect(() => p.args(input({}, { ...s, extraArgs: ['--mod=x'] }))).toThrow(/reserved/)
+    expect(p.args(input({}, { ...s, extraArgs: ['--log-level', 'error'] })).slice(-2)).toEqual([
+      '--log-level',
+      'error',
+    ])
+  })
+  test('auth, login and version', () => {
+    expect(p.authStatus.args).toEqual(['auth', 'list', '--standalone'])
+    expect(p.authStatus.parse('No authenticated integrations\n', 0)).toMatchObject({
+      loggedIn: false,
+    })
+    expect(
+      p.authStatus.parse(
+        'OpenRouter  OPENROUTER_API_KEY  environment\nAnthropic  api  me@x.test\n',
+        0,
+      ),
+    ).toEqual({ loggedIn: true, detail: 'Credentials: OpenRouter, Anthropic.' })
+    // hints, headers and box drawing are not rows
+    expect(
+      p.authStatus.parse('┌  Credentials\n│\n└  Run opencode auth login to add one\n', 0).loggedIn,
+    ).toBe(false)
+    expect(p.authStatus.parse('●  GitHub Copilot oauth\n', 0)).toMatchObject({ loggedIn: true })
+    expect(p.login.args).toEqual(['auth', 'login', '--standalone'])
+    expect(p.parseVersion('opencode v2.4.1\n')).toBe('2.4.1')
+  })
+})
+
 describe('protocolFor', () => {
   test('builtin ids', () => {
     expect(protocolFor('claude-code')?.runtime).toBe('claude-code')
     expect(protocolFor('codex')?.runtime).toBe('codex')
     expect(protocolFor('antigravity')?.runtime).toBe('antigravity')
+    expect(protocolFor('opencode')?.runtime).toBe('opencode')
     expect(protocolFor('mine')).toBeUndefined()
   })
 })
@@ -681,6 +827,11 @@ describe('extraArgs shapes in every protocol', () => {
       [antigravityProtocol(), ['--sandbox=none']],
     ] as Array<[HarnessProtocol, string[]]>) {
       expect(() => p.args(input({}, { extraArgs: bad }))).toThrow(/extraArgs/)
+    }
+    for (const bad of [['--auto'], ['--standalone=false']]) {
+      expect(() => opencodeProtocol().args(input({}, { model: 'a/b', extraArgs: bad }))).toThrow(
+        /extraArgs/,
+      )
     }
   })
 })

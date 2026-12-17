@@ -94,7 +94,12 @@ export const harnessProfileSchema: z.ZodObject = z
       .string()
       .min(1)
       .optional()
-      .meta({ title: 'Model', ...ehMeta({ group: 'advanced' }) }),
+      .meta({
+        title: 'Model',
+        description:
+          'OpenCode: provider/model, for example openrouter/openai/gpt-4o-mini (required).',
+        ...ehMeta({ group: 'advanced' }),
+      }),
     permissionMode: z
       .enum(['read-only', 'edit', 'full'])
       .default('read-only')

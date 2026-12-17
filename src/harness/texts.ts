@@ -19,6 +19,10 @@ const MODE_TEXT: Record<string, string> = {
 
 /** What a mode means for one runtime: the CLIs differ (Antigravity has no read-only mode). */
 const RUNTIME_MODE_TEXT: Record<string, Record<string, string>> = {
+  opencode: {
+    'read-only': 'it can read files and fetch web pages, but runs no commands and never edits',
+    edit: 'it may edit files in its own working folder, but shell commands are refused',
+  },
   antigravity: {
     'read-only': 'plans only (no edits; the CLI may write its own plan notes)',
     edit: 'it may edit files in its own working folder, but shell commands are refused',

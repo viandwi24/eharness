@@ -24,6 +24,7 @@ import {
   claudeCodeProtocol,
   codexProtocol,
   type HarnessProtocol,
+  opencodeProtocol,
 } from './protocol/index.ts'
 
 /** Options of {@link createCliDriver}. */
@@ -362,4 +363,9 @@ export function codexDriver(options?: CliDriverOptions): HarnessDriver {
 /** Driver for Antigravity (`agy -p ... --output-format stream-json`). */
 export function antigravityDriver(options?: CliDriverOptions): HarnessDriver {
   return createCliDriver(antigravityProtocol(), options)
+}
+
+/** Driver for OpenCode (`opencode run --standalone --format json`, the prompt on stdin). */
+export function opencodeDriver(options?: CliDriverOptions): HarnessDriver {
+  return createCliDriver(opencodeProtocol(), options)
 }

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { harnessDriverConformance } from '../../testing/index.ts'
 import type { HarnessDriverInput, HarnessEvent } from '../types.ts'
-import { claudeCodeDriver, codexDriver, createCliDriver } from './drivers.ts'
+import { claudeCodeDriver, codexDriver, createCliDriver, opencodeDriver } from './drivers.ts'
 import { createFakeCli, type FakeCli } from './fake-cli.ts'
 import type { HarnessLineParser, HarnessProtocol } from './protocol/index.ts'
 
@@ -107,6 +107,36 @@ describe('real protocols through the fake CLI', () => {
     expect(result.text).toBe('pong')
     expect(result.sessionId).toBe('11111111-1111-4111-8111-111111111111')
     expect(result.usage.outputTokens).toBeGreaterThan(0)
+  })
+
+  test('opencode replays a fixture: prompt on stdin, model and standalone in argv, key in env', async () => {
+    const cli = await fake({ fixtureFile: join(fixtures, 'opencode/2.4.1/tool-use.jsonl') })
+    const run = opencodeDriver().start(
+      await inputFor(cli, 'read it', {}, { model: 'openrouter/openai/gpt-4o-mini' }),
+    )
+    await drain(run.events)
+    const result = await run.result
+    expect(result.finish.reason).toBe('stop')
+    expect(result.text).toBe('The secret word is **banana**.')
+    expect(result.toolCalls).toBe(1)
+    expect(result.sessionId).toBe('ses_SESSION001')
+    const side = await cli.side()
+    expect(side.stdin).toContain('read it')
+    expect(side.argv).toContain('--standalone')
+    expect(side.argv).toContain('openrouter/openai/gpt-4o-mini')
+    expect(side.argv.join(' ')).not.toContain('read it')
+  })
+
+  test('opencode error fixture finishes with error', async () => {
+    const cli = await fake({
+      fixtureFile: join(fixtures, 'opencode/2.4.1/error.jsonl'),
+      exitCode: 1,
+    })
+    const run = opencodeDriver().start(await inputFor(cli, 'x', {}, { model: 'a/b' }))
+    await drain(run.events)
+    const result = await run.result
+    expect(result.finish.reason).toBe('error')
+    expect(result.finish.message).toContain('Key limit exceeded')
   })
 
   test('config files are written 0600 before the spawn', async () => {

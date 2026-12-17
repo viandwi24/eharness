@@ -68,7 +68,7 @@ is needed and what breaks without it, pointing at real code.
 | 34 | [clock](specs/34-clock.md) | `eharness/clock` (Draft): datetime tool and time-zone arithmetic |
 | 35 | [browser](specs/35-browser.md) | `eharness/browser` (Draft): browser adapters and registry, profiles, CDP connection (snapshot refs, act, screenshots, read), manager with leases, live view and takeover; `eharness/browser/node` runtimes |
 | 36 | [sqlite adapters](specs/36-sqlite-adapters.md) | `eharness/sqlite`, `eharness/sqlite/bun`, `eharness/sqlite/node` (Draft, next minor; ADR-0071): SQLite implementation of every storage port over a synchronous driver, schema and migrations, conformance |
-| 37 | [harness](specs/37-harness.md) | `eharness/harness`, `eharness/harness/node` (Draft; ADR-0075): external agent runtimes (Claude Code, Codex, Antigravity) as version-pinned official CLIs, profiles, installer, drivers, login, `harnessWorker` tool |
+| 37 | [harness](specs/37-harness.md) | `eharness/harness`, `eharness/harness/node` (Draft; ADR-0075): external agent runtimes (Claude Code, Codex, Antigravity, OpenCode) as version-pinned official CLIs, profiles, installer, drivers, login, `harnessWorker` tool |
 
 ## Status vocabulary
 

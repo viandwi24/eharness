@@ -10,6 +10,7 @@ import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { HarnessError } from '../../index.ts'
 // `wrapCommand` is not part of the `eharness/shell` entry (ADR-0075), so this is the deep import
 import { detectOsSandbox, wrapCommand } from '../../shell/os-sandbox.ts'
 import type { HarnessAuthMethod, HarnessConfigFile } from '../types.ts'
@@ -181,8 +182,10 @@ async function ensureRealDir(dir: string): Promise<void> {
     await chmod(dir, 0o700).catch(() => undefined)
     return
   }
-  if (info.isSymbolicLink()) throw new Error(`"${dir}" is a symbolic link.`)
-  if (!info.isDirectory()) throw new Error(`"${dir}" is not a directory.`)
+  if (info.isSymbolicLink())
+    throw new HarnessError('EH_CONFIG_INVALID', `"${dir}" is a symbolic link.`)
+  if (!info.isDirectory())
+    throw new HarnessError('EH_CONFIG_INVALID', `"${dir}" is not a directory.`)
 }
 
 /**
@@ -196,17 +199,22 @@ export async function writeHarnessConfigFiles(
   files: HarnessConfigFile[],
 ): Promise<void> {
   const existing = await lstatOrUndefined(profileDir)
-  if (existing?.isSymbolicLink() === true) throw new Error(`"${profileDir}" is a symbolic link.`)
+  if (existing?.isSymbolicLink() === true)
+    throw new HarnessError('EH_CONFIG_INVALID', `"${profileDir}" is a symbolic link.`)
   await mkdir(profileDir, { recursive: true, mode: 0o700 })
   await chmod(profileDir, 0o700).catch(() => undefined)
   for (const file of files) {
     const rel = normalize(file.path)
     if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('..\\')) {
-      throw new Error(`Config file path "${file.path}" leaves the profile dir.`)
+      throw new HarnessError(
+        'EH_CONFIG_INVALID',
+        `Config file path "${file.path}" leaves the profile dir.`,
+      )
     }
     const parts = rel.split(sep).filter((p) => p !== '' && p !== '.')
     const name = parts.pop()
-    if (name === undefined) throw new Error(`Config file path "${file.path}" names no file.`)
+    if (name === undefined)
+      throw new HarnessError('EH_CONFIG_INVALID', `Config file path "${file.path}" names no file.`)
     let dir = profileDir
     for (const part of parts) {
       dir = join(dir, part)
@@ -215,7 +223,10 @@ export async function writeHarnessConfigFiles(
     const target = join(dir, name)
     const info = await lstatOrUndefined(target)
     if (info !== undefined && !info.isFile()) {
-      throw new Error(`Config file "${file.path}" exists and is not a regular file.`)
+      throw new HarnessError(
+        'EH_CONFIG_INVALID',
+        `Config file "${file.path}" exists and is not a regular file.`,
+      )
     }
     const temp = join(dir, `.${name}.${randomUUID()}.tmp`)
     try {
@@ -264,7 +275,7 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
       await mkdir(options.runsDir, { recursive: true, mode: 0o700 })
       const info = await lstat(options.runsDir)
       if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw new Error(`"${options.runsDir}" is not a real directory.`)
+        throw new HarnessError('EH_CONFIG_INVALID', `"${options.runsDir}" is not a real directory.`)
       }
     }
   } catch (error) {
@@ -470,6 +481,8 @@ export interface HarnessCommandResult {
   /** Last 8 KB of stderr. */
   stderr: string
   exitCode: number | null
+  /** The signal that ended it, when one did (`SIGILL` for a binary built for another CPU). */
+  signal?: string | null
   timedOut: boolean
   /** The command could not be started. */
   error?: string
@@ -520,6 +533,7 @@ export async function runHarnessCommand(input: {
       stdout,
       stderr: exit.stderrTail,
       exitCode: exit.exitCode,
+      signal: exit.signal,
       timedOut,
       ...(exit.spawnError === undefined ? {} : { error: exit.spawnError }),
     }

@@ -4,6 +4,7 @@
  * resumed run also counts earlier turns); the CLI reports no cost.
  */
 
+import { HarnessError } from '../../../index.ts'
 import { ANTIGRAVITY_RESERVED } from '../../runtimes.ts'
 import type { HarnessEvent, HarnessPermissionMode } from '../../types.ts'
 import {
@@ -144,7 +145,8 @@ export function antigravityProtocol(): HarnessProtocol {
       const s = input.settings
       const bytes = new TextEncoder().encode(input.prompt).length
       if (bytes > MAX_PROMPT_BYTES) {
-        throw new Error(
+        throw new HarnessError(
+          'EH_CONFIG_INVALID',
           `Antigravity takes the prompt as a command-line argument: it is limited to ${MAX_PROMPT_BYTES / 1000} KB (got ${Math.ceil(bytes / 1000)} KB). Shorten the task or put the material in a file in the working folder.`,
         )
       }

@@ -6,7 +6,7 @@ Status: **Accepted** · Date: 2026-12-17 · Specs: [37](../specs/37-harness.md) 
 
 ## Context
 
-Coding-agent CLIs (Claude Code, Codex, Antigravity) are capable agents on their own: they own a
+Coding-agent CLIs (Claude Code, Codex, Antigravity, OpenCode) are capable agents on their own: they own a
 loop, tools, compaction and a sandbox. An eharness agent should be able to hand them a task, see
 the progress, pay for it and resume it later. The owner of a deployment may also want to use the
 plan they already pay for with their own login, next to API keys.
@@ -22,7 +22,8 @@ self-hosted deployments need, and it would add heavy dependencies.
 1. New subpaths `eharness/harness` (runtime-neutral) and `eharness/harness/node` (Node-only,
    ADR-0036). No new runtime dependency: drivers spawn the official, unmodified CLI binaries and
    read their documented JSON output (`claude -p --output-format stream-json`, `codex exec
-   --json`, `agy -p --output-format stream-json`).
+   --json`, `agy -p --output-format stream-json`, `opencode run --standalone --format json`). OpenCode is
+   the runtime for any model of any provider: the profile's `model` is `provider/model`.
 2. A small driver port (`HarnessDriver`) normalises each CLI into `HarnessEvent`s. The module
    converts them to ordinary AI SDK `UIMessageChunk`s and `LanguageModelUsage`; no new message,
    tool or stream shapes (ADR-0001). `HarnessAgent` is not a dependency; it can be wrapped as a

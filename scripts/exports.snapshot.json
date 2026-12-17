@@ -330,6 +330,7 @@
     "codexDriver",
     "createCliDriver",
     "nodeHarnessInstaller",
+    "opencodeDriver",
     "protocolFor",
     "reapHarnessOrphans",
     "runHarnessCommand",

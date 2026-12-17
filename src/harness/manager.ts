@@ -68,6 +68,7 @@ export function createHarnessManager(options: HarnessManagerOptions): HarnessMan
     }
     const extra = extraArgsProblem(s.extraArgs, def.reservedFlags ?? [])
     if (extra !== undefined) out.push(extra)
+    out.push(...(def.validate?.(s) ?? []))
     return out
   }
 

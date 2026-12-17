@@ -25,6 +25,8 @@ export interface FakeCliOptions {
   slowLine?: string
   /** Line printed by `echo-secret`; `$ENV` is replaced by the JSON-escaped environment dump. */
   envLine?: string
+  /** Exit code after the last line of a normal run. Default 0. */
+  exitCode?: number
   /** Flag whose next argument is the resume id. Default `--resume`. */
   resumeFlag?: string
 }
@@ -95,7 +97,7 @@ if (word('stubborn')) {
   const lines = cfg.lines.map((l) => l.split('$RESUME').join(resume))
   let i = 0
   const next = () => {
-    if (i >= lines.length) return process.exit(0)
+    if (i >= lines.length) return process.exit(cfg.exitCode)
     console.log(lines[i++])
     setTimeout(next, cfg.delayMs)
   }
@@ -119,6 +121,7 @@ export async function createFakeCli(options: FakeCliOptions = {}): Promise<FakeC
     slowLine: options.slowLine ?? '{"type":"tick"}',
     envLine: options.envLine ?? '{"type":"env","text":"$ENV"}',
     resumeFlag: options.resumeFlag ?? '--resume',
+    exitCode: options.exitCode ?? 0,
   }
   const script = SCRIPT.replace('__CONFIG__', () => JSON.stringify(config))
   await writeFile(binary, `#!${process.execPath}\n${script}`)

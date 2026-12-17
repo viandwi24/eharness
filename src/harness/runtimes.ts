@@ -7,6 +7,8 @@ import { HarnessError } from '../index.ts'
 import type {
   HarnessAuthMethod,
   HarnessConfigFile,
+  HarnessPermissionMode,
+  HarnessPlatform,
   HarnessProfileSettings,
   HarnessRuntimeDefinition,
   HarnessSecrets,
@@ -34,6 +36,21 @@ export function defineHarnessRuntime(def: HarnessRuntimeDefinition): HarnessRunt
   }
   if (typeof def.package?.binary !== 'string' || def.package.binary === '') {
     throw invalid(`Harness runtime "${def.id}" needs package.binary.`)
+  }
+  const gh = def.package.github
+  if (gh !== undefined) {
+    if (typeof gh.repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(gh.repo)) {
+      throw invalid(`Harness runtime "${def.id}": package.github.repo must be "owner/name".`)
+    }
+    if (typeof gh.asset !== 'function') {
+      throw invalid(`Harness runtime "${def.id}": package.github.asset must be a function.`)
+    }
+    if (gh.tagPrefix !== undefined && !/^[\w.-]*$/.test(gh.tagPrefix)) {
+      throw invalid(`Harness runtime "${def.id}": package.github.tagPrefix is not a plain prefix.`)
+    }
+  }
+  if (def.package.installer === 'github' && gh === undefined) {
+    throw invalid(`Harness runtime "${def.id}": installer "github" needs package.github.`)
   }
   if (!Array.isArray(def.authMethods) || def.authMethods.length === 0) {
     throw invalid(`Harness runtime "${def.id}" needs at least one auth method.`)
@@ -111,6 +128,175 @@ function antigravityEnv(
     env.GEMINI_API_KEY = ctx.secrets.apiKey
   }
   return env
+}
+
+/**
+ * Provider id (the part of `provider/model` before the first `/`) to the environment variable
+ * OpenCode reads its API key from. Variables are verified with `opencode auth list` (it lists the
+ * provider for each variable set), provider ids are models.dev ids.
+ */
+export const OPENCODE_PROVIDER_ENV: Readonly<Record<string, string>> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  cerebras: 'CEREBRAS_API_KEY',
+  cohere: 'COHERE_API_KEY',
+  deepinfra: 'DEEPINFRA_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
+  'fireworks-ai': 'FIREWORKS_API_KEY',
+  google: 'GOOGLE_GENERATIVE_AI_API_KEY',
+  groq: 'GROQ_API_KEY',
+  mistral: 'MISTRAL_API_KEY',
+  moonshotai: 'MOONSHOT_API_KEY',
+  nvidia: 'NVIDIA_API_KEY',
+  opencode: 'OPENCODE_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  perplexity: 'PERPLEXITY_API_KEY',
+  togetherai: 'TOGETHER_API_KEY',
+  vercel: 'AI_GATEWAY_API_KEY',
+  xai: 'XAI_API_KEY',
+  zai: 'ZHIPU_API_KEY',
+}
+
+/** The provider id of an OpenCode model (`openrouter/openai/gpt-4o-mini` is `openrouter`). */
+export function opencodeProvider(model: string | undefined): string | undefined {
+  const i = model?.indexOf('/') ?? -1
+  return model !== undefined && i > 0 ? model.slice(0, i) : undefined
+}
+
+/** The environment variable that carries the API key of the model's provider, when known. */
+export function opencodeApiKeyEnv(model: string | undefined): string | undefined {
+  const provider = opencodeProvider(model)
+  return provider === undefined ? undefined : OPENCODE_PROVIDER_ENV[provider]
+}
+
+/** Folder of OpenCode's own directories inside the profile dir. */
+const OPENCODE_DIR = 'opencode'
+
+function opencodeEnv(
+  s: HarnessProfileSettings,
+  ctx: { profileDir: string; secrets: HarnessSecrets },
+): Record<string, string> {
+  const base = join(ctx.profileDir, OPENCODE_DIR)
+  const env: Record<string, string> = {
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    // the permission map must win: no project opencode.json, no ~/.claude rules or skills
+    OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+    OPENCODE_DISABLE_CLAUDE_CODE: '1',
+    // read after the user's global config, so the profile's permissions apply to a `system` run too
+    OPENCODE_CONFIG: join(base, 'opencode.json'),
+  }
+  // a system login lives in the real home: only the config file is the profile's
+  if (usesOwnDir(s)) {
+    env.XDG_CONFIG_HOME = join(base, 'config')
+    env.XDG_DATA_HOME = join(base, 'data')
+    env.XDG_CACHE_HOME = join(base, 'cache')
+    env.XDG_STATE_HOME = join(base, 'state')
+  }
+  if (s.authMethod === 'api-key' && ctx.secrets.apiKey !== undefined) {
+    const name = opencodeApiKeyEnv(s.model)
+    if (name !== undefined) env[name] = ctx.secrets.apiKey
+  }
+  return env
+}
+
+/**
+ * OpenCode 2.4.1 offers a Code Mode `execute` tool that reaches every tool, among them
+ * `automation.create` with a scheduled `shell` action, and the permission keys `edit` and `bash`
+ * do not cover it. Verified live (`opencode/big-pickle`): `execute: deny` removes `execute`, but
+ * then the automation tools become direct tools, so `automation_*` and `opencode_*` (session,
+ * worktree, MCP tools) are denied too; wildcard keys work. After that the model sees no
+ * `execute`, no automation and no shell. (`opencode_worktree_remove` stays in `edit` mode: it is
+ * an edit-class tool.)
+ */
+export const OPENCODE_NO_CODE_MODE: Record<string, string> = {
+  execute: 'deny',
+  'automation_*': 'deny',
+  'opencode_*': 'deny',
+}
+
+/** `permission` of `opencode.json` per mode. `ask` is never used: nobody is there to answer. */
+const OPENCODE_PERMISSION: Record<HarnessPermissionMode, Record<string, string>> = {
+  'read-only': { edit: 'deny', bash: 'deny', webfetch: 'allow', ...OPENCODE_NO_CODE_MODE },
+  edit: { edit: 'allow', bash: 'deny', webfetch: 'allow', ...OPENCODE_NO_CODE_MODE },
+  full: { edit: 'allow', bash: 'allow', webfetch: 'allow' },
+}
+
+function opencodeConfig(s: HarnessProfileSettings): string {
+  const config: Record<string, unknown> = {
+    $schema: 'https://opencode.ai/config.json',
+    autoupdate: false,
+    share: 'disabled',
+    permission: OPENCODE_PERMISSION[s.permissionMode],
+  }
+  const provider = opencodeProvider(s.model)
+  // unverified: `provider.<id>.options.baseURL` is the documented gateway override
+  if (s.authMethod === 'api-key' && s.baseURL !== undefined && provider !== undefined) {
+    config.provider = { [provider]: { options: { baseURL: s.baseURL } } }
+  }
+  return `${JSON.stringify(config, null, 2)}\n`
+}
+
+/** The CLI archive of an OpenCode release: a zip on macOS, a tar.gz on Linux (musl has its own). */
+export function opencodeAsset(p: HarnessPlatform): string | undefined {
+  if (p.os === 'darwin') return `opencode-darwin-${p.arch}.zip`
+  if (p.os === 'linux') return `opencode-linux-${p.arch}${p.libc === 'musl' ? '-musl' : ''}.tar.gz`
+  return undefined
+}
+
+/** The x64 build for CPUs without AVX2 (`-baseline`), tried once when the normal one dies with SIGILL. */
+export function opencodeFallbackAsset(p: HarnessPlatform): string | undefined {
+  if (p.arch !== 'x64') return undefined
+  if (p.os === 'darwin') return 'opencode-darwin-x64-baseline.zip'
+  if (p.os === 'linux') {
+    return `opencode-linux-x64-baseline${p.libc === 'musl' ? '-musl' : ''}.tar.gz`
+  }
+  return undefined
+}
+
+/** Why `baseURL` cannot be a gateway address, or `undefined`: https (or local http), no credentials. */
+export function baseUrlProblem(value: string): string | undefined {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return 'the base URL is not a valid URL'
+  }
+  if (url.username !== '' || url.password !== '') {
+    return 'the base URL must not contain credentials'
+  }
+  const local =
+    url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]'
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+    return 'the base URL must be https (http only for localhost)'
+  }
+  return undefined
+}
+
+function gatewayProblems(s: HarnessProfileSettings): string[] {
+  const problem =
+    s.baseURL === undefined || s.baseURL === '' ? undefined : baseUrlProblem(s.baseURL)
+  return problem === undefined ? [] : [problem]
+}
+
+function opencodeProblems(s: HarnessProfileSettings): string[] {
+  const out: string[] = []
+  const provider = opencodeProvider(s.model)
+  if (s.model === undefined || s.model === '' || provider === undefined || s.model.endsWith('/')) {
+    out.push(
+      'OpenCode needs a model as provider/model (for example "openrouter/openai/gpt-4o-mini")',
+    )
+    return out
+  }
+  if (s.baseURL !== undefined && s.baseURL !== '') {
+    const problem = baseUrlProblem(s.baseURL)
+    if (problem !== undefined) out.push(problem)
+  }
+  if (s.authMethod === 'api-key' && OPENCODE_PROVIDER_ENV[provider] === undefined) {
+    out.push(
+      `OpenCode provider "${provider}" has no known API key variable: use the "cli-login" or "system" method (opencode auth login) for it, or one of ${Object.keys(OPENCODE_PROVIDER_ENV).join(', ')}`,
+    )
+  }
+  return out
 }
 
 /** Flags `extraArgs` of a Claude Code profile may not contain. */
@@ -211,6 +397,32 @@ export const ANTIGRAVITY_RESERVED: string[] = [
   '--oss',
 ]
 
+/** Flags `extraArgs` of an OpenCode profile may not contain. */
+export const OPENCODE_RESERVED: string[] = [
+  '--format',
+  '-m',
+  '--model',
+  '-s',
+  '--session',
+  '-c',
+  '--continue',
+  '--fork',
+  '-w',
+  '--worktree',
+  '--agent',
+  '--auto',
+  '--standalone',
+  '--server',
+  '-f',
+  '--file',
+  '--title',
+  '--archived',
+  '--thinking',
+  '--prompt',
+  '--wizard',
+  '--variant',
+]
+
 // `analytics.enabled` is unverified (the section exists in 0.166.0, the key was not exercised)
 const CODEX_CONFIG = [
   'check_for_update_on_startup = false',
@@ -221,7 +433,7 @@ const CODEX_CONFIG = [
   '',
 ].join('\n')
 
-/** The shipped runtimes: `claude-code`, `codex`, `antigravity`. Facts per version: spec 37 §7. */
+/** The shipped runtimes: `claude-code`, `codex`, `antigravity`, `opencode`. Facts per version: spec 37 §7. */
 export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
   return [
     defineHarnessRuntime({
@@ -232,6 +444,7 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       capabilities: { resume: true, costUsd: true, maxTurns: true, budgetFlag: true },
       reservedFlags: CLAUDE_RESERVED,
       env: claudeCodeEnv,
+      validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s)
           ? [
@@ -254,6 +467,7 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       capabilities: { resume: true, costUsd: false, maxTurns: false, budgetFlag: false },
       reservedFlags: CODEX_RESERVED,
       env: codexEnv,
+      validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s) ? [{ path: 'codex/config.toml', content: CODEX_CONFIG }] : [],
     }),
@@ -267,6 +481,30 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       reservedFlags: ANTIGRAVITY_RESERVED,
       env: antigravityEnv,
       configFiles: () => [],
+    }),
+    defineHarnessRuntime({
+      id: 'opencode',
+      label: 'OpenCode',
+      // the 2.x line is released as GitHub assets and Homebrew; `opencode-ai` on npm stays on 1.x
+      package: {
+        binary: 'opencode',
+        installer: 'github',
+        github: {
+          repo: 'anomalyco/opencode',
+          tagPrefix: 'v',
+          asset: opencodeAsset,
+          fallbackAsset: opencodeFallbackAsset,
+        },
+      },
+      authMethods: ['api-key', 'cli-login', 'system'],
+      capabilities: { resume: true, costUsd: true, maxTurns: false, budgetFlag: false },
+      reservedFlags: OPENCODE_RESERVED,
+      env: opencodeEnv,
+      // also for `system`: the permission map is the profile's, the login stays the host's
+      configFiles: (s): HarnessConfigFile[] => [
+        { path: `${OPENCODE_DIR}/opencode.json`, content: opencodeConfig(s) },
+      ],
+      validate: opencodeProblems,
     }),
   ]
 }

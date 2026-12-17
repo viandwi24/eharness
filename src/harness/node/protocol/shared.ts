@@ -1,4 +1,5 @@
 import type { LanguageModelUsage } from 'ai'
+import { HarnessError } from '../../../index.ts'
 import { extraArgsProblem } from '../../runtimes.ts'
 import type { HarnessEndInfo } from './types.ts'
 
@@ -73,7 +74,7 @@ export function endedWithoutResult(
 /** Throws when `extraArgs` is not acceptable (reserved flag, `--`, positionals). Returns the arguments otherwise. */
 export function checkExtraArgs(extra: string[] | undefined, reserved: readonly string[]): string[] {
   const problem = extraArgsProblem(extra, reserved)
-  if (problem !== undefined) throw new Error(`extraArgs: ${problem}.`)
+  if (problem !== undefined) throw new HarnessError('EH_CONFIG_INVALID', `extraArgs: ${problem}.`)
   return extra ?? []
 }
 
