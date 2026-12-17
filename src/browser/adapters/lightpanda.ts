@@ -43,7 +43,7 @@ export function lightpandaAdapter(options: LightpandaAdapterOptions = {}): Brows
     },
     connect: (endpoint, ctx) =>
       connectCdp(endpoint, ctx, {
-        capabilities: { liveView: 'poll', tabs: false },
+        capabilities: { liveView: 'poll', tabs: false, pdf: false },
         imageFormat: 'png',
       }),
     test: async (endpoint, ctx) => ({ version: await cdpVersion(endpoint, ctx) }),

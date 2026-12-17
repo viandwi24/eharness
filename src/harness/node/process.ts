@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { HarnessError } from '../../index.ts'
@@ -143,8 +143,18 @@ function nodeDir(): string {
 }
 
 function accountEnv(): Record<string, string> {
-  const user = process.env.USER ?? process.env.LOGNAME
-  return user === undefined ? {} : { USER: user, LOGNAME: process.env.LOGNAME ?? user }
+  // a service manager or container may start the server without USER/LOGNAME: the OS account
+  let user = process.env.USER ?? process.env.LOGNAME
+  if (user === undefined) {
+    try {
+      user = userInfo().username
+    } catch {
+      user = undefined
+    }
+  }
+  return user === undefined || user === ''
+    ? {}
+    : { USER: user, LOGNAME: process.env.LOGNAME ?? user }
 }
 
 /**

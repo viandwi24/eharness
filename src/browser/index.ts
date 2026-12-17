@@ -90,6 +90,8 @@ export {
   type LiveFrame,
   type LiveInput,
   type PageInfo,
+  type PdfInput,
+  type PdfResult,
   type PublicBrowserProfile,
   type Shot,
   type Snapshot,

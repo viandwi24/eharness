@@ -25,6 +25,16 @@ export {
 } from './events.ts'
 export { createHarnessManager } from './manager.ts'
 export {
+  describeHarnessToolCall,
+  type HarnessLanguageModel,
+  type HarnessLanguageModelOptions,
+  type HarnessModelSession,
+  type HarnessSessionHandle,
+  harnessLanguageModel,
+  isHarnessLanguageModel,
+  renderHarnessPrompt,
+} from './model.ts'
+export {
   DEFAULT_HARNESS_IDLE_TIMEOUT_MS,
   DEFAULT_HARNESS_TIMEOUT_MS,
   HARNESS_PROFILE_KIND,

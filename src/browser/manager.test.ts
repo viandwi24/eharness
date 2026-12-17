@@ -13,6 +13,7 @@ async function setup(
   over: {
     limits?: Parameters<typeof createBrowserManager>[0]['limits']
     runtime?: ReturnType<typeof fakeRuntime>
+    autoInstall?: boolean
   } = {},
 ) {
   const peer = fakeCdpPeer({ url: 'https://example.test/login', title: 'Login' })
@@ -25,6 +26,7 @@ async function setup(
     registry,
     profiles,
     limits: { idleMs: 0, ...over.limits },
+    ...(over.autoInstall === undefined ? {} : { autoInstall: over.autoInstall }),
     systemMemory: async () => ({ totalBytes: 8_000, freeBytes: 3_000 }),
   })
   const events: BrowserEvent[] = []
@@ -96,6 +98,46 @@ describe('leases', () => {
     })
     expect(lease(await manager.lease(manual.id, session('s1'))).open).toBe(true)
     await manager.close()
+  })
+
+  test('autoInstall downloads a missing engine in the background and answers BUSY with progress', async () => {
+    let version: string | undefined
+    let installs = 0
+    const runtime = fakeRuntime({
+      status: async () =>
+        version === undefined
+          ? { state: 'installing', progress: { received: 52_428_800, total: 104_857_600 } }
+          : { state: 'ready', version },
+      install: async () => {
+        installs++
+        version = '1.0.0'
+      },
+    })
+    const first = await setup({ runtime, autoInstall: true })
+    const id = (first.managed as { id: string }).id
+    const busy = await first.manager.lease(id, session('s1'))
+    expect('refused' in busy && busy.kind).toBe('busy')
+    expect('refused' in busy && busy.text).toContain('50% of 100 MB')
+    expect(installs).toBe(0) // it was already installing: no second download
+    version = '1.0.0'
+    expect(lease(await first.manager.lease(id, session('s1'))).open).toBe(true)
+
+    let installed = false
+    const missing = fakeRuntime({
+      status: async () => (installed ? { state: 'ready', version: '1' } : { state: 'missing' }),
+      install: async () => {
+        installed = true
+      },
+    })
+    const second = await setup({ runtime: missing, autoInstall: true })
+    const refused = await second.manager.lease((second.managed as { id: string }).id, session('s1'))
+    expect('refused' in refused && refused.text).toContain('being downloaded')
+    await tick(20)
+    expect(installed).toBe(true)
+    expect(
+      lease(await second.manager.lease((second.managed as { id: string }).id, session('s1'))).open,
+    ).toBe(true)
+    await Promise.all([first.manager.close(), second.manager.close()])
   })
 
   test('idle release closes the lease and stops a managed engine; a call resets the timer', async () => {

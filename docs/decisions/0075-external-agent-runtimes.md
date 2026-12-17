@@ -58,3 +58,13 @@ self-hosted deployments need, and it would add heavy dependencies.
   environment (no parent secrets) and the OS sandbox where available.
 - Mid-run approval bridging, steering, and exposing eharness tools to the CLI over MCP are later
   work; v1 maps eharness permission modes to each CLI's own modes.
+
+## Amendment: a runtime can be the model (P69)
+
+Delegation (`delegate_to_<profile>`) stays. `harnessLanguageModel()` adds a second way to use a
+profile: as the `LanguageModel` of an agent, one CLI turn per model call. The CLI keeps its own
+tools and context (the model ignores the caller's tools with a warning and shows the CLI's tool use
+as reasoning lines), the resume handle lives with the application, and an access `guard` lets
+the application refuse a call without starting anything (personal logins). Rejected: exposing the
+CLI's tool calls as AI SDK tool calls (the CLI executes them itself; replaying them would run them
+twice) and a hidden per-agent compaction (the application turns compaction off for such agents).

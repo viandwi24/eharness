@@ -130,8 +130,15 @@ export const harnessProfileSchema: z.ZodObject = z
       }),
     workdir: z
       .object({
-        mode: z.enum(['per-session', 'per-run', 'fixed']),
-        path: z.string().min(1).optional(),
+        mode: z.enum(['per-session', 'per-run', 'fixed']).meta({
+          title: 'Folder',
+          description:
+            'per-session: one folder per conversation (the CLI resumes there); per-run: a fresh folder every run; fixed: the path below.',
+        }),
+        path: z.string().min(1).optional().meta({
+          title: 'Fixed path',
+          description: 'Only for "fixed": an absolute folder on the server.',
+        }),
       })
       .optional()
       .meta({ title: 'Working directory', ...ehMeta({ group: 'advanced', widget: 'select' }) }),

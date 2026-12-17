@@ -77,6 +77,8 @@ Update this table in the same commit that changes a phase's status.
 | P65 | [External agent runtimes: core](P65-harness-core.md) — `eharness/harness`: runtime definitions, harness profiles, manager, driver port and events, UI mapping, `harnessWorker` tool with personal-login guard, test kit and conformance (ADR-0075, spec 37) | done | 0.14.1 | P66 (after types) |
 | P66 | [External agent runtimes: Node](P66-harness-node.md) — `eharness/harness/node`: verified CLI facts and fixtures, npm installer with exact pins, isolated process spawning, Claude Code, Codex and Antigravity drivers, login sessions, orphan reaper | done | P65 types | P65 |
 | P67 | [Team: harness runtimes](P67-team-harness.md) — Settings page for runtimes, versions and profiles, login wizard, check, worker tools on agents, owner-only personal logins, run log | done | P65, P66 | — |
+| P68 | [Seamless files and browsing](P68-seamless-files-browser.md) — team: `attach_files` (files and links into the chat that asked, size-aware), signed read links for artifacts, file cards in the web chat (part A); PDF and Python libraries, skills, new-agent defaults and browser (part B) | in progress | P65–P67 | — |
+| P69 | [Agent runtimes as providers and models](P69-runtime-models.md) — `harnessLanguageModel()` (spec 37 §5.5), runtime profiles as an agent's model in the team app, one Providers page for providers and runtimes, owner-only personal logins | done | P65–P67 | — |
 
 **P13–P20 ship together as 0.4.0.** All of them are committed directly on `main` (no phase
 branches); each phase adds its own changeset (P13 `patch`, feature phases `minor`), and the next

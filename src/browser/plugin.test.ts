@@ -452,6 +452,28 @@ describe('browser plugin: a person in control', () => {
     await manager.close()
   })
 
+  test('liveLink adds the live view address to a BUSY answer', async () => {
+    const { agent, model, manager, profileId } = await setup(
+      [
+        call('browser_open', { url: URL_A }),
+        { text: 'opened' },
+        call('browser_act', { kind: 'click', ref: 'e3' }),
+        { text: 'busy' },
+      ],
+      { plugin: { liveLink: (id) => `https://team.test/browser/${id}` } },
+    )
+    const session = agent.session('s')
+    await session.send('open it').result
+    const channel = await manager.live(profileId, { id: 'ana' })
+    if ('refused' in channel) throw new Error(channel.text)
+    await channel.takeOver()
+    await session.send('click it').result
+    expect(textOf(lastResults(model)[1]?.output as WireOutput)).toContain(
+      `Live view: https://team.test/browser/${profileId}`,
+    )
+    await manager.close()
+  })
+
   test('browser_request_human parks the turn; the hand back resumes it with formatHandBack', async () => {
     const asked: Array<Record<string, unknown>> = []
     const { agent, model, manager, profileId } = await setup(
@@ -749,6 +771,94 @@ describe('browser_scroll', () => {
     )
     await agent.session('s').send('go').result
     expect(seen.browser_scroll).toBe('write')
+    await manager.close()
+  })
+})
+
+describe('browser_pdf', () => {
+  const PDF = btoa('%PDF-1.4\n<< /Type /Pages /Count 3 >>')
+  const prepared = async (steps: ScriptedStep[], opts: Opts = {}) => {
+    const s = await setup(steps, { caps: { pdf: true }, ...opts })
+    s.peer.handle('Page.printToPDF', () => ({ data: PDF }))
+    return s
+  }
+
+  test('is registered last, only for an engine that prints and with a file system', async () => {
+    const on = await prepared([{ text: 'x' }])
+    await on.agent.session('s').send('go').result
+    expect(toolNames(on.model).at(-1)).toBe('browser_pdf')
+    const off = await setup([{ text: 'x' }])
+    await off.agent.session('s').send('go').result
+    expect(toolNames(off.model)).not.toContain('browser_pdf')
+    const noFs = await prepared([{ text: 'x' }], { fs: false })
+    await noFs.agent.session('s').send('go').result
+    expect(toolNames(noFs.model)).not.toContain('browser_pdf')
+    await Promise.all([on.manager.close(), off.manager.close(), noFs.manager.close()])
+  })
+
+  test('prints html to the output path and answers with a compact line', async () => {
+    const { agent, model, manager, peer } = await prepared([
+      call('browser_pdf', { html: '<h1>Report</h1>', output: '/outputs/report.pdf', margin: 10 }),
+      { text: 'done' },
+    ])
+    await agent.session('s').send('go').result
+    const [result] = lastResults(model)
+    expect(textOf(result?.output as WireOutput)).toBe(
+      'PDF saved to /outputs/report.pdf (3 pages, A4, 1 KB).',
+    )
+    expect(peer.last('Page.setDocumentContent')?.params).toMatchObject({ html: '<h1>Report</h1>' })
+    await manager.close()
+  })
+
+  test('reads a library file and writes next to it by default', async () => {
+    const fs = inMemoryFs({ seed: { '/work/slides.html': '<section>One</section>' } })
+    const peer = fakeCdpPeer({ url: URL_A })
+    installWorld(peer)
+    peer.handle('Page.printToPDF', () => ({ data: PDF }))
+    const registry = createBrowserRegistry([fakeAdapter(peer, { capabilities: { pdf: true } })])
+    const profiles = memoryBrowserProfileStore()
+    const manager = createBrowserManager({ registry, profiles, limits: { idleMs: 0 } })
+    const p = await profiles.create({
+      name: 'W',
+      adapter: 'fake',
+      mode: 'manual',
+      settings: { cdpUrl: 'ws://fake.test/devtools' },
+    })
+    const model = scriptedModel([
+      call('browser_pdf', { path: '/work/slides.html' }),
+      { text: 'ok' },
+    ])
+    const agent = defineHarnessAgent({
+      model,
+      contextWindow: 200_000,
+      storage: { messages: inMemoryMessages(), state: inMemoryState() },
+      logger: silent,
+      plugins: [filesystem({ fs }), browser({ manager, profile: p.id })],
+    })
+    await agent.session('s').send('go').result
+    expect(textOf(lastResults(model)[0]?.output as WireOutput)).toContain('/work/slides.pdf')
+    expect(peer.last('Page.setDocumentContent')?.params).toMatchObject({
+      html: '<section>One</section>',
+    })
+    const saved = await fs.read('/work/slides.pdf').catch(() => undefined)
+    expect(saved).toBeDefined()
+    await manager.close()
+  })
+
+  test('refuses bad input, blocked hosts and a missing source as strings', async () => {
+    const { agent, model, manager } = await prepared([
+      call('browser_pdf', {}),
+      call('browser_pdf', { html: 'x', output: 'report.txt' }),
+      call('browser_pdf', { url: 'http://127.0.0.1:8080/' }),
+      call('browser_pdf', { path: '/nope.html' }),
+      { text: 'done' },
+    ])
+    await agent.session('s').send('go').result
+    const texts = lastResults(model).map((r) => textOf(r.output))
+    expect(texts[0]).toContain('exactly one of html, path or url')
+    expect(texts[1]).toContain('must be an absolute library path ending in .pdf')
+    expect(texts[2]).toContain('BLOCKED')
+    expect(texts[3]).toContain('does not exist')
     await manager.close()
   })
 })

@@ -42,6 +42,14 @@ export interface BrowserManagerOptions {
   /** Clock, epoch ms. Default `Date.now`. */
   now?: () => number
   log?: HarnessLogger
+  /**
+   * Download a managed engine the first time a lease needs it. The download runs in the
+   * background and the lease is refused with a readable `BUSY:` text (with the progress) until it
+   * is done, because a lease must not wait minutes. Default `false` (the app's own "Download"
+   * button does it). A function decides per profile (a profile whose engine runs elsewhere has
+   * nothing to download here).
+   */
+  autoInstall?: boolean | ((profile: BrowserProfile) => boolean)
 }
 
 /** A profile that is not stored yet (the form's "Test connection"). */
@@ -347,6 +355,14 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
       const settings = registry.validate(profile.adapter, profile.mode, profile.settings)
       secrets = secretValuesOf(schema, settings)
       entry.caps = adapter.capabilities(profile.mode, settings)
+      const auto =
+        typeof options.autoInstall === 'function'
+          ? options.autoInstall(profile)
+          : options.autoInstall === true
+      if (profile.mode === 'managed' && auto) {
+        const waiting = await downloadText(adapter)
+        if (waiting !== undefined) return fail(waiting, 'busy')
+      }
       const endpoint =
         profile.mode === 'manual'
           ? await adapter.manualEndpoint(settings)
@@ -394,6 +410,35 @@ export function createBrowserManager(options: BrowserManagerOptions): BrowserMan
     } finally {
       clearTimeout(timeout)
     }
+  }
+
+  /** Start the download of a missing engine; the `BUSY:` text while it is not ready. */
+  async function downloadText(adapter: BrowserAdapter): Promise<string | undefined> {
+    const runtime = adapter.runtime()
+    if (runtime === undefined) return undefined
+    const status = await runtime.status().catch(() => undefined)
+    if (status === undefined || status.version !== undefined) return undefined
+    if (status.state !== 'missing' && status.state !== 'installing' && status.state !== 'error') {
+      return undefined
+    }
+    if (status.state !== 'installing') {
+      void runtime.install().catch((error: unknown) => {
+        options.log?.warn(`browser: downloading ${adapter.label} failed: ${errorText(error)}`)
+      })
+    }
+    const p = status.progress
+    const mb = (n: number): string => `${Math.round(n / 1_048_576)} MB`
+    const progress =
+      p === undefined
+        ? 'starting'
+        : p.total === undefined || p.total <= 0
+          ? `${mb(p.received)} so far`
+          : `${Math.min(99, Math.round((p.received / p.total) * 100))}% of ${mb(p.total)}`
+    const failed =
+      status.state === 'error' && status.error !== undefined
+        ? ` The last attempt failed (${status.error}); trying again.`
+        : ''
+    return `BUSY: the ${adapter.label} browser is being downloaded for the first time (${progress}).${failed} Nothing is wrong; call this tool again in about a minute.`
   }
 
   async function startManaged(

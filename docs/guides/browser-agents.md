@@ -189,6 +189,8 @@ prefix stays stable. In this fixed order:
 | `browser_tabs` | list, open, switch, close tabs (Chrome) | `read` |
 | `browser_request_human` | ask a person to take over; the turn waits | `read` |
 | `browser_eval` | run JavaScript; off unless `allowEval: true` | `external` |
+| `browser_scroll` | scroll the page or an element, optionally wait for content | `read` |
+| `browser_pdf` | print HTML (a string, a library file, or a URL) to a PDF file in the library; Chrome only, needs `filesystem()` | `write` |
 
 ### Snapshots and refs
 
@@ -236,6 +238,37 @@ Images cost tokens, so the defaults are conservative:
 
 Prefer snapshots and `browser_read` for text; use screenshots for layout, charts and canvases.
 
+### PDFs and slides
+
+`browser_pdf` is the PDF printer of the agent: the agent writes a document as HTML and CSS (a script
+can put data and charts into it), saves it as a library file and calls
+`browser_pdf({ path: '/outputs/report.html', preview: true })`. The result names the PDF
+(`/outputs/report.pdf`), its page count and size; with `preview` the model also sees a picture of
+the print layout to check before it hands the file over.
+
+- It prints in a **fresh tab of the session's own browser profile** and closes it, so the page the
+  agent is browsing keeps its state and refs. There is no second, hidden Chrome: when the profile is
+  managed it is started on first use, like for any browser tool (`autoInstall` downloads Chrome the
+  first time, below). With a profile that cannot print (Lightpanda) the tool is not registered.
+- Page breaks and sizes are CSS: `@page { size: A4; margin: 15mm }`, `break-after: page`,
+  `break-inside: avoid`, `print-color-adjust: exact`. The `paper`, `landscape`, `margin` and `scale`
+  options are defaults the CSS overrides.
+- **Slides** are one `<section>` per slide with a fixed `@page { size: 297mm 167mm; margin: 0 }`,
+  `height` 1 mm below the page height and `break-after: page` on every slide but the last (an
+  exact-height slide with a break after it prints an extra blank page).
+- Scripts in an `html` or `path` document do not run (the document is the agent's own text; set
+  `scripts: true` to allow them), images must be `data:` URIs or https addresses, and system fonts
+  are the safe choice.
+- `url` prints a live page (domain rules apply, and a redirect to a blocked host saves nothing).
+
+### First use of a managed Chrome
+
+`createBrowserManager({ autoInstall: true })` makes the first lease of a managed profile download
+the engine when it is missing. The download runs in the background and the lease answers
+`BUSY: the Chrome browser is being downloaded for the first time (42% of 160 MB). … call this tool
+again in about a minute.`, so the agent tells the person (or waits) instead of a tool call hanging
+for minutes. `autoInstall` can be a function of the profile.
+
 ## 5. Live view, take over and request human
 
 `manager.live(profileId, { id })` returns a channel with a stream of frames and an `input()` method.
@@ -254,6 +287,9 @@ The app's `requestHuman` callback notifies someone (the team app opens a `takeov
 **Open browser** button). When the person hands back, the app resolves the wait with
 `formatHandBack(info)`, for example `Dana handed the browser back · page "Dashboard" https://...`. The
 agent then takes a new snapshot. Without a `requestHuman` callback the tool is not registered.
+`browser({ liveLink })` takes a function from a profile id to the address of your live view page; it
+is added to the `BUSY:` answers and to the wait payload (`liveUrl`) so a chat can link the person to
+the browser they should act in.
 
 ## 6. Security
 
@@ -327,6 +363,9 @@ process restarts, the engine and the lease are gone: the first browser call re-o
 | `BLOCKED: ... covers e5` | A banner or dialog is in the way: close it first. |
 | `ERROR: ... cross-site iframe ... not supported yet` | Out-of-process iframes (embedded widgets) are not covered in this version; use the page's own URL or a person's takeover. |
 | Hosted service connects, then drops | Its sessions expire. Create a new session and update the profile's `cdpUrl`. |
+| `BUSY: the Chrome browser is being downloaded` | `autoInstall` is on and the engine is missing: it is a one-time download in the background; call again in a minute. A failed download shows its error and is retried at the next call. |
+| No `browser_pdf` tool | The engine cannot print (Lightpanda), there is no `filesystem()` plugin, or the profile is not Chrome. |
+| The PDF has a blank last page | A slide or section of the exact page height with `break-after: page` on the last one: use `break-after: auto` on the last, or make the sections 1 mm shorter. |
 | No screenshot tool | The model has no image input (`images: false`), there is no `filesystem()` plugin, or the adapter has no screenshot capability. |
 
 ## Where next

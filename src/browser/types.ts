@@ -12,6 +12,8 @@ import type {
   LiveFrame,
   LiveInput,
   PageInfo,
+  PdfInput,
+  PdfResult,
   Shot,
   Snapshot,
   TabInfo,
@@ -24,6 +26,8 @@ export type {
   LiveFrame,
   LiveInput,
   PageInfo,
+  PdfInput,
+  PdfResult,
   Shot,
   Snapshot,
   TabInfo,
@@ -52,6 +56,8 @@ export interface BrowserCapabilities {
   tabs: boolean
   /** The engine keeps cookies across leases in this mode. */
   persistentProfile: boolean
+  /** Prints pages to PDF (`BrowserConnection.pdf`). Absent: no. */
+  pdf?: boolean
 }
 
 /** Sizes, waits and the manager's own limits (spec 35 §7). */
@@ -118,6 +124,8 @@ export interface BrowserConnection {
   page?(signal?: AbortSignal): Promise<PageInfo>
   /** Start a live feed of the current page (the manager adds the controller rules). */
   live?(): Promise<LiveFeed>
+  /** Print an HTML string or a URL to PDF in a throwaway tab; the current page is untouched. */
+  pdf?(input: PdfInput, signal?: AbortSignal): Promise<PdfResult | string>
   /** Run a script in the page; returns the result as text. Only used when `allowEval` is on. */
   eval?(expression: string, signal?: AbortSignal): Promise<string>
   /** Forget every ref (a person handed the browser back; the page may have changed). */

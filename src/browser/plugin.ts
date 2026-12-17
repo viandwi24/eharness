@@ -26,6 +26,7 @@ import {
   ACT_DESCRIPTION,
   EVAL_DESCRIPTION,
   OPEN_DESCRIPTION,
+  PDF_DESCRIPTION,
   READ_DESCRIPTION,
   REQUEST_HUMAN_DESCRIPTION,
   SCREENSHOT_DESCRIPTION,
@@ -50,6 +51,7 @@ export type BrowserToolName =
   | 'browser_profiles'
   | 'browser_use'
   | 'browser_scroll'
+  | 'browser_pdf'
 
 /** The `browser` service (spec 35 §5.3). */
 export interface BrowserService {
@@ -136,6 +138,17 @@ export interface BrowserOptions {
   /** `metadata.risk` per tool. Defaults: `browser_act` and `browser_eval` `external` (`write` for a trusted profile), the rest (including `browser_scroll`) `read`. */
   risk?: Partial<Record<BrowserToolName, ToolRisk>>
   limits?: BrowserPluginLimits
+  /**
+   * `browser_pdf` (needs the filesystem plugin and an engine that prints, such as Chrome): where a
+   * PDF without an explicit `output` goes. Default `/outputs/`.
+   */
+  pdf?: { folder?: string }
+  /**
+   * Where a person can watch and take over this profile's browser (the app's live view page).
+   * It is added to `BUSY:` answers and to the `browser_request_human` wait, so the chat can show
+   * it when a human step is needed.
+   */
+  liveLink?: (profileId: string) => string | undefined
   /** Rename tools. */
   toolNames?: Partial<Record<BrowserToolName, string>>
 }
@@ -258,6 +271,41 @@ function formatTabs(tabs: TabInfo[]): string {
     .join('\n')
 }
 
+const pdfInput = z.object({
+  html: z.string().min(1).optional().describe('A complete HTML document to print'),
+  path: z.string().optional().describe('Library path of an HTML file to print'),
+  url: z.string().optional().describe('Full http(s) address of a page to print'),
+  output: z.string().optional().describe('Library path of the PDF to write, ending in .pdf'),
+  paper: z.enum(['a4', 'a3', 'a5', 'letter', 'legal']).optional(),
+  landscape: z.boolean().optional(),
+  margin: z.number().min(0).max(50).optional().describe('Margin on every side, in millimetres'),
+  scale: z.number().min(0.1).max(2).optional().describe('Scale of the content (default 1)'),
+  background: z.boolean().optional().describe('Print backgrounds (default true)'),
+  scripts: z.boolean().optional().describe('Run the scripts of the html or path document'),
+  preview: z
+    .boolean()
+    .optional()
+    .describe('Also return a picture of the document laid out for print'),
+})
+type PdfToolInput = z.infer<typeof pdfInput>
+
+/** Where a PDF goes: `output`, next to the source file, or a stamped name in the folder. */
+function pdfOutputPath(input: PdfToolInput, folder: string): string {
+  const bad = (p: string): boolean =>
+    !p.startsWith('/') || p.includes('..') || p.endsWith('/') || !p.toLowerCase().endsWith('.pdf')
+  if (input.output !== undefined) {
+    return bad(input.output)
+      ? `ERROR: output must be an absolute library path ending in .pdf (got "${input.output.slice(0, 80)}").`
+      : input.output
+  }
+  if (input.path !== undefined) {
+    const next = `${input.path.replace(/\.[^./]+$/, '')}.pdf`
+    return bad(next) ? `ERROR: cannot derive a .pdf path from ${input.path}; give output.` : next
+  }
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  return `${folder}document-${stamp}.pdf`
+}
+
 /**
  * The browser tools (spec 35). The tool list is fixed when the session opens and follows the
  * profile's adapter: no screenshot support, no model image input or no filesystem plugin means no
@@ -289,6 +337,10 @@ export function browser(options: BrowserOptions): HarnessPlugin<'browser'> {
   const inModel = Math.max(1, shotsOptions.inModel ?? 3)
   const keep = Math.max(1, shotsOptions.keep ?? 50)
   const autoSnapshot = options.autoSnapshot ?? 'changed'
+  const pdfFolder = (() => {
+    const f = options.pdf?.folder ?? '/outputs/'
+    return f.endsWith('/') ? f : `${f}/`
+  })()
   const names = (n: BrowserToolName): string => options.toolNames?.[n] ?? n
 
   return definePlugin({
@@ -418,7 +470,10 @@ export function browser(options: BrowserOptions): HarnessPlugin<'browser'> {
         if (typeof l === 'string') return l
         if (acting) {
           const busy = l.busyText()
-          if (busy !== undefined) return busy
+          if (busy !== undefined) {
+            const link = options.liveLink?.(l.profileId)
+            return link === undefined ? busy : `${busy} Live view: ${link}`
+          }
         }
         l.touch()
         try {
@@ -799,6 +854,9 @@ export function browser(options: BrowserOptions): HarnessPlugin<'browser'> {
               payload: {
                 kind: 'browser-takeover',
                 profileId,
+                ...(options.liveLink?.(profileId as string) === undefined
+                  ? {}
+                  : { liveUrl: options.liveLink(profileId as string) }),
                 ...(started?.payload as object | undefined),
               },
             } as WaitStart
@@ -900,6 +958,7 @@ export function browser(options: BrowserOptions): HarnessPlugin<'browser'> {
         names('browser_open'),
         names('browser_act'),
         names('browser_scroll'),
+        names('browser_pdf'),
         names('browser_screenshot'),
       ])
       const windowImages = (messages: ModelMessage[]): ModelMessage[] | undefined => {
@@ -976,6 +1035,84 @@ export function browser(options: BrowserOptions): HarnessPlugin<'browser'> {
           )
         },
       } as never)
+
+      if (caps.pdf === true && fsOk) {
+        tools[names('browser_pdf')] = tool({
+          description: PDF_DESCRIPTION,
+          inputSchema: pdfInput,
+          metadata: { risk: risk('browser_pdf', 'write') },
+          toModelOutput: modelOutput,
+          execute: async (
+            input: PdfToolInput,
+            { abortSignal }: { abortSignal?: AbortSignal },
+          ): Promise<string | BrowserShotRef> => {
+            const given = [input.html, input.path, input.url].filter((x) => x !== undefined)
+            if (given.length !== 1) return 'ERROR: give exactly one of html, path or url.'
+            if (input.url !== undefined) {
+              const blocked = checkUrl(input.url, rules())
+              if (blocked !== undefined) return blocked
+            }
+            let html = input.html
+            if (input.path !== undefined) {
+              if (fs?.readBytes === undefined) return 'ERROR: files cannot be read here.'
+              const file = await fs.readBytes(input.path).catch(() => null)
+              if (file === null) return `ERROR: ${input.path} does not exist.`
+              html = new TextDecoder().decode(file.bytes)
+            }
+            const output = pdfOutputPath(input, pdfFolder)
+            if (output.startsWith('ERROR:')) return output
+            return guarded<string | BrowserShotRef>(false, async (l) => {
+              if (l.connection.pdf === undefined) return 'ERROR: this browser cannot print PDFs.'
+              const made = await l.connection.pdf(
+                {
+                  ...(html === undefined ? {} : { html }),
+                  ...(input.url === undefined ? {} : { url: input.url }),
+                  ...(input.paper === undefined ? {} : { paper: input.paper }),
+                  ...(input.landscape === undefined ? {} : { landscape: input.landscape }),
+                  ...(input.margin === undefined
+                    ? {}
+                    : {
+                        margin: {
+                          top: input.margin,
+                          right: input.margin,
+                          bottom: input.margin,
+                          left: input.margin,
+                        },
+                      }),
+                  ...(input.scale === undefined ? {} : { scale: input.scale }),
+                  ...(input.background === undefined ? {} : { background: input.background }),
+                  ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+                  rules: rules(),
+                  ...(input.preview === true && personShots ? { preview: true } : {}),
+                },
+                abortSignal,
+              )
+              if (typeof made === 'string') return made
+              if (input.url !== undefined) {
+                // a redirect may have ended on a host the rules refuse
+                const blocked = checkUrl(made.page.url, rules())
+                if (blocked !== undefined) return `${blocked} The PDF was not saved.`
+              }
+              const written = await fs?.writeBytes?.(output, made.bytes, {
+                mediaType: 'application/pdf',
+                author: 'browser',
+              })
+              if (written === undefined || !written.ok) {
+                return `ERROR: the PDF could not be saved to ${output}${written === undefined ? '' : ` (${written.reason})`}.`
+              }
+              const kb = Math.max(1, Math.round(made.bytes.length / 1024))
+              const text = `PDF saved to ${output} (${made.pages === undefined ? 'pages unknown' : `${made.pages} page${made.pages === 1 ? '' : 's'}`}, ${(input.paper ?? 'a4').toUpperCase()}${input.landscape === true ? ' landscape' : ''}, ${kb} KB).`
+              if (made.preview === undefined) return text
+              const ref = await storeShot(made.preview, made.page)
+              if (typeof ref === 'string') return `${text}\n${ref}`
+              return {
+                ...ref,
+                text: `${text}\nPreview of the printed layout (one long image): ${ref.path}`,
+              }
+            })
+          },
+        } as never)
+      }
 
       return {
         tools: tools as never,

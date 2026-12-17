@@ -273,6 +273,11 @@ function installDefaults(peer: FakeCdpPeer): void {
   const empty = (): Record<string, unknown> => ({})
   for (const m of [
     'Target.setAutoAttach',
+    'Target.disposeBrowserContext',
+    'Fetch.enable',
+    'Fetch.continueRequest',
+    'Fetch.failRequest',
+    'Runtime.runIfWaitingForDebugger',
     'Target.setDiscoverTargets',
     'Target.activateTarget',
     'Page.enable',
@@ -300,6 +305,8 @@ function installDefaults(peer: FakeCdpPeer): void {
     return { targetInfo: { ...t } }
   })
   peer.handle('Target.attachToTarget', (p) => ({ sessionId: `S-${String(p.targetId)}` }))
+  let contexts = 0
+  peer.handle('Target.createBrowserContext', () => ({ browserContextId: `CTX${++contexts}` }))
   peer.handle('Target.createTarget', (p) => ({
     targetId: peer.newTarget(String(p.url ?? 'about:blank')),
   }))

@@ -4,6 +4,7 @@
  *
  * @see docs/specs/35-browser.md
  */
+import type { DomainRules } from '../domains.ts'
 import type { CdpClient } from './client.ts'
 
 /** The page a tool talks about: always plain data, never a handle. */
@@ -142,6 +143,45 @@ export interface Shot {
   height: number
   /** SHA-1 of `bytes`, hex. */
   hash: string
+}
+
+/** What to print (spec 35 §4.5): exactly one of `html` and `url`. */
+export interface PdfInput {
+  /** A complete HTML document (or fragment) to print. Scripts are off unless `scripts` is true. */
+  html?: string
+  /** A page to print (http(s)). */
+  url?: string
+  /** `a4` (default), `a3`, `a5`, `letter` or `legal`. */
+  paper?: 'a4' | 'a3' | 'a5' | 'letter' | 'legal'
+  landscape?: boolean
+  /** Margins in millimetres. Default 15 each; a CSS `@page` margin wins. */
+  margin?: { top?: number; right?: number; bottom?: number; left?: number }
+  /** Print background colours and images. Default true. */
+  background?: boolean
+  /** Scale of the page content, 0.1 to 2. Default 1. */
+  scale?: number
+  /** Let the page's own CSS `@page { size }` choose the paper. Default true. */
+  cssPageSize?: boolean
+  /** Run the scripts of an `html` document. Default false. */
+  scripts?: boolean
+  /**
+   * The domain rules every request of the print tab is checked against (default: public hosts
+   * only). The print always runs in its own browser context.
+   */
+  rules?: DomainRules
+  /** Longest wait for fonts and images, ms. Default 10 000. */
+  waitMs?: number
+  /** Also return a screenshot of the document laid out for print (one long image). */
+  preview?: boolean
+}
+
+/** A printed PDF. */
+export interface PdfResult {
+  bytes: Uint8Array
+  /** Page count when it could be read from the file. */
+  pages: number | undefined
+  page: PageInfo
+  preview?: Shot
 }
 
 /** One tab as the model sees it. */

@@ -3,7 +3,7 @@
 Status: **Draft**. Modules: `src/harness/*` (runtime-neutral) and `src/harness/node/*` (Node-only,
 ADR-0036). Design: [ADR-0075](../decisions/0075-external-agent-runtimes.md). Plans:
 [P65](../plans/P65-harness-core.md), [P66](../plans/P66-harness-node.md),
-[P67](../plans/P67-team-harness.md). Builds on spec 01 (plugins), 09 (tools), 11 (approvals), 12
+[P67](../plans/P67-team-harness.md), [P69](../plans/P69-runtime-models.md). Builds on spec 01 (plugins), 09 (tools), 11 (approvals), 12
 (usage, cost), 20 (subagents: delegation, background), 23 §2–3 (profiles, forms, secrets).
 
 An eharness agent hands a task to an **external agent runtime**: an official coding-agent CLI such
@@ -282,6 +282,55 @@ interface HarnessWorkerOptions {
   prefix); the check is at execution time.
 `HarnessWorkerOptions.onRun?(record)` receives `{ profileId, runtime, version, sessionId, finish,
 usage, costUsd, durationMs, toolCalls }` (`version` is the CLI's real version when it reported one) after each run (audit, model-call logs).
+
+### 5.5 Runtime as the model
+
+`harnessLanguageModel(options)` returns an AI SDK `LanguageModelV4` whose every call is one turn
+of the CLI behind a harness profile, so an agent can use a runtime profile as its model instead
+of (or besides) delegating to it with `delegate_to_<profile>`.
+
+```ts
+harnessLanguageModel({
+  manager, profileId,
+  cwd: string | (() => string | Promise<string>),
+  session?: { get(): Promise<HarnessSessionHandle | undefined>; set(h: HarnessSessionHandle | undefined): Promise<void> },
+  guard?: () => string | undefined | Promise<string | undefined>,
+  onRun?: (record: HarnessRunRecord) => void | Promise<void>,
+  runtime?: string,   // provider is `harness:<runtime>` (default `harness`)
+  modelId?: string,   // default profileId
+  maxTranscriptChars?: number, // default 60 000
+}): LanguageModelV4
+```
+
+- **The CLI is the agent.** It runs with its own tools in `cwd`; the `tools` of a call are ignored
+  with an `unsupported` warning (`feature: 'tools'`) and the model never emits tool-call parts.
+  Its tool use is shown as reasoning lines (`▸ Read notes.md`, `  ✗ Bash failed`).
+- **Prompt.** `system` messages and the conversation are rendered into the CLI's single prompt. With
+  a resume handle (`session.get()`, same `cwd`, same version pin) only the user content after the
+  last assistant message is sent; without one the prompt is the instructions plus a compact
+  transcript, cut from the oldest end to `maxTranscriptChars` (the last request is never cut). The
+  handle is stored with `session.set` when the CLI reports its session, and dropped (`set(undefined)`)
+  after a failed resumed run. A handle of another folder or version pin is not resumed.
+- **Stream.** `text` events become text parts, `reasoning` events reasoning parts. `finish`
+  carries the summed usage (input, output, cache read and write) and
+  `providerMetadata.eharness = { cost?, harness: { costUsd?, runtime, version, sessionId? } }`;
+  `eharness.cost` is where `providerReportedCost` already looks, so the turn is priced with the
+  CLI's own number. `stop` maps to `stop`, `max-turns` to `length`, `interrupted` to `interrupted`,
+  `budget` to `other`, `error` and `timeout` to `error`.
+- **Errors.** A failed run, a disabled or missing profile and a CLI that cannot start end the
+  stream with an `error` part (readable text) and a `finish`; the stream never hangs. `doGenerate`
+  collects `doStream` and throws that error when nothing was answered.
+- **Abort** (the call's `abortSignal`, or cancelling the stream) interrupts the run (grace, then
+  kill, as in §6.2).
+- **Guard.** `guard` runs before anything starts; a string is the whole answer of the call (text
+  part, finish `stop`, no CLI run). Applications use it for access rules such as a personal login
+  that only its owner may use (§8).
+- The model keeps no state: the application decides where the handle lives (the team app uses
+  the session state of a plugin and builds the model in a `step.prepare` hook, per session).
+- Helpers: `renderHarnessPrompt`, `describeHarnessToolCall`, `isHarnessLanguageModel`.
+
+Compaction is the application's call: the CLI keeps its own context, so an agent on this model
+should run with `compaction: false`.
 
 ## 6. Node module (`eharness/harness/node`)
 
@@ -587,3 +636,6 @@ Configuration errors (`EH_CONFIG_INVALID`) for a bad profile at `put`; run failu
   rejects, interrupt ends the run, resume id passed, secrets redacted.
 - Node: a fake CLI script that replays fixtures exercises the real spawner and parser; the
   installer is tested against a local fake registry. Live runs are opt-in (`HARNESS_LIVE=1`).
+- `harnessLanguageModel`: stream mapping (text, reasoning, tool use as reasoning lines, usage, cost
+  metadata), resume handle stored and used (prompt reduced to the new user content), transcript
+  cap, abort, error and unavailable profile, tools warning, guard, `onRun`.

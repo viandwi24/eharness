@@ -12,6 +12,7 @@ import {
 } from './client.ts'
 import { startLive } from './live.ts'
 import { call, errorText, gotoUrl, pageInfo, settle } from './page.ts'
+import { renderPdf } from './pdf.ts'
 import { readPage } from './read.ts'
 import { type ShotOptions, takeScreenshot } from './shot.ts'
 import { takeSnapshot } from './snapshot.ts'
@@ -23,6 +24,8 @@ import {
   DEFAULT_CDP_LIMITS,
   type LiveFeed,
   type PageInfo,
+  type PdfInput,
+  type PdfResult,
   type Shot,
   type Snapshot,
   type TabInfo,
@@ -35,6 +38,8 @@ export interface CdpCapabilities {
   liveView: 'screencast' | 'poll'
   takeover: boolean
   tabs: boolean
+  /** Prints pages to PDF (`Page.printToPDF`). Default true. */
+  pdf?: boolean
 }
 
 /** Options of {@link cdpBrowserConnection}. */
@@ -75,6 +80,8 @@ export interface CdpBrowserConnection {
   ): Promise<TabInfo[] | string>
   /** URL and title of the current page (cheap: no snapshot, no text extraction). */
   page(signal?: AbortSignal): Promise<PageInfo>
+  /** Print an HTML string or a URL to PDF in a throwaway tab (the current tab is untouched). */
+  pdf(input: PdfInput, signal?: AbortSignal): Promise<PdfResult | string>
   /** Run a script in the current page (`browser_eval`); the result as text, or an `ERROR:` text. */
   evalScript(expression: string, signal?: AbortSignal): Promise<string>
   /** Start a live feed of the current tab (the manager adds controller rules). */
@@ -245,6 +252,12 @@ export function wrapCdpClient(
                 : JSON.stringify(value)
           return text.length > 10_000 ? `${text.slice(0, 10_000)}\n… truncated` : text
         },
+        (t) => t,
+        signal,
+      ),
+    pdf: (input, signal) =>
+      guard(
+        () => renderPdf(client, limits, input, { format }, signal),
         (t) => t,
         signal,
       ),

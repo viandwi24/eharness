@@ -125,6 +125,7 @@ export function chromeAdapter(options: ChromeAdapterOptions = {}): BrowserAdapte
       takeover: true,
       tabs: true,
       persistentProfile: mode === 'managed',
+      pdf: true,
     }),
     connect: (endpoint, ctx) => connectCdp(endpoint, ctx),
     test: async (endpoint, ctx) => ({ version: await cdpVersion(endpoint, ctx) }),

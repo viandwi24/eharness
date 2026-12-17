@@ -41,6 +41,8 @@ export function fromCdp(connection: CdpBrowserConnection): BrowserConnection {
     out.tabs = (input, signal) => connection.tabs(input, signal)
   }
   out.eval = (expression, signal) => connection.evalScript(expression, signal)
+  if (connection.capabilities.pdf !== false)
+    out.pdf = (input, signal) => connection.pdf(input, signal)
   return out
 }
 

@@ -60,3 +60,15 @@ export const SCREENSHOT_FOR_PERSON_DESCRIPTION: string =
 /** What a model without image input reads after a screenshot. */
 export const SCREENSHOT_FOR_PERSON_TEXT: string =
   '[The screenshot is saved and shown to the person in the chat. You cannot see images: describe the page from browser_snapshot or browser_read if needed, and never say you cannot take screenshots.]'
+
+export const PDF_DESCRIPTION: string =
+  'Make a PDF from HTML with the browser: a complete HTML document (`html`), an HTML file of the ' +
+  'library (`path`) or a web page (`url`); give exactly one. The PDF is saved to the library at ' +
+  '`output` (default: next to the source file, or in the PDFs folder) and the result names the ' +
+  'path, the page count and the size. It prints in a separate tab, so the page you are browsing ' +
+  'is not touched. Style the page for print: `@page { size: A4; margin: 15mm }`, ' +
+  '`break-after: page` between slides or sections, `print-color-adjust: exact` for backgrounds. ' +
+  'Scripts do not run in `html` or `path` (set `scripts` to allow them); images must be ' +
+  'embedded as data: URIs or be https addresses. `paper` is a4 (default), a3, a5, letter or ' +
+  'legal; `landscape` and `margin` (millimetres) are optional. With `preview` you also get a ' +
+  'picture of the whole document laid out for print, to check it before you deliver it.'

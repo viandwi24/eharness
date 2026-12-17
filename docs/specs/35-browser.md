@@ -78,6 +78,7 @@ interface BrowserCapabilities {
   takeover: boolean                          // remote input from a person
   tabs: boolean
   persistentProfile: boolean                 // engine keeps cookies across leases in this mode
+  pdf?: boolean                              // prints pages to PDF (§4.5); Chrome true, Lightpanda false
 }
 
 createBrowserRegistry(adapters: BrowserAdapter[]): BrowserRegistry
@@ -175,6 +176,7 @@ interface BrowserConnection {
   page?(signal): Promise<PageInfo>            // URL and title, cheap (no snapshot)
   live?(): Promise<LiveFeed>                  // §7; the manager wraps it with controller rules into LiveChannel
   eval?(expression: string, signal): Promise<string>  // browser_eval; result as text, `ERROR:` text on failure
+  pdf?(input: PdfInput, signal): Promise<PdfResult | string>  // §4.5; only when capabilities.pdf
   clearRefs?(): void                          // hand back: the page may have changed
   onClose?(handler: (reason: string) => void): () => void // the connection ended by itself: the manager drops the lease
   close(): Promise<void>
@@ -240,6 +242,38 @@ bytes via `crypto.subtle`, used for "unchanged").
 fixed extractor run with `Runtime.evaluate` (no page script is trusted; the extractor is a constant
 string). An adapter may provide a native reader (Lightpanda `LP.getMarkdown`). Capped at
 `limits.readChars` (default 30 000) with an offset.
+
+### 4.5 PDF
+
+```ts
+interface PdfInput {
+  html?: string; url?: string                // exactly one
+  paper?: 'a4' | 'a3' | 'a5' | 'letter' | 'legal'   // default a4
+  landscape?: boolean
+  margin?: { top?: number; right?: number; bottom?: number; left?: number }  // mm, default 15; CSS @page wins
+  background?: boolean                       // print backgrounds, default true
+  scale?: number                             // 0.1 to 2, default 1
+  cssPageSize?: boolean                      // let @page { size } choose the paper, default true
+  scripts?: boolean                          // run the scripts of an html document, default false
+  waitMs?: number                            // fonts and images, default 10 000, max 20 000
+  preview?: boolean                          // also a screenshot of the print layout
+}
+interface PdfResult { bytes: Uint8Array; pages: number | undefined; page: PageInfo; preview?: Shot }
+```
+
+`pdf` opens a new tab (`Target.createTarget`), so the page the agent is working on is not touched
+and its refs stay valid, loads the document (an HTML string through `Page.setDocumentContent` on a
+blank page, with script execution off unless `scripts`; a URL through `Page.navigate`), waits for
+the network to settle and for fonts and images (bounded), prints with `Page.printToPDF`
+(`preferCSSPageSize`, so `@page { size; margin }` and `break-after: page` decide pages), and closes
+the tab again, also on failure. `pages` is read from the file (`/Count` of the page tree). `preview`
+sets the viewport to the paper width, emulates print media and takes one full-page screenshot
+(capped by `shotMaxHeight`): a convenience for checking, not a page-by-page render. Expected
+failures are `ERROR:` strings.
+
+Sub-resources of the document (images, fonts, styles by address) are loaded by the browser and, as
+everywhere in this module, not filtered by the domain rules; the top-level `url` is checked before
+printing, and after it for a redirect.
 
 ### Picking a profile (`choose`)
 
@@ -309,10 +343,10 @@ agent by default; sharing a profile between agents is allowed and serial (`BUSY:
 
 Fixed order: `browser_open`, `browser_snapshot`, `browser_act`, `browser_screenshot`,
 `browser_read`, `browser_tabs`, `browser_request_human`, `browser_eval`, then the optional
-`browser_profiles` / `browser_use` and, appended last (the earlier order never changes), `browser_scroll`. A tool is registered only
+`browser_profiles` / `browser_use` and, appended last (the earlier order never changes), `browser_scroll`, then `browser_pdf`. A tool is registered only
 when the **adapter's** capabilities allow it (decided at session open from the profile, so the
 tool list is stable for the session, spec 02 §5): no `screenshot` → no `browser_screenshot`; no
-`tabs` → no `browser_tabs`; no `requestHuman` or no `takeover` → no `browser_request_human`.
+`tabs` → no `browser_tabs`; no `pdf` capability or no filesystem plugin → no `browser_pdf`; no `requestHuman` or no `takeover` → no `browser_request_human`.
 
 | Tool | Input | Default risk |
 |---|---|---|
@@ -325,6 +359,7 @@ tool list is stable for the session, spec 02 §5): no `screenshot` → no `brows
 | `browser_request_human` | `{ reason }` | `read` |
 | `browser_eval` | `{ expression }` | `external`; `write` for a trusted profile |
 | `browser_scroll` | `{ direction?, amount?, pages?, ref?, waitMs? }` | `read` |
+| `browser_pdf` | `{ html? \| path? \| url?, output?, paper?, landscape?, margin?, scale?, background?, scripts?, preview? }` | `write` |
 
 All results are strings or a media reference (§5.2); expected failures are `ERROR:`, `STALE:`,
 `BLOCKED:` or `BUSY:` strings, never throws (hard rule 6). Page text (snapshot, read, titles, eval
@@ -352,6 +387,21 @@ handoff, spec 32); its `WaitStart` is returned with `payload.kind: 'browser-take
 with the refusal text. The app resolves the wait when the person hands back; `formatHandBack(state)` gives the
 default output: `<by> handed the browser back · page "<title>" <url>`. The agent takes a new
 snapshot after it.
+
+`browser_pdf` makes a PDF from an HTML string (`html`), an HTML file of the library (`path`, read
+through the `fs` service; the way to print a long document without pasting it into an argument) or
+a web page (`url`, domain rules apply), exactly one of them. The PDF is written through the `fs`
+service to `output` (an absolute path ending in `.pdf`), else next to the source file, else to a
+stamped name in `pdf.folder` (default `/outputs/`). The result is one line: `PDF saved to
+<path> (3 pages, A4, 84 KB).`; with `preview` it is a media reference (§5.2) whose text carries the
+line. It takes the session's lease (so a managed profile starts on first use) but prints in its
+own tab (§4.5) and so also works while a person controls the browser. Without a model that sees
+images, `preview` is for the person only. Slides are HTML sections with `break-after: page` and
+`@page { size }`; the team example's skill documents the recipe.
+
+`BrowserOptions.liveLink(profileId)` returns the address of an app's live view page. It is
+appended to the `BUSY:` answer of acting tools (`… Live view: <link>`) and put into the payload of
+the `browser_request_human` wait (`liveUrl`), so the chat can show where a person acts.
 
 ### 5.2 Screenshots in the model's next step
 
@@ -473,6 +523,7 @@ profile; the choice is app data (`profile.metadata.runtime`), not an adapter set
 createBrowserManager({
   registry: BrowserRegistry
   profiles: BrowserProfileStore       // wrap it with sealedBrowserProfiles for secrets at rest
+  autoInstall?: boolean | ((profile) => boolean)  // download a missing managed engine on the first lease (below)
   limits?: Partial<BrowserLimits>     // idleMs (5 min), maxLeases (8), startTimeoutMs (60 s), denyDomains, allowPrivateHosts, stopOnIdle (true), + the CDP sizes and waits
   systemMemory?: () => SystemMemory | Promise<SystemMemory>  // {totalBytes, freeBytes}  // `systemMemory` of eharness/browser/node
   now?: () => number
@@ -520,6 +571,13 @@ interface LiveChannel {
   current one, or the manager opens the browser for them (holder `person`) to log in; a lease only a
   person opened is released when the last viewer leaves, and a session can take it over while the
   agent controls it. `maxLeases` answers `BUSY: <n> browsers are open (the limit is <max>)`.
+- **First lease of a managed engine.** With `autoInstall` a lease of a managed profile whose runtime
+  reports no installed version (`missing`, `error`, or `installing`) starts `runtime.install()` in
+  the background (once) and is refused with `BUSY: the <engine> browser is being downloaded for the
+  first time (42% of 160 MB). … call this tool again in about a minute.`: a lease must not wait
+  minutes for a download, and the agent gets the progress as text. A failed download shows its last
+  error and is tried again at the next lease. Without `autoInstall` the app's own "Download" button
+  does it.
 - **Release.** A lease ends when it is idle for `idleMs` (every tool call and live input moves the
   deadline; it is never released at the end of a turn, so a long-run job keeps it across
   checkpoints, §5; it is not released while a viewer is attached or a person controls), by the
