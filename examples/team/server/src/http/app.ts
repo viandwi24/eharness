@@ -15,6 +15,7 @@ import { createLoginAuth, createLoginThrottle, SESSION_COOKIE } from '../app/log
 import type { Deps } from '../app/ports.ts'
 import { liveProfileOf, takeLiveTicket } from './live-tickets.ts'
 import { agentHealthRoutes } from './routes/agent-health.ts'
+import { agentRuntimeRoutes } from './routes/agent-runtimes.ts'
 import { agentRoutes } from './routes/agents.ts'
 import { alarmRoutes } from './routes/alarms.ts'
 import { artifactRoutes } from './routes/artifacts.ts'
@@ -143,6 +144,11 @@ export const OPENAPI_DOC: OpenAPIObjectConfig = {
       name: 'browser',
       description:
         'Browsers agents drive (docs/plans/P48-browser.md): adapters and their managed runtimes (download, start, stop), profiles with their logins, resource usage, screenshots, and the live view with takeover (a WebSocket).',
+    },
+    {
+      name: 'harness',
+      description:
+        "External agent runtimes (docs/plans/P67-team-harness.md): Claude Code, Codex and Antigravity CLIs: installed versions, profiles (API key, token or the owner's own CLI login), checks, a test run and the login flow. Agents delegate to them through the Agent runtimes connector.",
     },
     { name: 'settings', description: 'Workspace settings read by the agent factory.' },
     {
@@ -448,6 +454,7 @@ export function createApp(options: AppOptions): OpenAPIHono {
   app.route('/', providerRoutes(options.deps))
   app.route('/', connectorRoutes(options.deps))
   app.route('/', browserRoutes(options.deps, { allowedOrigins: options.allowedOrigins }))
+  app.route('/', agentRuntimeRoutes(options.deps))
   app.route('/', routineRoutes(options.deps))
   app.route('/', programRoutes(options.deps))
   app.route('/', tableRoutes(options.deps))

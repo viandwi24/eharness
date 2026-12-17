@@ -46,7 +46,7 @@ export interface BrowserConfig {
 }
 
 /** True when `dir`, or the nearest existing parent, can be written (nothing is created). */
-function writable(dir: string): boolean {
+export function writable(dir: string): boolean {
   let at = dir
   while (!existsSync(at)) {
     const up = dirname(at)

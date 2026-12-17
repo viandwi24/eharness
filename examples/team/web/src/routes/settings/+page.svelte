@@ -24,6 +24,8 @@
 	import StorageSettings from '#lib/components/app/StorageSettings.svelte';
 	import PauseSettings from '#lib/components/app/PauseSettings.svelte';
 	import ProvidersSettings from '#lib/components/app/ProvidersSettings.svelte';
+	import AgentRuntimesSettings from '#lib/components/app/harness/AgentRuntimesSettings.svelte';
+	import RobotIcon from 'phosphor-svelte/lib/Robot';
 	import { NativeSelect, NativeSelectOption } from '#lib/components/ui/native-select/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { toast } from '#lib/components/ui/sonner/index.js';
@@ -53,6 +55,7 @@
 	const sections = [
 		{ id: 'general', label: 'General', icon: SlidersIcon },
 		{ id: 'providers', label: 'Providers', icon: CubeIcon },
+		{ id: 'runtimes', label: 'Agent runtimes', icon: RobotIcon },
 		{ id: 'models', label: 'Models', icon: BrainIcon },
 		{ id: 'limits', label: 'Limits', icon: TimerIcon },
 		{ id: 'data', label: 'Data retention', icon: DatabaseIcon },
@@ -333,9 +336,11 @@
 			{/each}
 		</nav>
 
-		<PageBody size={section === 'providers' ? 'wide' : 'narrow'}>
+		<PageBody size={section === 'providers' || section === 'runtimes' ? 'wide' : 'narrow'}>
 				{#if section === 'providers'}
 					<ProvidersSettings />
+				{:else if section === 'runtimes'}
+					<AgentRuntimesSettings />
 				{:else if section === 'general' || section === 'models' || section === 'limits' || section === 'data'}
 					{#if section === 'general'}<div class="mb-4"><PauseSettings /></div>{/if}
 					<form id="general" onsubmit={save} class="flex flex-col gap-4">

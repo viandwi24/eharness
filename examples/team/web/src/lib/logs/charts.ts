@@ -33,6 +33,7 @@ export const SOURCE_GROUPS: readonly SourceGroup[] = [
 	{ id: 'routine', label: 'Routines', slot: 'var(--viz-5)', members: ['routine'] },
 	{ id: 'api', label: 'Developer API', slot: 'var(--viz-6)', members: ['api'] },
 	{ id: 'task', label: 'Tasks', slot: 'var(--viz-7)', members: ['task'] },
+	{ id: 'harness', label: 'Agent runtimes', slot: 'var(--viz-other)', members: ['harness'] },
 	{ id: 'system', label: 'System (compaction, flush, classifier, search, jobs)', slot: 'var(--viz-other)', members: ['compaction', 'flush', 'classifier', 'search', 'job', 'other'] }
 ];
 
@@ -46,6 +47,7 @@ export const SOURCES = [
 	{ id: 'api', label: 'Developer API' },
 	{ id: 'search', label: 'Web search' },
 	{ id: 'job', label: 'Background jobs' },
+	{ id: 'harness', label: 'Agent runtimes' },
 	{ id: 'compaction', label: 'Compaction' },
 	{ id: 'flush', label: 'Memory flush' },
 	{ id: 'classifier', label: 'Classifier' },

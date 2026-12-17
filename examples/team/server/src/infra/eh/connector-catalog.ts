@@ -41,6 +41,7 @@ import { CHANNEL_OWN_WRITE_TOOLS, CHANNEL_READ_TOOLS } from '../channels/index.t
 import { CODE_LIST_PATH, type CodeRuntime } from '../code/index.ts'
 import { remoteSandboxConnector } from '../code/remote.ts'
 import { EVENTS_RECENT_TOOL } from '../events/plugin.ts'
+import { type HarnessHook, harnessConnector } from '../harness/connector.ts'
 import { SCRIPTS_READ_TOOL, SCRIPTS_WRITE_TOOL } from '../scripts/plugin.ts'
 import { TABLES_READ_TOOL, TABLES_WRITE_TOOL } from '../tables/plugin.ts'
 import { telegramConnector } from '../telegram/connector.ts'
@@ -132,6 +133,8 @@ export interface CatalogHooks {
   artifacts?: ArtifactsHook
   /** The Browser connector's activation (`infra/browser/hook.ts`); undefined = the connector offers nothing. */
   browser?: BrowserHook
+  /** The Agent runtimes connector's activation (`infra/harness/hook.ts`); undefined = no tools. */
+  harness?: HarnessHook
   /**
    * True while activating an agent whose Remote sandbox runs `run_python` (plan P44 D13): the
    * Files & Sandbox connector then leaves `code()` to the remote connector (one `run_python`).
@@ -607,6 +610,7 @@ export function createConnectorDefinitions(options: CatalogOptions): AnyConnecto
     bigDataConnector(() => options.hooks.bigdata),
     artifactsConnector(() => options.hooks.artifacts),
     browserConnector(() => options.hooks.browser),
+    harnessConnector(() => options.hooks.harness),
     remoteSandboxConnector(() => options.code),
     github(listTools, defer),
     telegramConnector(

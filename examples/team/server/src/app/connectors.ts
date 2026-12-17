@@ -10,6 +10,7 @@ import type {
 } from '../domain/connectors.ts'
 import { normalizeConnectors, parseCustomInput } from '../domain/connectors.ts'
 import { invalid, notFound } from '../domain/errors.ts'
+import { HARNESS_CONNECTOR_ID } from '../domain/harness.ts'
 import { getAgent } from './agents.ts'
 import type { Deps } from './ports.ts'
 
@@ -32,7 +33,33 @@ export const startConnectFlow = (deps: Deps, input: FlowStartInput) => {
   })
 }
 export const getConnectFlow = (deps: Deps, id: string) => deps.connectors.getFlow(id)
+/** The Agent runtimes connector lists profile ids: an unknown id is an error at save time. */
+async function checkHarnessProfiles(deps: Deps, value: unknown): Promise<void> {
+  const list = (value as { profiles?: unknown } | undefined)?.profiles
+  if (!Array.isArray(list) || deps.harness === undefined) return
+  const unknown: string[] = []
+  for (const id of list) {
+    if (typeof id === 'string' && id !== '' && (await deps.harness.getProfile(id)) === undefined) {
+      unknown.push(id)
+    }
+  }
+  if (unknown.length > 0) {
+    throw invalid(
+      `Unknown runtime profile: ${unknown.join(', ')}. Create it in Settings > Agent runtimes first.`,
+      'PROFILE_UNKNOWN',
+    )
+  }
+}
+
 export async function actOnFlow(deps: Deps, id: string, input: FlowActInput) {
+  if (input.action === 'submit' && input.data !== undefined) {
+    const flow = (await deps.connectors.getFlow(id))?.flow
+    if (flow?.definitionId === HARNESS_CONNECTOR_ID) {
+      const data = input.data as { settings?: unknown }
+      await checkHarnessProfiles(deps, data)
+      await checkHarnessProfiles(deps, data.settings)
+    }
+  }
   return deps.connectors.act(id, input)
 }
 export const oauthCallback = (
@@ -40,6 +67,13 @@ export const oauthCallback = (
   query: Parameters<Deps['connectors']['oauthCallback']>[0],
 ) => deps.connectors.oauthCallback(query)
 export async function updateConnection(deps: Deps, id: string, patch: ConnectionPatchInput) {
+  const settings = patch.settings as { profiles?: unknown } | undefined
+  if (Array.isArray(settings?.profiles)) {
+    const found = (await deps.connectors.connections()).find((c) => c.id === id)
+    if (found?.definitionId === HARNESS_CONNECTOR_ID) {
+      await checkHarnessProfiles(deps, patch.settings)
+    }
+  }
   return deps.connectors.updateConnection(id, patch)
 }
 export const removeConnection = (deps: Deps, id: string) => deps.connectors.removeConnection(id)

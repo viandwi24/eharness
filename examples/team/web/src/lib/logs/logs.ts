@@ -17,10 +17,11 @@ export const KINDS = [
 	{ id: 'flush', label: 'Memory flush' },
 	{ id: 'search', label: 'Web search' },
 	{ id: 'job', label: 'Background job' },
+	{ id: 'harness', label: 'Agent runtime' },
 	{ id: 'other', label: 'Other' }
 ] as const;
 /** Values of the `source` filter (the server's `ModelCallSource`). */
-const SOURCE_IDS: readonly string[] = ['chat', 'task', 'delegated', 'program', 'routine', 'heartbeat', 'api', 'search', 'job', 'compaction', 'flush', 'classifier', 'other'];
+const SOURCE_IDS: readonly string[] = ['chat', 'task', 'delegated', 'program', 'routine', 'heartbeat', 'api', 'search', 'job', 'harness', 'compaction', 'flush', 'classifier', 'other'];
 export const STATUSES = ['ok', 'error', 'aborted'] as const;
 
 export const kindLabel = (kind: string): string => KINDS.find((k) => k.id === kind)?.label ?? kind;

@@ -10238,6 +10238,890 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/harness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent runtimes, installed versions and profiles
+         * @description The runtimes (Claude Code, Codex, Antigravity) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Overview */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessOverview"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/runtimes/{runtime}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Versions the registry offers
+         * @description Cached for a few minutes. Empty for a runtime that uses the host binary only.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    runtime: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Versions and tags */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessVersions"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown runtime */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/runtimes/{runtime}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install a version
+         * @description Starts the install in the background and answers with the job (`installing`); poll `GET /harness`. A failure stays in the job (`error`); call again to retry.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    runtime: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HarnessInstallRequest"];
+                };
+            };
+            responses: {
+                /** @description Install started */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessInstallJob"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown runtime */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/runtimes/{runtime}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an installed version
+         * @description 409 `RUNTIME_IN_USE` while a profile pins it.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    runtime: string;
+                    /** @description Exact installed version. */
+                    version: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The runtime */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessRuntime"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown runtime or version */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description A profile pins it, or it is installing */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a runtime profile
+         * @description A pinned version (or `system`), an authentication method and its credential, the permission mode and limits. Secrets are sealed at rest and never returned.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HarnessProfileCreate"];
+                };
+            };
+            responses: {
+                /** @description The profile */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessProfile"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description The id exists */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/profiles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a runtime profile
+         * @description Removes its directory (config and CLI login). 409 `PROFILE_IN_USE` while the Agent runtimes connector offers it.
+         */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime profile id. */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown profile */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Still offered to agents */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /**
+         * Edit a runtime profile
+         * @description Keep-secret semantics like provider profiles.
+         */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime profile id. */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HarnessProfilePatch"];
+                };
+            };
+            responses: {
+                /** @description The profile */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessProfile"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown profile */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        trace?: never;
+    };
+    "/harness/profiles/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a profile
+         * @description Enabled, version installed, credential present, and the CLI's own auth status. Starts no model run.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime profile id. */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessCheck"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown profile */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/profiles/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a profile with a tiny real run
+         * @description Runs "Reply with the single word: pong" read-only in an empty scratch folder (2 minutes at most) and answers how it finished. This uses the profile's plan or key.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime profile id. */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessTest"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown profile */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/profiles/{id}/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the CLI login of a profile
+         * @description Only for `cli-login` and `system` profiles. Answers a login session: open `url`, enter `code`, or type the code the browser shows back (`expectsPastedCode`). Poll `GET /harness/logins/{loginId}`; it expires after 10 minutes.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime profile id. */
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The login session */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessLogin"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown profile */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description The CLI is not installed */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/logins/{loginId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** State of a login session */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Id of a login session. */
+                    loginId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The login session */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessLogin"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown or expired login */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Cancel a login */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Id of a login session. */
+                    loginId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The login session as it ended */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessLogin"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown or expired login */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/harness/logins/{loginId}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Type a line into the login (a pasted code) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Id of a login session. */
+                    loginId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HarnessLoginInput"];
+                };
+            };
+            responses: {
+                /** @description The login session */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessLogin"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown or expired login */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/routines": {
         parameters: {
             query?: never;
@@ -19121,11 +20005,11 @@ export interface paths {
                     /** @description Only calls of this session (`dm:<agentId>`, a task session, ...). */
                     sessionId?: string;
                     /** @description `step` = a turn step of an agent, `compaction` = the history summarizer, `flush` = the pre-compaction memory flush, `search` = the model behind the `web_search` tool, `job` = a background job on an agent's model (memory reorganization), `other` = any other model call (the Auto mode classifier). */
-                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "other";
+                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "harness" | "other";
                     /** @description `ok`, `error` (the provider call failed) or `aborted` (stopped before it finished). */
                     status?: "ok" | "error" | "aborted";
                     /** @description Where the call came from: `chat`, `task`, `delegated` (work a lead handed to a role agent), `program` (also rehearsals), `routine`, `heartbeat`, `api` (developer API), `compaction`, `flush`, `classifier` (Auto mode), `other`. */
-                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "compaction" | "flush" | "classifier" | "other";
+                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "harness" | "compaction" | "flush" | "classifier" | "other";
                     /** @description Model id contains this text (case-insensitive). */
                     model?: string;
                     /** @description Free text: matches the model id, the provider or the name of the agent. */
@@ -19200,11 +20084,11 @@ export interface paths {
                     /** @description Only calls of this session (`dm:<agentId>`, a task session, ...). */
                     sessionId?: string;
                     /** @description `step` = a turn step of an agent, `compaction` = the history summarizer, `flush` = the pre-compaction memory flush, `search` = the model behind the `web_search` tool, `job` = a background job on an agent's model (memory reorganization), `other` = any other model call (the Auto mode classifier). */
-                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "other";
+                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "harness" | "other";
                     /** @description `ok`, `error` (the provider call failed) or `aborted` (stopped before it finished). */
                     status?: "ok" | "error" | "aborted";
                     /** @description Where the call came from: `chat`, `task`, `delegated` (work a lead handed to a role agent), `program` (also rehearsals), `routine`, `heartbeat`, `api` (developer API), `compaction`, `flush`, `classifier` (Auto mode), `other`. */
-                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "compaction" | "flush" | "classifier" | "other";
+                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "harness" | "compaction" | "flush" | "classifier" | "other";
                     /** @description Model id contains this text (case-insensitive). */
                     model?: string;
                     /** @description Free text: matches the model id, the provider or the name of the agent. */
@@ -19278,11 +20162,11 @@ export interface paths {
                     /** @description Only calls of this session (`dm:<agentId>`, a task session, ...). */
                     sessionId?: string;
                     /** @description `step` = a turn step of an agent, `compaction` = the history summarizer, `flush` = the pre-compaction memory flush, `search` = the model behind the `web_search` tool, `job` = a background job on an agent's model (memory reorganization), `other` = any other model call (the Auto mode classifier). */
-                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "other";
+                    kind?: "step" | "compaction" | "flush" | "search" | "job" | "harness" | "other";
                     /** @description `ok`, `error` (the provider call failed) or `aborted` (stopped before it finished). */
                     status?: "ok" | "error" | "aborted";
                     /** @description Where the call came from: `chat`, `task`, `delegated` (work a lead handed to a role agent), `program` (also rehearsals), `routine`, `heartbeat`, `api` (developer API), `compaction`, `flush`, `classifier` (Auto mode), `other`. */
-                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "compaction" | "flush" | "classifier" | "other";
+                    source?: "chat" | "task" | "delegated" | "program" | "routine" | "heartbeat" | "api" | "search" | "job" | "harness" | "compaction" | "flush" | "classifier" | "other";
                     /** @description Model id contains this text (case-insensitive). */
                     model?: string;
                     /** @description Free text: matches the model id, the provider or the name of the agent. */
@@ -24308,6 +25192,154 @@ export interface components {
             url: string;
             expiresAt: number;
         };
+        HarnessOverview: {
+            /** @enum {string} */
+            driver: "off" | "local";
+            runtimes: components["schemas"]["HarnessRuntime"][];
+            profiles: components["schemas"]["HarnessProfile"][];
+            /** @description The settings form, the same for every runtime. */
+            form: {
+                fields: components["schemas"]["ProviderField"][];
+                jsonSchema: {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        HarnessRuntime: {
+            id: string;
+            label: string;
+            /** @enum {string} */
+            installer: "npm" | "script" | "system-only";
+            package?: string;
+            binary: string;
+            authMethods: string[];
+            capabilities: {
+                resume: boolean;
+                costUsd: boolean;
+                maxTurns: boolean;
+                budgetFlag: boolean;
+            };
+            /** @description The binary the host already has, or null. */
+            system: {
+                path: string;
+                version: string;
+            } | null;
+            installed: {
+                version: string;
+                /** @enum {string} */
+                source: "npm" | "script" | "system";
+                installedAt: number;
+                sizeBytes?: number;
+                /** @description Profiles that pin this version. */
+                pinnedBy: string[];
+            }[];
+            jobs: components["schemas"]["HarnessInstallJob"][];
+        };
+        HarnessInstallJob: {
+            runtime: string;
+            /** @description What was asked for: an exact version or a tag. */
+            version: string;
+            /** @enum {string} */
+            state: "installing" | "ready" | "error";
+            /** @enum {string} */
+            phase?: "resolve" | "install" | "verify" | "finalize";
+            /** @description Last progress line. */
+            message?: string;
+            error?: string;
+            installedVersion?: string;
+            startedAt: number;
+            finishedAt?: number;
+        };
+        HarnessProfile: {
+            id: string;
+            runtime: string;
+            label: string;
+            enabled: boolean;
+            /** @description Settings by the form fields; secrets are `{ set, hint? }`. */
+            settings: {
+                [key: string]: unknown;
+            };
+            updatedAt: number;
+            /** @description The Agent runtimes connector lists it (agents with the connector on can use it). */
+            offered: boolean;
+        };
+        HarnessVersions: {
+            /** @description Oldest first. */
+            versions: string[];
+            /** @description Dist tags (`latest`, ...). */
+            tags: {
+                [key: string]: string;
+            };
+        };
+        HarnessInstallRequest: {
+            /**
+             * @description Exact semver version or a dist tag.
+             * @example 2.1.339
+             */
+            version: string;
+        };
+        HarnessProfileCreate: {
+            /** @description Letters, digits, `_` and `-` (up to 48); used in the tool name. */
+            id: string;
+            runtime: string;
+            /** @description Empty: the id is the label. */
+            label?: string;
+            enabled?: boolean;
+            /** @description Settings by the form fields. A CLI login or system profile is always personal (owner only); `ownerId` is ignored. */
+            settings: {
+                [key: string]: unknown;
+            };
+        };
+        HarnessProfilePatch: {
+            /** @description Empty: the id is the label. */
+            label?: string;
+            enabled?: boolean;
+            /** @description A patch: omitted fields keep their value; a secret given as `""` or `{ "keep": true }` keeps the stored one; `null` removes a field. */
+            settings?: {
+                [key: string]: unknown;
+            };
+        };
+        HarnessCheck: {
+            ok: boolean;
+            enabled: boolean;
+            installed: boolean;
+            authReady: boolean;
+            version?: string;
+            auth?: {
+                loggedIn: boolean;
+                detail: string;
+            };
+            problems: string[];
+        };
+        HarnessTest: {
+            ok: boolean;
+            finish: string;
+            message?: string;
+            /** @description First 200 characters of the answer. */
+            text: string;
+            durationMs: number;
+            costUsd?: number;
+            inputTokens?: number;
+            outputTokens?: number;
+        };
+        HarnessLogin: {
+            id: string;
+            profileId: string;
+            /** @enum {string} */
+            state: "starting" | "waiting" | "succeeded" | "failed" | "cancelled";
+            /** @description Open it, sign in. */
+            url?: string;
+            code?: string;
+            /** @description Type the code the browser shows back with `POST /harness/logins/{loginId}/input`. */
+            expectsPastedCode: boolean;
+            /** @description What the CLI printed (secrets and emails redacted). */
+            output: string;
+            message?: string;
+            expiresAt: number;
+        };
+        HarnessLoginInput: {
+            text: string;
+        };
         RoutineList: {
             routines: components["schemas"]["Routine"][];
             /** @description Reminders created from chats (`sys:reminder:*` routines): active ones and the recent finished ones, newest first. Cancel with `DELETE /channels/connections/{id}/reminders/{reminderId}`. The heartbeat and digest routines are not listed (they have their own pages). */
@@ -26639,7 +27671,7 @@ export interface components {
              * @description `step` = a turn step of an agent, `compaction` = the history summarizer, `flush` = the pre-compaction memory flush, `search` = the model behind the `web_search` tool, `job` = a background job on an agent's model (memory reorganization), `other` = any other model call (the Auto mode classifier).
              * @enum {string}
              */
-            kind: "step" | "compaction" | "flush" | "search" | "job" | "other";
+            kind: "step" | "compaction" | "flush" | "search" | "job" | "harness" | "other";
             agentId: string | null;
             sessionId: string | null;
             turnId: string | null;
@@ -26774,7 +27806,7 @@ export interface components {
              * @description `step` = a turn step of an agent, `compaction` = the history summarizer, `flush` = the pre-compaction memory flush, `search` = the model behind the `web_search` tool, `job` = a background job on an agent's model (memory reorganization), `other` = any other model call (the Auto mode classifier).
              * @enum {string}
              */
-            kind: "step" | "compaction" | "flush" | "search" | "job" | "other";
+            kind: "step" | "compaction" | "flush" | "search" | "job" | "harness" | "other";
             agentId: string | null;
             sessionId: string | null;
             turnId: string | null;

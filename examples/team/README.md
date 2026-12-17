@@ -127,6 +127,8 @@ No key? Set `TEAM_SCRIPTED_MODEL=/path/to/steps.json` in `.env` to run offline w
 | `TEAM_BROWSER_ROOT` | `<data dir>/browser` | downloaded engines (`chrome/<version>/`, `lightpanda/<version>/`) and the logins of managed profiles (`profiles/<id>/`); safe to delete: profiles stay, logins are lost |
 | `TEAM_BROWSER_XVFB` | - | `1` = headed Chrome on a Linux server without a display (needs `xvfb-run`) |
 | `TEAM_BROWSER_MAX` | `4` | browsers open at once; the Browser page shows each running profile's memory and CPU and the server's free memory |
+| `TEAM_HARNESS_DRIVER` | `local` when the root is writable, else `off` | external agent runtimes (Claude Code, Codex, Antigravity; Settings > Agent runtimes): `off` turns installs and runs off |
+| `TEAM_HARNESS_ROOT` | `<data dir>/harness` | installed CLI versions (`runtimes/<runtime>/<version>/`), the folder of each profile (config and CLI login, `profiles/<id>/`) and the scratch work folders of agents (`work/`); safe to delete: profiles stay, installs and logins are lost |
 | `TEAM_ROUTINE_TICK_MS` | `15000` | routine ticker interval (`0` = off) |
 | `TEAM_LOG_MAX_ROWS` | `5000` | **Initial value only (then Settings):** model call log (Logs page): rows kept |
 | `TEAM_LOG_RETENTION_DAYS` | `7` | **Initial value only (then Settings):** model call log: days kept |

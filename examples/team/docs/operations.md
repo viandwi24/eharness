@@ -31,6 +31,76 @@ connectors. A curated OAuth connector needs an OAuth app: `TEAM_GITHUB_CLIENT_ID
 its single-use `state` is the proof. Give the server an egress policy that blocks private networks:
 custom connectors fetch user-supplied URLs.
 
+## Agent runtimes (Claude Code, Codex, Antigravity)
+
+An agent can hand a coding task to an official agent CLI that runs on this server: **Claude Code**,
+**Codex** or **Antigravity**. The CLI owns its own loop and tools; this app owns which version
+runs, how it logs in, what it may touch, the progress shown in the chat and the cost. Everything is
+in Settings > Agent runtimes (routes `/harness/*`); nothing exists until the owner adds it (no
+seeded profiles).
+
+- **Install and pin.** Claude Code and Codex are installed from npm at an **exact version** into
+  `TEAM_HARNESS_ROOT` (default `<data dir>/harness`, `runtimes/<runtime>/<version>/`); the page lists
+  the versions the registry offers and the install runs in the background with progress. A profile
+  pins one version, so an upgrade of the CLI never changes what an agent runs until the owner picks
+  the new version. A pinned version cannot be removed (`RUNTIME_IN_USE`). Antigravity has no npm
+  package: it uses the binary the host already has (`version: system`); the page shows its path and
+  version. `TEAM_HARNESS_DRIVER=off` (also the default when the root is not writable) turns installs
+  and runs off. The root is a disposable cache: delete it and the profiles stay, installs and CLI
+  logins are lost.
+- **Profiles.** A profile is a runtime, a version, an authentication method, a model, a permission
+  mode and limits. API keys and tokens are sealed in the database like provider keys and never
+  returned (the page shows `set` and a hint; leaving the field alone keeps it). Each profile has its
+  own folder (`profiles/<id>/`: the CLI's config and login, mode 0700); deleting the profile deletes
+  the folder. A profile cannot be deleted while the **Agent runtimes** connector lists it.
+- **Authentication methods.** `api-key`: the vendor API key (billed to that account); `oauth-token`:
+  for Claude Code the long-lived token printed by `claude setup-token` (for a team that wants one
+  subscription token on the server instead of an interactive login); `cli-login`: the owner signs
+  in through the CLI's own flow from the page (it shows the URL to open and the code to enter or to
+  paste back; credentials stay in the profile folder, this app never reads them); `system`: the login
+  of the user the server runs as (the real home directory).
+- **Personal logins are for the owner.** `cli-login` and `system` profiles are personal. A personal
+  plan is licensed to the person who signed in: the vendors' terms do not allow serving other people
+  through one person's plan. The app therefore refuses a personal profile unless the turn is the
+  owner's, directly: a web turn of the owner (in a session that has no chat conversation bound), or
+  a chat turn whose requester has the `owner` role, is not a forwarded message and sits in a 1:1
+  DM. Everything else is refused, with a plain message the agent can read: chat members, admins,
+  guests, group chats, forwarded messages, API runs, script wakes, reminders and alarms, routines,
+  tasks, heartbeats, programs, rehearsals, and any child, worker or sub-agent session, even of an
+  owner's turn. The check denies by default (`ownerSession` in `infra/harness/hook.ts`). Saving a
+  `cli-login` or `system` profile always stores `personal: true` (turning it off is refused,
+  `PROFILE_INVALID`); `ownerId` is not an input (the app has one owner, it is stored as `owner`).
+  For anyone else, use an API key profile.
+- **Permission modes** (per profile, mapped to each CLI; the CLI never asks a person, what it would
+  ask is refused). Claude Code: `read-only` allows only Read, Glob, Grep and web reads; `edit` is
+  `acceptEdits` (edits in the working folder, other risky actions denied); `full` is
+  `bypassPermissions`. Codex: the sandbox modes `read-only`, `workspace-write` (edit) and
+  `danger-full-access` (full). Antigravity (verified on 1.5.31): `read-only` maps to plan mode, which
+  plans and writes only its own plan file and does not edit the project; `edit` allows file edits
+  and denies shell commands; `full` is its automatic mode. `full` needs the OS sandbox or an explicit
+  "allow full access without a sandbox" on the profile.
+- **Check and Test.** Check shows whether the version is installed, the credential is set and what
+  the CLI's own status command says (emails redacted); it starts no model run. Test runs
+  "Reply with the single word: pong" read-only in an empty scratch folder (2 minutes at most) and
+  shows how it finished, the answer, time, cost and tokens; it uses the profile's plan or key.
+- **Giving it to agents.** Connect **Agent runtimes** on the Connectors page, list the profiles it
+  may use and choose the agents. Each such agent gets one `delegate_to_<profile>` tool per profile;
+  the tool is an external-risk action, so the chat's permission mode decides whether it asks. Each
+  agent session works in its own scratch folder `work/<agent>/<session>/` under the root, never in
+  the data directory; the resume handle lives in the session. Every run is one row on the Logs page
+  (kind `harness`, provider `harness:<runtime>`, the model of the profile or the runtime id, tokens,
+  the cost the CLI reports and the duration). A personal plan often reports an API-equivalent cost
+  that is not billed.
+- **Housekeeping.** At boot (before schedules and heartbeats start, so a restart does not leave a
+  CLI of the old process running) the server stops runtime processes an earlier run left behind,
+  deletes `work/_test` and removes scratch folders `work/<agent>/<session>` untouched for 7 days
+  (by modification time; a folder with a run in progress is skipped); the same sweep runs every 6
+  hours. A failed install stays visible for 10 minutes, a finished one for 5. A version cannot be
+  removed while any install of that runtime runs. Test runs are one Logs row each (kind `harness`,
+  note `test`); the Logs source `harness` ("Agent runtimes") groups all runtime calls. The
+  connector refuses a profile id that does not exist when it is saved.
+- **Not done yet.** A CLI that would ask a person mid-run is refused rather than bridged to the Decision Center.
+
 ## Moving to a networked database
 
 The app talks to SQLite in three places; the library never sees it.

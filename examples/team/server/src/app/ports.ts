@@ -81,6 +81,19 @@ import type {
 import type { DeliverableResult } from '../domain/deliverables.ts'
 import type { EventTypeInfo, StreamEvent, StreamPage, StreamQuery } from '../domain/event-stream.ts'
 import type { NewEvent } from '../domain/events.ts'
+import type {
+  HarnessCheckView,
+  HarnessDriverState,
+  HarnessFormView,
+  HarnessInstallJobView,
+  HarnessLoginView,
+  HarnessProfileInput,
+  HarnessProfilePatch,
+  HarnessProfileView,
+  HarnessRuntimeView,
+  HarnessTestView,
+  HarnessVersionsView,
+} from '../domain/harness.ts'
 import type { DriftFact, ToolEvent } from '../domain/health.ts'
 import type {
   ChatActivity,
@@ -1898,6 +1911,8 @@ export interface Deps {
   codeSandbox?: { info(): Promise<CodeSandboxInfo> }
   /** The browser (`infra/browser`, plan P48): the manager, the profiles and the driver status. */
   browser?: BrowserPort
+  /** External agent runtimes (`infra/harness`, plan P67): installs, profiles, checks, logins. */
+  harness?: HarnessPort
   modes: ModePort
   routines: RoutineStore
   schedule: ScheduleCalc
@@ -1927,6 +1942,34 @@ export interface Deps {
   clock: Clock
   ids: IdGenerator
   workspaceId: string
+}
+
+// --- agent runtimes (`infra/harness` implements; `eharness/harness` stays behind it) -------------
+
+export interface HarnessPort {
+  readonly driver: HarnessDriverState
+  runtimes(): Promise<HarnessRuntimeView[]>
+  profiles(): Promise<Array<Omit<HarnessProfileView, 'offered'>>>
+  form(): HarnessFormView
+  /** Versions the registry offers (short cache); empty for a system-only runtime. */
+  versions(runtime: string): Promise<HarnessVersionsView>
+  /** Start an install in the background; the job is polled through `runtimes()`. */
+  install(runtime: string, version: string): HarnessInstallJobView
+  removeVersion(runtime: string, version: string): Promise<void>
+  getProfile(id: string): Promise<Omit<HarnessProfileView, 'offered'> | undefined>
+  createProfile(input: HarnessProfileInput): Promise<Omit<HarnessProfileView, 'offered'>>
+  updateProfile(
+    id: string,
+    patch: HarnessProfilePatch,
+  ): Promise<Omit<HarnessProfileView, 'offered'> | undefined>
+  /** Removes the profile and its directory (config, logins). */
+  deleteProfile(id: string): Promise<void>
+  check(id: string): Promise<HarnessCheckView>
+  test(id: string): Promise<HarnessTestView>
+  startLogin(profileId: string): Promise<HarnessLoginView>
+  login(id: string): HarnessLoginView | undefined
+  loginInput(id: string, text: string): HarnessLoginView | undefined
+  cancelLogin(id: string): Promise<HarnessLoginView | undefined>
 }
 
 // --- browser (app-owned structural copies of `eharness/browser`; `infra/browser/port.ts` implements) ---

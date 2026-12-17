@@ -38,6 +38,8 @@
  *   TEAM_BROWSER_ROOT   where downloaded engines and the logins of managed profiles live (default `<data dir>/browser`; safe to delete: profiles stay, logins are lost)
  *                       (with a connected Remote sandbox that runs `SANDBOX_BROWSER=1`, a managed Chrome profile can also be created to run there; needs `local`)
  *   TEAM_BROWSER_XVFB   `1` = headed Chrome on a Linux server without a display (needs `xvfb-run`)
+ *   TEAM_HARNESS_ROOT   where installed CLI versions (Claude Code, Codex), the profile folders (their config and CLI logins) and the scratch work folders of agents live (default `<data dir>/harness`; safe to delete: profiles stay, installs and CLI logins are lost)
+ *   TEAM_HARNESS_DRIVER   `off` (no installs, no runs) | `local`. Default `local` when the root is writable, else `off`
  *   TEAM_BROWSER_MAX    managed or manual browsers open at once (default 4); the Browser page shows each one's memory and CPU and the server's free memory
  *   TZ                default of the team timezone (Settings): the clock of agents, routines, reminders, chats, digest
  *   TEAM_SPAWN_CAP    children the lead runs at once (default 4; the settings row overrides it)
@@ -66,6 +68,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { OpenAPIHono } from '@hono/zod-openapi'
 import { errorText, type ModelCatalog, uuidv7 } from 'eharness'
+import { HARNESS_PROFILE_KIND } from 'eharness/harness'
 import { type SecretVault, sealedProfileStore } from 'eharness/providers'
 import { websocket } from 'hono/bun'
 import { updateAgent } from './app/agents.ts'
@@ -290,6 +293,12 @@ import { sqliteUploadStore } from './infra/eh/upload-store.ts'
 import { createDedupedWarningLog } from './infra/eh/warning-log.ts'
 import type { WorkQueueIntake } from './infra/eh/work-queue-plugin.ts'
 import { createEventStream } from './infra/events/stream.ts'
+import { bookRun, createHarnessHook } from './infra/harness/hook.ts'
+import {
+  createHarnessService,
+  type HarnessServiceOverrides,
+  harnessConfigFromEnv,
+} from './infra/harness/index.ts'
 import { installJsonSchemaValidator } from './infra/json-schema.ts'
 import { croneSchedule } from './infra/schedule.ts'
 import {
@@ -344,6 +353,8 @@ export interface ServerConfig {
   changePollMs?: number
   /** Builds the browser runtime of a connected Remote sandbox (default: the sandbox-server client; tests inject a fake). */
   browserRemoteRuntime?: BrowserServiceOptions['remoteRuntime']
+  /** Replaces the installer, drivers and login calls of the agent runtimes (tests inject fakes). */
+  harness?: HarnessServiceOverrides
   /** Lists the tools of a remote MCP server when a connection is tested (tests inject a fake). */
   mcpListTools?: CatalogOptions['listTools']
   /** Public URL of this server (OAuth redirect URI base). Default `TEAM_PUBLIC_URL`, else `http://localhost:4000`. */
@@ -619,7 +630,8 @@ export function compose(config: ServerConfig): Server {
       },
     }),
     vault,
-    kinds: [PROVIDER_KIND, ...SEALED_KINDS],
+    // runtime profiles (`eharness/harness`) hold API keys and tokens: sealed like the rest
+    kinds: [PROVIDER_KIND, ...SEALED_KINDS, HARNESS_PROFILE_KIND],
     onUnreadable: ({ kind, id, error }) =>
       console.warn(`team: ${kind} "${id}" is unreadable and was skipped: ${errorText(error)}`),
   })
@@ -835,6 +847,25 @@ export function compose(config: ServerConfig): Server {
       : { remoteRuntime: config.browserRemoteRuntime }),
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
     log: { warn: (message) => console.warn(`team: ${message}`) },
+  })
+  // external agent runtimes (plan P67): versions on disk under the root, profiles sealed above
+  const harnessConfig = harnessConfigFromEnv(config.env ?? process.env, config.dbFile)
+  const harnessService = createHarnessService({
+    config: harnessConfig,
+    store: profileStore,
+    ...(config.harness ?? {}),
+    ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
+    log: { warn: (message) => console.warn(`team: ${message}`) },
+    // a "Test" click is a run too: one `model_calls` row (kind harness, note test)
+    recordTest: (run) =>
+      bookRun(
+        { record: (call, info) => activityLog.record(call, info) },
+        undefined,
+        undefined,
+        undefined,
+        run,
+        'test',
+      ),
   })
   const toolUsageStore = sqliteToolUsage(conn.sqlite)
   const connectors = createConnectors({
@@ -1182,6 +1213,7 @@ export function compose(config: ServerConfig): Server {
             { id: 'code-scratch', label: 'Code scratch', path: codeConfig.scratchRoot },
             { id: 'code-env', label: 'Code environments', path: codeConfig.envRoot },
             { id: 'browser', label: 'Browser', path: browserConfig.root },
+            { id: 'harness', label: 'Agent runtimes', path: harnessConfig.root },
           ],
         })
   const deps: Deps = {
@@ -1251,6 +1283,7 @@ export function compose(config: ServerConfig): Server {
     people: lazyPeoplePort(() => peoplePort),
     webUrl,
     browser: createBrowserPort(browserService),
+    harness: harnessService,
     codeSandbox: {
       info: async () => {
         const info = await codeRuntime.info()
@@ -1418,6 +1451,12 @@ export function compose(config: ServerConfig): Server {
       const modalities = factory.modelInfo(def).inputModalities
       return modalities === undefined || modalities.includes('image')
     },
+  })
+  // the Agent runtimes connector (plan P67): the worker tools of the profiles its connection lists
+  connectors.hooks.harness = createHarnessHook({
+    service: harnessService,
+    channels: () => channelGateway,
+    record: (call, info) => activityLog.record(call, info),
   })
   const offBrowserEvents = browserService.manager.on((e) => {
     if (e.type !== 'handback') return
@@ -1929,6 +1968,9 @@ export function compose(config: ServerConfig): Server {
     )
   // agents from before connectors get their enablement, then every agent's connectors activate
   const connectorsReady = providersReady.then(async () => {
+    // orphaned runtime CLIs stopped and idle work folders swept before agents, schedules and
+    // heartbeats do anything (never rejects; a few directory reads)
+    await harnessService.ready
     // legacy `v1:` blobs (and rows of a rotated-out key) are rewritten with the current key
     const resealed = await profileStore.reseal()
     if (resealed > 0)
@@ -2142,6 +2184,7 @@ export function compose(config: ServerConfig): Server {
       heartbeats.close()
       // kills the engines this process started
       await browserService.close()
+      await harnessService.close()
       await telegram?.stop()
       await telegramUser?.stop()
       await channels.stop()
