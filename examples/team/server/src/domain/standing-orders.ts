@@ -16,8 +16,7 @@
 
 /** Where an order reports: a conversation of the agent's chat connections, or a web chat thread. */
 export type OrderDestination =
-  | { kind: 'chat'; connectionId: string; nodeId: string }
-  | { kind: 'web'; sessionId: string }
+  { kind: 'chat'; connectionId: string; nodeId: string } | { kind: 'web'; sessionId: string }
 
 /**
  * What kind of job an order is. Old lines carry no kind and are `watch`.

@@ -143,11 +143,7 @@ export interface WebhookTrigger {
 }
 
 export type ScriptTrigger =
-  | ChannelTrigger
-  | ScheduleTrigger
-  | TableTrigger
-  | AppTrigger
-  | WebhookTrigger
+  ChannelTrigger | ScheduleTrigger | TableTrigger | AppTrigger | WebhookTrigger
 
 /** A chat a script may post to. */
 export interface ChatGrant {

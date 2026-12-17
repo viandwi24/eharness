@@ -4,13 +4,23 @@
 export type KnobKey =
 	| 'toolWarmDays'
 	| 'stuckRunMinutes'
+	| 'agentFailureAlarmCount'
+	| 'providerDownMinutes'
 	| 'connectorHealthTtlMs'
 	| 'connectorProbeRetryMs'
 	| 'longRunMaxCostUsd'
 	| 'longRunMaxHours'
 	| 'longRunChunkSteps'
 	| 'contextCap'
+	| 'defaultContextWindow'
+	| 'summarizeAtTokens'
+	| 'mcpListTtlMinutes'
+	| 'memoryFlushMinTokens'
+	| 'logBodyMaxKb'
 	| 'heartbeatContextWindow'
+	| 'heartbeatBackoffMaxMinutes'
+	| 'heartbeatBackoffAfter'
+	| 'supervisorReshowHours'
 	| 'maxRepeatingReminders'
 	| 'tableMaxRows'
 	| 'tablesMaxMb'
@@ -52,6 +62,8 @@ export const KNOB_GROUPS: KnobGroup[] = [
 		description: 'How the server notices and reacts to things that stopped working.',
 		knobs: [
 			{ key: 'stuckRunMinutes', label: 'Stuck run limit', unit: 'minutes', min: 5, max: 1440, integer: true, description: 'A program, routine or queued run with no activity for this long is stopped and raises an alarm. It is never run again by itself.' },
+			{ key: 'agentFailureAlarmCount', label: 'Failing agent alarm', unit: 'calls in a row', min: 1, max: 1000, integer: true, description: 'An agent whose model calls (chat, channel, heartbeat, any session) fail this many times in a row raises an alarm. It clears when a call succeeds.' },
+			{ key: 'providerDownMinutes', label: 'Provider down alarm', unit: 'minutes', min: 1, max: 1440, integer: true, description: 'A provider profile that has been failing for this long raises an alarm that names the agents on it. It clears when calls work again; routines paused by the provider resume by themselves.' },
 			{ key: 'connectorHealthTtlMs', label: 'Connector check interval', unit: 'seconds', scale: 1000, min: 0, max: 86400, integer: true, nullable: true, placeholder: 'Off', description: 'A custom connector is re-checked in the background when its last check is older than this. 0 checks on every listing; empty never checks.' },
 			{ key: 'connectorProbeRetryMs', label: 'Connector retry delay', unit: 'seconds', scale: 1000, min: 0, max: 60, integer: false, description: 'A failed check of a connected server is retried once after this long before the connection counts as down (a dropped socket is not an outage).' }
 		]
@@ -68,7 +80,14 @@ export const KNOB_GROUPS: KnobGroup[] = [
 			{ key: 'tableMaxRows', label: 'Rows per table', min: 100, max: 50000000, integer: true, description: 'Most rows one table may hold; a write past it is refused with a message.' },
 			{ key: 'tablesMaxMb', label: 'Size of all tables', unit: 'MB', min: 1, max: 1000000, integer: true, description: 'Most row data across every table; a write past it is refused with a message.' },
 			{ key: 'scriptConcurrency', label: 'Scripts running at once', min: 1, max: 32, integer: true, description: 'Most script runs at the same time across all scripts; more wait their turn.' },
-			{ key: 'heartbeatContextWindow', label: 'Heartbeat context window', unit: 'tokens', min: 16000, max: 10000000, integer: true, description: "The working window of every heartbeat session, separate from the chat window and never above the model's. Beats summarize early so each one starts small and cheap." },
+			{ key: 'heartbeatContextWindow', label: 'Heartbeat context window', unit: 'tokens', min: 16000, max: 10000000, integer: true, description: "The working window of every heartbeat session, separate from the chat window and never above the model's. A beat never works in more than 64,000 tokens: a larger value is treated as 64,000, because a bigger window only made every summary read more. A beat is summarized once, when it ends." },
+			{ key: 'heartbeatBackoffMaxMinutes', label: 'Heartbeat longest gap', unit: 'minutes', min: 0, max: 1440, integer: true, description: "While beats find nothing the gap between model calls doubles, up to this. New messages, a new finding or an edit of the checklist bring it back to the agent's own interval. 0 never backs off. A beat that is skipped says why on the Heartbeat tab." },
+			{ key: 'heartbeatBackoffAfter', label: 'Quiet beats before backing off', unit: 'beats in a row', min: 1, max: 100, integer: true, description: 'Skipped or empty beats in a row before the gap doubles.' },
+			{ key: 'supervisorReshowHours', label: 'Supervisor repeats an item after', unit: 'hours', min: 1, max: 2160, integer: true, description: "The supervisor shows an unchanged finding about the agent's own work to a beat again only after this long. A changed one is shown at once." },
+			{ key: 'defaultContextWindow', label: 'Default context window', unit: 'tokens', min: 16000, max: 10000000, integer: true, nullable: true, placeholder: "Model's whole window", description: "The window of an agent that sets none of its own (never above its model's). Every model call re-reads the whole chat, so a window of 160,000 costs far less than a 400,000 or 1,000,000 one; an agent can still pick a larger window in its own settings. Empty follows each agent's model (the old behaviour). Agents with a window of their own keep it." },
+			{ key: 'summarizeAtTokens', label: 'Summarize at (default window)', unit: 'tokens', min: 16000, max: 10000000, integer: true, nullable: true, placeholder: 'Percent only', description: "Older messages are summarized when the chat reaches the lower of this and the agent's percent of its window. Applies to agents that use the default window; 104,000 is 65% of 160,000. Empty uses the percent alone." },
+			{ key: 'memoryFlushMinTokens', label: 'Memory save before a summary: minimum', unit: 'tokens', min: 0, max: 1000000, integer: true, description: 'Before a chat is summarized the agent gets one call to save what matters to memory (it reads the whole chat). It is skipped when nobody spoke in the part being summarized, when the agent saved after the last person message, or when less than this is being summarized. 0 removes the size rule.' },
+			{ key: 'mcpListTtlMinutes', label: 'Remote tool list reuse', unit: 'minutes', min: 0, max: 1440, integer: true, description: "A chat asks each connected remote server for its tool list at most this often (a new tool shows up within this time). 0 asks on every message, which can add seconds per server and changes the tool list, and so re-reads the chat at full price, whenever a server changes." },
 			{ key: 'contextCap', label: 'Context window ceiling (deprecated)', unit: 'tokens', min: 16000, max: 10000000, integer: true, nullable: true, placeholder: 'None', description: "A global ceiling on every agent's context window. Leave empty: the window follows each agent's model, and an agent can set its own smaller limit." }
 		]
 	},
@@ -81,6 +100,7 @@ export const KNOB_GROUPS: KnobGroup[] = [
 			{ key: 'eventsMaxRows', label: 'Events feed rows', min: 1000, max: 100000000, integer: true, description: 'Most rows kept in the events feed.' },
 			{ key: 'logMaxRows', label: 'Model call log rows', min: 100, max: 10000000, integer: true, description: 'Most calls kept on the Logs page.' },
 			{ key: 'logRetentionDays', label: 'Model call log age', unit: 'days', min: 1, max: 3650, integer: false, description: 'Calls older than this are removed.' },
+			{ key: 'logBodyMaxKb', label: 'Largest prompt kept', unit: 'KB', min: 0, max: 1000000, integer: true, description: 'A model call whose request is larger than this keeps tokens, cost and timing only, never the full prompt. 0 keeps every prompt for the time above.' },
 			{ key: 'logBodyHours', label: 'Full prompts kept', unit: 'hours', min: 0, max: 8760, integer: false, description: 'The whole request and response of a model call (about 0.5 MB each) are kept this long for debugging; older calls keep tokens, cost and timing only.' },
 			{ key: 'mediaRetentionDays', label: 'Screenshots and tool media', unit: 'days', min: 0, max: 36500, integer: true, description: '0 keeps them. A chat that still shows a removed one shows "expired".' },
 			{ key: 'routineRunsRetentionDays', label: 'Finished routine runs', unit: 'days', min: 0, max: 36500, integer: true, description: '0 keeps them.' },

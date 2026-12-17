@@ -47,11 +47,7 @@ export const traitsOf = (patch?: Partial<NodeTraits>): NodeTraits => ({
 
 /** Relations that are not parent and child. */
 export type NodeLinkRel =
-  | 'discussion_of'
-  | 'monoforum_of'
-  | 'follows'
-  | 'alias_of'
-  | 'migrated_from'
+  'discussion_of' | 'monoforum_of' | 'follows' | 'alias_of' | 'migrated_from'
 
 export type MemberRole = 'member' | 'admin' | 'owner' | 'none' | 'unknown'
 export type IdentityKind = 'human' | 'bot' | 'app' | 'channel' | 'webhook' | 'system' | 'anonymous'
@@ -140,14 +136,7 @@ export interface IdentityRow {
 
 /** What a file of a message is, as the platform says (finer than `kind`). */
 export type MediaKind =
-  | 'photo'
-  | 'video'
-  | 'animation'
-  | 'video_note'
-  | 'voice'
-  | 'audio'
-  | 'document'
-  | 'sticker'
+  'photo' | 'video' | 'animation' | 'video_note' | 'voice' | 'audio' | 'document' | 'sticker'
 
 /** A sticker's facts. */
 export interface StickerInfo {

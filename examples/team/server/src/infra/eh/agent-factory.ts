@@ -77,6 +77,7 @@ import {
   compactRatio,
   effectiveWindow,
   HEARTBEAT_COMPACTION,
+  HEARTBEAT_WINDOW_MAX,
   UNKNOWN_MODEL_WINDOW,
 } from '../../domain/context-window.ts'
 import { SESSION_EVENT_TYPES } from '../../domain/events.ts'
@@ -141,6 +142,7 @@ import { fileGrant } from './file-grant-plugin.ts'
 import { createHeartbeatGate } from './gates/heartbeat-gate.ts'
 import { createProgramGate } from './gates/program-gate.ts'
 import { type HeartbeatIntake, heartbeat } from './heartbeat-plugin.ts'
+import { leanBeat } from './lean-beat-plugin.ts'
 import { type LibraryChange, libraryFs, TOOL_MEDIA_DIR } from './library-fs.ts'
 import { memoryDiscipline } from './memory-discipline-plugin.ts'
 import { movedPaths } from './moved-paths-plugin.ts'
@@ -241,7 +243,13 @@ export interface AgentFactoryDeps {
     | 'budgetUsd'
     | 'timezone'
     | 'contextCap'
+    | 'defaultContextWindow'
+    | 'summarizeAtTokens'
     | 'heartbeatContextWindow'
+    | 'heartbeatModel'
+    | 'heartbeatProfile'
+    | 'compactionModel'
+    | 'compactionProfile'
     | 'longRunMaxCostUsd'
     | 'longRunMaxHours'
     | 'longRunChunkSteps'
@@ -671,7 +679,13 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       budgetUsd: deps.budgetUsd ?? null,
       timezone: 'UTC',
       contextCap: deps.limits?.contextCap ?? null,
+      defaultContextWindow: SETTINGS_BUILTIN.defaultContextWindow,
+      summarizeAtTokens: SETTINGS_BUILTIN.summarizeAtTokens,
       heartbeatContextWindow: SETTINGS_BUILTIN.heartbeatContextWindow,
+      heartbeatModel: null,
+      heartbeatProfile: null,
+      compactionModel: null,
+      compactionProfile: null,
       longRunMaxCostUsd: deps.limits?.longRun?.maxCostUsd ?? 10,
       longRunMaxHours: (deps.limits?.longRun?.maxDurationMs ?? 24 * 60 * 60 * 1000) / 3_600_000,
       longRunChunkSteps: deps.limits?.longRun?.chunkSteps ?? 80,
@@ -946,6 +960,13 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
     })
   }
   if (deps.connectors.hooks.team === undefined) deps.connectors.hooks.team = teamPlugin
+  // a beat edits no memory but the supervisor's fix of its own: its roots are read-only otherwise,
+  // so summarizing a beat makes no memory-flush model call
+  deps.connectors.hooks.memoryWritable = (sessionId, agentSlug) => {
+    if (originOfSession(sessionId) !== 'heartbeat') return true
+    const agentId = deps.agentBySlug?.(agentSlug)?.id
+    return agentId !== undefined && deps.heartbeat?.()?.memoryFix(agentId) === true
+  }
   // the big-data toolkit (run_code, ingest_source, manifests) works under a program's authority
   if (deps.connectors.hooks.bigdata === undefined && deps.programs !== undefined) {
     deps.connectors.hooks.bigdata = createBigDataHook({
@@ -1256,6 +1277,21 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
         ...(deps.sessionRefs === undefined ? {} : { heartbeatRefs: deps.sessionRefs }),
       }),
       ...(deps.heartbeat === undefined ? [] : [heartbeat({ intake: deps.heartbeat })]),
+      // a beat is offered the tools its gate can let through, not every tool of the agent
+      ...(beat
+        ? [
+            leanBeat({
+              visible: createHeartbeatGate({
+                agentId: def.id,
+                sessionId: `heartbeat:${def.id}`,
+                out,
+                connectors: deps.connectors,
+                heartbeat: deps.heartbeat,
+                channels: deps.channels,
+              }).visible,
+            }),
+          ]
+        : []),
       ...(deps.channels === undefined
         ? []
         : [
@@ -1494,24 +1530,33 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       refresh: 'turn' as const,
     }
 
+    // the models picked in Settings for the heartbeat and for summaries; unset = the agent's own
+    // model, said so on the Settings page. A pick that cannot be resolved (its profile was
+    // removed) is a model that fails with that reason: it never falls back to another model.
+    const beatPick = beat ? pickOf(settings.heartbeatModel, settings.heartbeatProfile) : undefined
+    const beatModel = beatPick === undefined ? undefined : pickedModel('heartbeat', beatPick)
+    const compactionPick = pickOf(settings.compactionModel, settings.compactionProfile)
+    const compactionModel =
+      compactionPick === undefined ? undefined : pickedModel('compaction', compactionPick)
+
     const agent = defineHarnessAgent({
       id: def.slug,
-      model: deps.models.resolve(...selectionOf(def, settings)),
+      model: beatModel ?? deps.models.resolve(...selectionOf(def, settings)),
       // the window comes from the model (the catalog knows real models; 200k only for models it does
       // not list), or the agent's own smaller limit: compaction summarizes at the agent's percent of it
-      contextWindow: workingWindow(def, modelInfoOf(def, settings), beat),
+      contextWindow: workingWindow(def, modelInfoOf(def, settings, beatPick), beat),
       // the output reserve only matters against the model's real window: a custom limit below it
       // leaves room for the whole output beyond the limit, so the limit is not cut by the output
       // cap too
-      guard: { reserveTokens: outputReserve(def, modelInfoOf(def, settings), beat) },
+      guard: { reserveTokens: outputReserve(def, modelInfoOf(def, settings, beatPick), beat) },
       ...(catalog === undefined ? {} : { models: catalog }),
       // never leave the output cap to the provider: OpenRouter-style gateways then reserve (and
       // check credits for) the model maximum on every call
       settings: {
-        maxOutputTokens: outputCapOf(modelInfoOf(def, settings).maxOutputTokens),
+        maxOutputTokens: outputCapOf(modelInfoOf(def, settings, beatPick).maxOutputTokens),
         // the agent's thinking level, mapped onto what its current model takes (the catalog lists it)
         ...((): { reasoning?: ThinkingLevel } => {
-          const level = thinkingFor(def.thinking, modelInfoOf(def, settings).thinking)
+          const level = thinkingFor(def.thinking, modelInfoOf(def, settings, beatPick).thinking)
           return level === undefined ? {} : { reasoning: level }
         })(),
         timeout: { firstChunkMs: MODEL_IDLE_TIMEOUT_MS, chunkMs: MODEL_IDLE_TIMEOUT_MS },
@@ -1538,6 +1583,21 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       ],
       plugins,
       storage,
+      // the trailing turn reminder keeps the volatile text (clock, memory pins, who said what) out of
+      // the stored history, so the request of the next turn starts with the exact bytes of the last
+      // one and only the new input is uncached (specs 02 §6, ADR-0073). Every variant: the reminder
+      // of a team agent is small (the clock line, the roster of a lead, at most 2 000 characters of
+      // pinned memory), far smaller than the tool results a turn adds. `cache` puts the Anthropic
+      // breakpoints on the last stable message where the model is Anthropic's, also behind a gateway
+      // (opt-in through `include`); other providers cache by themselves. A beat comes every few
+      // minutes to hours, so its prefix lives an hour; a chat turn follows within minutes.
+      reminders: { turnPlacement: 'end' as const },
+      cache: {
+        mode: 'breakpoints' as const,
+        ttl: beat ? ('1h' as const) : ('5m' as const),
+        include: (m: LanguageModel) =>
+          typeof m !== 'string' && /anthropic/i.test(`${m.provider} ${m.modelId}`),
+      },
       budget: {
         ledger: {
           adapter: ledger,
@@ -1574,9 +1634,21 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
         : {}),
       // a beat is a small repeated job: summarize early and keep no finished beat verbatim, so every
       // beat starts from the summary plus its own prompt (`HEARTBEAT_COMPACTION`)
-      compaction: beat
-        ? { ...HEARTBEAT_COMPACTION, prune: {} }
-        : { summarizeAt: compactRatio(def.compactAtPercent), prune: {} },
+      compaction: {
+        ...(beat
+          ? { ...HEARTBEAT_COMPACTION, prune: {} }
+          : {
+              summarizeAt: compactRatio(def.compactAtPercent),
+              // an agent on the default window also stops at the absolute number (Settings): the
+              // percent alone would let an older agent (80 % stored) read 128K tokens before a summary
+              ...(def.contextWindow === null && currentSettings().summarizeAtTokens !== null
+                ? { summarizeAtTokens: currentSettings().summarizeAtTokens as number }
+                : {}),
+              prune: {},
+            }),
+        // the summarizer picked in Settings; unset = the model of the agent (the library default)
+        ...(compactionPick === undefined ? {} : { model: compactionModel }),
+      },
       // screenshots (browser, phone and other MCP tools) pile up: the model sees the newest three
       toolOutput: { maxChars: 30_000, strategy: 'evict', keepImages: 3 },
       onWarning: (w: HarnessWarning) => {
@@ -1626,6 +1698,37 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
     maxTurns: WORKER_BASE_STEPS,
   })
 
+  /** A model + profile pick of the Settings page; both unset = no pick (the agent's own model). */
+  const pickOf = (
+    model: string | null,
+    profile: string | null,
+  ): [string | null, string | null] | undefined =>
+    model === null && profile === null ? undefined : [model, profile]
+
+  /**
+   * The model of a Settings pick. A pick that cannot be resolved (its profile was removed) gives a
+   * model that fails every call with that reason, so the owner sees it in the log and on Health:
+   * it never silently becomes another model.
+   */
+  function pickedModel(what: string, pick: [string | null, string | null]): LanguageModel {
+    try {
+      return deps.models.resolve(...pick)
+    } catch (error) {
+      const message = `the ${what} model picked in Settings is not available: ${error instanceof Error ? error.message : String(error)}`
+      const fail = async (): Promise<never> => {
+        throw new Error(message)
+      }
+      return {
+        specificationVersion: 'v4',
+        provider: 'team',
+        modelId: `${what}-model-unavailable`,
+        supportedUrls: {},
+        doGenerate: fail,
+        doStream: fail,
+      } as unknown as LanguageModel
+    }
+  }
+
   /**
    * The pick of an agent as `ModelConfig.resolve` takes it: the model id and the profile. An agent
    * without a profile follows the workspace default profile, and without a model the workspace
@@ -1648,7 +1751,11 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
     return effectiveWindow({
       modelWindow: info.contextWindow,
       // a heartbeat session has its own window, whatever the agent's chat window is
-      custom: beat ? currentSettings().heartbeatContextWindow : def.contextWindow,
+      custom: beat
+        ? Math.min(currentSettings().heartbeatContextWindow, HEARTBEAT_WINDOW_MAX)
+        : def.contextWindow,
+      // an agent without a window of its own works in the workspace default (Settings), not the model's whole window
+      defaultWindow: beat ? null : currentSettings().defaultContextWindow,
       ceiling: currentSettings().contextCap ?? undefined,
     })
   }
@@ -1674,24 +1781,30 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
   function modelInfoOf(
     def: AgentDef,
     settings: Pick<ReturnType<typeof currentSettings>, 'defaultModel' | 'defaultProfile'>,
+    /** A pick that replaces the agent's (the heartbeat model). */
+    pick?: [string | null, string | null],
   ): ModelInfoOf {
-    const sel = deps.models.effective?.(...selectionOf(def, settings))
+    const chosen = pick ?? selectionOf(def, settings)
+    const sel = deps.models.effective?.(...chosen)
     if (sel !== undefined) {
       let model: LanguageModel | undefined
       try {
-        model = deps.models.resolve(...selectionOf(def, settings))
+        model = deps.models.resolve(...chosen)
       } catch {
         model = undefined
       }
       const info = model === undefined ? undefined : lookupModel(catalog, model)
       return { id: sel.modelId, profileId: sel.profileId, ...(info ?? {}) }
     }
-    const id = def.model ?? settings.defaultModel ?? deps.models.defaultModel
+    const id =
+      pick === undefined
+        ? (def.model ?? settings.defaultModel ?? deps.models.defaultModel)
+        : (pick[0] ?? deps.models.defaultModel)
     let info = lookupModel(catalog, id)
     if (info === undefined) {
       // the id alone is not what the catalog keys on (a scripted or aliased model): ask the model
       try {
-        info = lookupModel(catalog, deps.models.resolve(...selectionOf(def, settings)))
+        info = lookupModel(catalog, deps.models.resolve(...chosen))
       } catch {
         info = undefined
       }
@@ -1902,6 +2015,8 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
    * would write its old pins back at the end of its turn. Returns the number of pin sets removed.
    */
   async function clearPins(sessionId: string, servers?: ReadonlySet<string>): Promise<number> {
+    // the kept tool lists of this chat predate the new pins: the next turn asks the servers
+    deps.connectors.refreshMcpLists(sessionId)
     const bySession = drifted.get(sessionId)
     if (bySession !== undefined) {
       if (servers === undefined) drifted.delete(sessionId)

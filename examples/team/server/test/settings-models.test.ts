@@ -206,6 +206,10 @@ describe('models report', () => {
       classifierProfile: null,
       searchModel: null,
       searchProfile: null,
+      heartbeatModel: null,
+      heartbeatProfile: null,
+      compactionModel: null,
+      compactionProfile: null,
     },
     searchModelOf: (id: string) => (id === 'openrouter' ? 'google/gemini-2.5-flash' : undefined),
   }
@@ -275,6 +279,27 @@ describe('models report', () => {
       profileId: 'openrouter',
     })
     expect(r.background[1]).toMatchObject({ source: 'setting', modelId: 'x/s' })
+  })
+  test('a picked heartbeat and compaction model are reported; unset ones follow the agent, said so', () => {
+    const none = modelsReport({
+      ...base,
+      profiles: [profile()],
+      agents: [],
+      defaultModelSource: () => 'built-in',
+    })
+    const row = (r: typeof none, key: string) => r.background.find((b) => b.key === key)
+    expect(row(none, 'heartbeat')).toMatchObject({ source: 'agent', modelId: null })
+    expect(row(none, 'heartbeat')?.note).toContain('Same as the agent')
+    expect(row(none, 'compaction')).toMatchObject({ source: 'agent', modelId: null })
+    const picked = modelsReport({
+      ...base,
+      settings: { ...base.settings, heartbeatModel: 'cheap/h', compactionModel: 'cheap/c' },
+      profiles: [profile()],
+      agents: [],
+      defaultModelSource: () => 'built-in',
+    })
+    expect(row(picked, 'heartbeat')).toMatchObject({ source: 'setting', modelId: 'cheap/h' })
+    expect(row(picked, 'compaction')).toMatchObject({ source: 'setting', modelId: 'cheap/c' })
   })
   test('no provider: no default, no crash', () => {
     const r = modelsReport({

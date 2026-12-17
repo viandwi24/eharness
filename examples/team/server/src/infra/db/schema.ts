@@ -205,6 +205,48 @@ export const alarms = sqliteTable(
   ],
 )
 
+/**
+ * Health of provider profiles (`app/provider-health.ts`): one row per profile, updated from the
+ * outcome of every real model call and from the probe that runs while a profile is suspected down.
+ * The state (ok / degraded / down) is derived from the counters, never stored.
+ */
+export const providerHealth = sqliteTable('provider_health', {
+  profileId: text('profile_id').primaryKey(),
+  lastOkAt: integer('last_ok_at'),
+  lastFailAt: integer('last_fail_at'),
+  consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+  lastError: text('last_error'),
+  lastErrorKind: text('last_error_kind'),
+  failingSince: integer('failing_since'),
+  probeFailures: integer('probe_failures').notNull().default(0),
+  lastProbeAt: integer('last_probe_at'),
+  nextProbeAt: integer('next_probe_at'),
+  updatedAt: integer('updated_at').notNull(),
+})
+
+/**
+ * A routine (or program schedule) that paused itself with `max-failures` while its provider was
+ * failing: it is resumed on its own once the profile is healthy again. One open row per routine
+ * (`resumed_at` null); the history stays.
+ */
+export const providerPauses = sqliteTable(
+  'provider_pauses',
+  {
+    routineId: text('routine_id').notNull(),
+    pausedAt: integer('paused_at').notNull(),
+    profileId: text('profile_id').notNull(),
+    /** `connection`, `credits`, `auth`, `rate-limit`, `server` or `unknown`. */
+    kind: text('kind').notNull(),
+    resumedAt: integer('resumed_at'),
+    /** Local day of the last daily reminder alarm. */
+    remindedDay: text('reminded_day'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.routineId, t.pausedAt] }),
+    index('provider_pauses_open').on(t.resumedAt),
+  ],
+)
+
 /** The daily digest as a page: one row per local day (`app/briefings.ts`). */
 export const briefings = sqliteTable(
   'briefings',
@@ -244,6 +286,25 @@ export const toolUsage = sqliteTable(
     calls: integer('calls').notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.agentId, t.tool] }), index('tool_usage_last').on(t.lastUsedAt)],
+)
+
+/**
+ * The warm tool set of a chat, fixed when its first turn lists its tools (`infra/eh/tool-usage.ts`):
+ * a restart, a deploy or a tool aging out of the usage window never changes the tool list of a
+ * running chat (a changed list is a full prompt-cache miss). `tools` is a JSON array of tool names.
+ */
+export const sessionWarmTools = sqliteTable(
+  'session_warm_tools',
+  {
+    agentId: text('agent_id').notNull(),
+    sessionId: text('session_id').notNull(),
+    tools: json<string[]>('tools').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.agentId, t.sessionId] }),
+    index('session_warm_tools_created').on(t.createdAt),
+  ],
 )
 
 /**
@@ -377,6 +438,8 @@ export const modelCalls = sqliteTable(
     index('model_calls_agent').on(t.agentId, t.startedAt),
     index('model_calls_session').on(t.sessionId, t.startedAt),
     index('model_calls_created').on(t.createdAt),
+    // the Logs page groups by model (breakdown, model filter list) over a time range
+    index('model_calls_model').on(t.modelId, t.startedAt),
   ],
 )
 

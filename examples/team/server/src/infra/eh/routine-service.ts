@@ -39,6 +39,7 @@ import type {
   ScheduleCalc,
   SessionQueue,
 } from '../../app/ports.ts'
+import { recordProviderPause } from '../../app/provider-health.ts'
 import { conflict, notFound } from '../../domain/errors.ts'
 import type { EventType } from '../../domain/events.ts'
 import { parseSystemKey } from '../../domain/heartbeat.ts'
@@ -216,7 +217,11 @@ export function createRoutineService(
   const noticePaused = (routine: Routine, run: RoutineRun | undefined, now: number): void => {
     const app = deps.app?.()
     if (app === undefined) return
-    const reason = run?.reason ?? routine.lastStatus ?? 'it failed repeatedly'
+    let reason = run?.reason ?? routine.lastStatus ?? 'it failed repeatedly'
+    // a failing provider caused the pause: it resumes by itself once the provider works again
+    if (recordProviderPause(app, routine, reason, now) !== null) {
+      reason = `${reason} (the model provider was failing; it resumes by itself once the provider works again)`
+    }
     try {
       // the alarm reaches the owner (chat or bell) and stays on the Health page until acknowledged
       raiseRoutinePaused(app, {

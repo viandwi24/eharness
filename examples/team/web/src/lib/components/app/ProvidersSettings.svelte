@@ -28,6 +28,7 @@
 	import { Switch } from '#lib/components/ui/switch/index.js';
 	import { profileStatuses, runTest, type TestOutcome } from '#lib/config/status.js';
 	import { buildSettings, envVariables, initialValues, type FormValues } from '#lib/providers/form.js';
+	import { agoText, HEALTH_BADGE, HEALTH_DOT, healthLine, isUnhealthy } from '#lib/providers/health.js';
 	import { providersStore } from '#lib/providers/store.svelte.js';
 	import type { ProviderDefinition, ProviderProfile } from '#lib/providers/store-core.js';
 	import { live } from '#lib/stores/live.svelte.js';
@@ -42,6 +43,13 @@
 			providersStore.forget();
 			void providersStore.load();
 		});
+	});
+
+	// Health of each profile (from real model calls): loaded now and every 30 seconds.
+	$effect(() => {
+		void providersStore.loadHealth();
+		const timer = setInterval(() => void providersStore.loadHealth(), 30_000);
+		return () => clearInterval(timer);
 	});
 
 	// --- test results (per profile, this session) ---------------------------------------------
@@ -272,6 +280,7 @@
 				{#each store.profiles as p (p.id)}
 					{@const def = providersStore.definition(p.definitionId)}
 					{@const r = results[p.id]}
+					{@const hl = providersStore.healthOf(p.id)}
 					<button
 						type="button"
 						aria-current={selected?.id === p.id ? 'true' : undefined}
@@ -288,6 +297,8 @@
 						</span>
 						{#if !p.enabled}
 							<span class="size-2 shrink-0 rounded-full bg-warning" title="Disabled"></span>
+						{:else if hl && (hl.state === 'degraded' || hl.state === 'down')}
+							<span class="size-2 shrink-0 rounded-full {HEALTH_DOT[hl.state]}" title={healthLine(hl)} data-testid="provider-health-dot" data-state={hl.state}></span>
 						{:else if r && !r.busy}
 							<span class="size-2 shrink-0 rounded-full {r.ok ? 'bg-success' : 'bg-destructive'}" title={r.ok ? 'Last test passed' : 'Last test failed'}></span>
 						{/if}
@@ -305,6 +316,10 @@
 							<div class="flex flex-wrap items-center gap-1.5">
 								<h3 class="truncate text-base font-semibold">{p.label}</h3>
 								{#each profileStatuses(p) as st (st)}<StatusBadge status={st} />{/each}
+								{#if providersStore.healthOf(p.id)}
+									{@const hb = HEALTH_BADGE[providersStore.healthOf(p.id)!.state]}
+									<Badge variant={hb.variant} data-testid="provider-health-badge">{hb.label}</Badge>
+								{/if}
 							</div>
 							<p class="mt-0.5 text-xs text-muted-foreground">{selectedDef?.label ?? p.definitionId} · <span class="font-mono">{p.id}</span></p>
 						</div>
@@ -332,6 +347,30 @@
 					</div>
 
 					{#if r}<TestResult result={r} class="text-sm" />{/if}
+
+					{#if providersStore.healthOf(p.id)}
+						{@const hl = providersStore.healthOf(p.id)!}
+						<dl class="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-[auto_1fr]" data-testid="provider-health">
+							<dt class="text-muted-foreground">Last success</dt>
+							<dd>{hl.lastOkAt ? agoText(hl.lastOkAt) : 'Never seen'}</dd>
+							{#if hl.lastFailAt}
+								<dt class="text-muted-foreground">Last failure</dt>
+								<dd>{agoText(hl.lastFailAt)} ({hl.consecutiveFailures} in a row)</dd>
+							{/if}
+							{#if hl.lastError && isUnhealthy(hl)}
+								<dt class="text-muted-foreground">Last error</dt>
+								<dd class="break-words text-destructive">{hl.lastError}</dd>
+							{/if}
+							{#if isUnhealthy(hl) && hl.nextProbeAt}
+								<dt class="text-muted-foreground">Next check</dt>
+								<dd>{hl.nextProbeAt > Date.now() ? `in ${Math.max(1, Math.round((hl.nextProbeAt - Date.now()) / 60000))} min` : 'now'}</dd>
+							{/if}
+							{#if hl.agentIds.length > 0}
+								<dt class="text-muted-foreground">Agents on it</dt>
+								<dd>{hl.agentIds.length}</dd>
+							{/if}
+						</dl>
+					{/if}
 
 					<section class="flex flex-col gap-3">
 						<h3 class="text-sm font-medium">Connection</h3>

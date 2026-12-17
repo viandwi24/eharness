@@ -281,6 +281,35 @@ export function sqliteModelCallStore(
       return sqlite.query<{ n: number }, []>('SELECT COUNT(*) AS n FROM model_calls').get()?.n ?? 0
     },
 
+    recentSteps(agentId, limit) {
+      return sqlite
+        .query<
+          { status: string; error_message: string | null; model_id: string; started_at: number },
+          [string, number]
+        >(
+          `SELECT status, error_message, model_id, started_at FROM model_calls
+            WHERE agent_id = ? AND kind = 'step' AND status != 'aborted'
+            ORDER BY started_at DESC, id DESC LIMIT ?`,
+        )
+        .all(agentId, limit)
+        .map((r) => ({
+          status: r.status,
+          errorMessage: r.error_message,
+          modelId: r.model_id,
+          startedAt: r.started_at,
+        }))
+    },
+
+    agentsWithStepErrorsSince(since) {
+      return sqlite
+        .query<{ agent_id: string }, [number]>(
+          `SELECT DISTINCT agent_id FROM model_calls
+            WHERE kind = 'step' AND status = 'error' AND agent_id IS NOT NULL AND started_at >= ?`,
+        )
+        .all(since)
+        .map((r) => r.agent_id)
+    },
+
     list(query) {
       const { where, params } = conditions(query)
       const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor)

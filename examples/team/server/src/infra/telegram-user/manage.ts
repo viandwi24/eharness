@@ -163,8 +163,7 @@ export function manageActions(d: AccountActionDeps, h: ManageHelpers): NativeAct
   }
 
   type Attempt<T> =
-    | { ok: true; value: T }
-    | { ok: false; code: string; sentence: string; stop: boolean }
+    { ok: true; value: T } | { ok: false; code: string; sentence: string; stop: boolean }
 
   /**
    * One Telegram call whose failure stays readable and per item: the code, a sentence, and whether the

@@ -37,6 +37,14 @@ export const SettingsSchema = z
       description:
         'A program, routine or queued run with no activity for this many minutes is stopped through the Stop path and raises an alarm (Health, Needs attention). It is never run again by itself. Default 45.',
     }),
+    agentFailureAlarmCount: z.number().int().min(1).max(1000).openapi({
+      description:
+        'An agent whose model calls (chat, channel, heartbeat, any session) fail this many times in a row raises an alarm; it clears when a call succeeds. Default 5.',
+    }),
+    providerDownMinutes: z.number().int().min(1).max(1440).openapi({
+      description:
+        'A provider profile whose calls have been failing for this many minutes raises an alarm; it clears when calls work again. Default 15.',
+    }),
     classifierModel: z.string().nullable().openapi({
       description:
         'Model of the Auto mode classifier. null = "Same as the agent": the model of the agent whose action is judged. The initial value is `TEAM_CLASSIFIER_MODEL` when set.',
@@ -52,9 +60,54 @@ export const SettingsSchema = z
       description:
         'Provider profile of `searchModel` (an OpenRouter or AI Gateway profile); null = the workspace default profile, else the first that can search.',
     }),
+    heartbeatModel: z.string().nullable().openapi({
+      description:
+        'Model of every heartbeat beat. null = the model of the agent that beats (the Settings page says so; there is no hidden fallback).',
+    }),
+    heartbeatProfile: z.string().nullable().openapi({
+      description: 'Provider profile of `heartbeatModel`; null = the workspace default profile.',
+    }),
+    compactionModel: z.string().nullable().openapi({
+      description:
+        'Model of the context summaries (compaction) of every session. null = the model of the agent whose session is summarized.',
+    }),
+    compactionProfile: z.string().nullable().openapi({
+      description: 'Provider profile of `compactionModel`; null = the workspace default profile.',
+    }),
+    heartbeatBackoffMaxMinutes: z.number().int().min(0).max(1440).openapi({
+      description:
+        'After quiet beats (skipped, or ran and found nothing) the heartbeat interval doubles up to this many minutes; any activity resets it. 0 = never back off. Default 240.',
+    }),
+    heartbeatBackoffAfter: z.number().int().min(1).max(100).openapi({
+      description: 'Quiet beats in a row before the interval doubles. Default 3.',
+    }),
+    supervisorReshowHours: z.number().int().min(1).max(2160).openapi({
+      description:
+        'The supervisor duty shows an unchanged item to a beat again only after this many hours. Default 72.',
+    }),
     contextCap: z.number().int().min(16000).nullable().openapi({
       description:
         'Deprecated ceiling on every agent context window (tokens). null = none: the window follows each agent model. Initial value: `TEAM_CONTEXT_CAP`.',
+    }),
+    defaultContextWindow: z.number().int().min(16000).nullable().openapi({
+      description:
+        'Context window (tokens) of an agent that sets none of its own, never above its model window. null = follow the model whole window. Default 160000.',
+    }),
+    summarizeAtTokens: z.number().int().min(16000).nullable().openapi({
+      description:
+        'History of an agent without a window of its own is summarized at the lower of this many tokens and its percent of the window. null = the percent alone. Default 104000 (65 % of the default window).',
+    }),
+    mcpListTtlMinutes: z.number().int().min(0).max(1440).openapi({
+      description:
+        'Minutes the tool list of a remote MCP server is reused inside one chat before it is asked again; 0 = on every turn. Default 10.',
+    }),
+    memoryFlushMinTokens: z.number().int().min(0).max(1000000).openapi({
+      description:
+        'The memory save before a summary is skipped when less than this many tokens are dropped, when nobody spoke in them, or when the agent already saved after the last person message. 0 = no size rule. Default 3000.',
+    }),
+    logBodyMaxKb: z.number().int().min(0).max(1000000).openapi({
+      description:
+        'Model call log: a call whose request is larger than this many KB keeps metadata only. 0 = no limit (default).',
     }),
     heartbeatContextWindow: z.number().int().min(16000).openapi({
       description:
@@ -185,11 +238,25 @@ export const SettingsPatchSchema = z
     defaultProfile: z.string().min(1).max(64).nullable().optional(),
     timezone: z.string().min(1).max(64).optional().openapi({ description: 'IANA timezone.' }),
     stuckRunMinutes: z.number().int().min(5).max(1440).optional(),
+    agentFailureAlarmCount: z.number().int().min(1).max(1000).optional(),
+    providerDownMinutes: z.number().int().min(1).max(1440).optional(),
     classifierModel: z.string().min(1).max(200).nullable().optional(),
     classifierProfile: z.string().min(1).max(64).nullable().optional(),
     searchModel: z.string().min(1).max(200).nullable().optional(),
     searchProfile: z.string().min(1).max(64).nullable().optional(),
+    heartbeatModel: z.string().min(1).max(200).nullable().optional(),
+    heartbeatProfile: z.string().min(1).max(64).nullable().optional(),
+    compactionModel: z.string().min(1).max(200).nullable().optional(),
+    compactionProfile: z.string().min(1).max(64).nullable().optional(),
+    heartbeatBackoffMaxMinutes: z.number().int().min(0).max(1440).optional(),
+    heartbeatBackoffAfter: z.number().int().min(1).max(100).optional(),
+    supervisorReshowHours: z.number().int().min(1).max(2160).optional(),
     contextCap: z.number().int().min(16000).nullable().optional(),
+    defaultContextWindow: z.number().int().min(16000).max(10000000).nullable().optional(),
+    summarizeAtTokens: z.number().int().min(16000).max(10000000).nullable().optional(),
+    mcpListTtlMinutes: z.number().int().min(0).max(1440).optional(),
+    memoryFlushMinTokens: z.number().int().min(0).max(1000000).optional(),
+    logBodyMaxKb: z.number().int().min(0).max(1000000).optional(),
     heartbeatContextWindow: z.number().int().min(16000).max(10000000).optional(),
     connectorHealthTtlMs: z.number().int().min(0).max(86400000).nullable().optional(),
     connectorProbeRetryMs: z.number().int().min(0).max(60000).optional(),

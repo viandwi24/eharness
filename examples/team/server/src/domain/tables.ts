@@ -462,8 +462,7 @@ export function compileFilter(filter: unknown): Compiled {
 // --- sort --------------------------------------------------------------------------------------
 
 export type Sort =
-  | Array<{ field: string; dir?: 'asc' | 'desc' }>
-  | Record<string, 1 | -1 | 'asc' | 'desc'>
+  Array<{ field: string; dir?: 'asc' | 'desc' }> | Record<string, 1 | -1 | 'asc' | 'desc'>
 
 /** ORDER BY for a sort (`{ price: -1 }` or `[{ field: 'price', dir: 'desc' }]`); the row id breaks ties. */
 export function compileSort(sort: unknown): string {

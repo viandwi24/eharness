@@ -43,6 +43,11 @@ export interface ActivityLogOptions {
   maxRows?: number | (() => number)
   /** Keep the full request/response for this many hours; older rows keep metadata. Default 24. */
   bodyHours?: number | (() => number)
+  /**
+   * A call whose request body is larger than this many bytes keeps metadata only (no request,
+   * response or output). 0 or absent = keep every body (until `bodyHours`).
+   */
+  bodyMaxBytes?: number | (() => number)
   /** Keep rows for this many days. Default 7. */
   retentionDays?: number | (() => number)
   /** Prune after this many writes (and at most once a `pruneMinMs`). Default 50. */
@@ -50,6 +55,15 @@ export interface ActivityLogOptions {
   pruneMinMs?: number
   now?: () => number
   log?: { warn(message: string): void }
+  /** Told of every stored call (the provider health reads the outcome). A throw is logged only. */
+  onCall?: (call: {
+    agentId: string | null
+    sessionId?: string | null
+    kind: ModelCallKind
+    status: string
+    errorMessage: string | null
+    at: number
+  }) => void
 }
 
 export interface CallContext {
@@ -75,6 +89,16 @@ export interface ActivityLog {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Size of a value as JSON (bytes of characters); 0 for what cannot be serialized. */
+function jsonBytes(value: unknown): number {
+  if (value === undefined) return 0
+  try {
+    return JSON.stringify(value)?.length ?? 0
+  } catch {
+    return 0
+  }
+}
 
 export function createActivityLog(options: ActivityLogOptions): ActivityLog {
   const now = options.now ?? (() => Date.now())
@@ -106,6 +130,8 @@ export function createActivityLog(options: ActivityLogOptions): ActivityLog {
       const at = now()
       const started = Date.parse(call.startedAt)
       const usage = call.usage
+      const maxBody = settingOf(options.bodyMaxBytes, 0)
+      const tooBig = maxBody > 0 && jsonBytes(call.request.body) > maxBody
       const row: NewModelCall = {
         id: call.id,
         createdAt: at,
@@ -133,13 +159,25 @@ export function createActivityLog(options: ActivityLogOptions): ActivityLog {
         errorName: call.error?.name ?? null,
         errorMessage: call.error?.message ?? null,
         requestOptions: call.request.options,
-        requestBody: call.request.body,
-        response: call.response,
-        output: call.output,
+        requestBody: tooBig ? undefined : call.request.body,
+        response: tooBig ? undefined : call.response,
+        output: tooBig ? undefined : call.output,
         providerMetadata: call.providerMetadata,
         usageRaw: usage.raw,
       }
       options.store.insert(row, at)
+      try {
+        options.onCall?.({
+          agentId: row.agentId,
+          sessionId,
+          kind: row.kind,
+          status: row.status,
+          errorMessage: row.errorMessage,
+          at,
+        })
+      } catch (error) {
+        warn(`onCall failed: ${errorText(error)}`)
+      }
       options.events.append({
         type: 'model-call',
         agentId: row.agentId,

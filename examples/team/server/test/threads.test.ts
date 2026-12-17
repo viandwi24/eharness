@@ -398,6 +398,9 @@ describe('migration of the single DM', () => {
       'ch_join_requests',
       'triggers',
       'trigger_fires',
+      'provider_health',
+      'provider_pauses',
+      'session_warm_tools',
       'data_tables',
       'data_rows',
       'scripts',
@@ -408,6 +411,8 @@ describe('migration of the single DM', () => {
       'script_timers',
     ])
       db.run(`DROP TABLE IF EXISTS ${table}`)
+    // indexes that later migrations put on tables kept from before (model_calls)
+    db.run('DROP INDEX IF EXISTS model_calls_model')
     const journal = JSON.parse(
       readFileSync(new URL('../drizzle/meta/_journal.json', import.meta.url), 'utf8'),
     ) as { entries: Array<{ tag: string; when: number }> }

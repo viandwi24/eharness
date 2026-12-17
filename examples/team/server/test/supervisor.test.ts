@@ -544,7 +544,7 @@ describe('memory fixes', () => {
     await beat(i)
     expect(JSON.stringify(i.model.calls[0]?.prompt)).not.toContain('MEMORY FIXES')
     expect(JSON.stringify(i.model.calls[0]?.prompt)).toContain('routine-duplicate')
-    expect(await sessionText(i)).toContain('Memory is edited only')
+    expect(await sessionText(i)).toMatch(/Memory is edited only|unavailable tool 'memory_delete'/)
     expect((await deps.library.read(`${own}/notes.md`))?.text).toBe('plain notes\n')
     expect(
       deps.routines

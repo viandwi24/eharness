@@ -372,6 +372,20 @@
       "when": 1793167427885,
       "tag": "0052_agent_thinking",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "6",
+      "when": 1797491464061,
+      "tag": "0053_provider_health",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1797493586212,
+      "tag": "0054_warm_tools_and_log_model_index",
+      "breakpoints": true
     }
   ]
 }

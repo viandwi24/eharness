@@ -29,8 +29,7 @@ import type { BackupDownload, Deps } from './ports.ts'
 import { collectEntities } from './workspace-export.ts'
 
 export type BackupOutcome =
-  | { ok: true; backup: BackupRecord }
-  | { ok: false; error: string; backup?: BackupRecord }
+  { ok: true; backup: BackupRecord } | { ok: false; error: string; backup?: BackupRecord }
 
 const warn = (message: string): void => console.warn(`team: backups: ${message}`)
 

@@ -30,8 +30,8 @@ export const SUPERVISOR_STUCK_MS = 2 * 3_600_000
 export const SUPERVISOR_WAITING_MS = 6 * 3_600_000
 /** A decision open this long is raised again to the supervisor. */
 export const SUPERVISOR_DECISION_MS = 24 * 3_600_000
-/** An item shown to a beat is not shown again within this long (unless it changed). */
-export const SUPERVISOR_SEEN_MS = 24 * 3_600_000
+/** An item shown to a beat is not shown again within this long (unless it changed); the setting `supervisorReshowHours` overrides it. */
+export const SUPERVISOR_SEEN_MS = 72 * 3_600_000
 /** The supervisor's own questions start with this: they are never "waiting decisions" themselves. */
 export const SUPERVISOR_TITLE_PREFIX = 'Supervisor: '
 export const MAX_SUPERVISOR_ITEMS = 15
@@ -139,11 +139,7 @@ export function retryVerdict(input: {
 // --- the observation ---------------------------------------------------------------------------
 
 export type SupervisorKind =
-  | 'run-failed'
-  | 'run-stuck'
-  | 'decision-waiting'
-  | 'connection-broken'
-  | 'consistency'
+  'run-failed' | 'run-stuck' | 'decision-waiting' | 'connection-broken' | 'consistency'
 
 /** The consistency finding as the supervisor reads it (`app/consistency.ts`, structural). */
 export interface ConsistencyLike {

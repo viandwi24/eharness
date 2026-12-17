@@ -84,6 +84,8 @@ export const ALARM_LABEL: Record<Alarm['kind'], string> = {
 	'routine-paused': 'Routine paused',
 	'approval-expired': 'Approval not answered',
 	'connection-broken': 'Connection broken',
+	'provider-down': 'Provider down',
+	'agent-failing': 'Agent failing',
 	system: 'Server step failed'
 };
 
@@ -93,6 +95,7 @@ export function alarmAction(a: Pick<Alarm, 'refs'>): { href: string; label: stri
 	if (href === undefined) return undefined;
 	if (href.startsWith('/tasks/')) return { href, label: 'Open the run' };
 	if (href === '/connectors') return { href, label: 'Reconnect' };
+	if (href.startsWith('/settings?section=providers')) return { href, label: 'Open Providers' };
 	if (href.startsWith('/routines')) return { href, label: 'Open reminders' };
 	if (href.startsWith('/programs/')) return { href, label: 'Open the program' };
 	return { href, label: 'Open' };
@@ -105,6 +108,8 @@ export const ALARM_SEVERITY: Record<Alarm['kind'], Severity> = {
 	'routine-paused': 'medium',
 	'approval-expired': 'medium',
 	'connection-broken': 'high',
+	'provider-down': 'high',
+	'agent-failing': 'high',
 	system: 'medium'
 };
 

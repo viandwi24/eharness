@@ -241,3 +241,31 @@ export const ModelsQuery = z.object({
       "`true` also lists the models the profile's allow / deny hides, each with `enabled` (for the model toggles). Default: only the models agents can pick.",
   }),
 })
+
+export const ProviderHealthSchema = z
+  .object({
+    profileId: z.string(),
+    state: z.enum(['unknown', 'ok', 'degraded', 'down']).openapi({
+      description:
+        'Derived from real model calls: `ok` after a success, `degraded` after 1-2 failures in a row, `down` after 3, `unknown` before any call.',
+    }),
+    lastOkAt: z.number().int().nullable(),
+    lastFailAt: z.number().int().nullable(),
+    consecutiveFailures: z.number().int(),
+    lastError: z.string().nullable().openapi({ description: 'Short text of the last failure.' }),
+    lastErrorKind: z.enum(['connection', 'credits', 'auth', 'rate-limit', 'server']).nullable(),
+    failingSince: z.number().int().nullable(),
+    lastProbeAt: z.number().int().nullable(),
+    nextProbeAt: z.number().int().nullable().openapi({
+      description:
+        'When the next cheap probe (a models list) runs; null while the profile is fine.',
+    }),
+    agentIds: z.array(z.string()).openapi({
+      description: 'Live agents whose model calls go to this profile.',
+    }),
+  })
+  .openapi('ProviderHealth')
+
+export const ProviderHealthListSchema = z
+  .object({ profiles: z.array(ProviderHealthSchema) })
+  .openapi('ProviderHealthList')

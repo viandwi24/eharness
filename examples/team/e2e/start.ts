@@ -133,7 +133,7 @@ if (!withTracker) console.log(`Team server only. Tracker must run on ${TRACKER_P
 console.log(`
 Team e2e environment
   Web + API   ${base}            (API ${base}/api, docs ${base}/api/docs)
-  Tracker     http://localhost:${TRACKER_PORT}   MCP ${'http://localhost:' + TRACKER_PORT}/mcp   state /state   POST /reset
+  Tracker     http://localhost:${TRACKER_PORT}   MCP http://localhost:${TRACKER_PORT}/mcp   state /state   POST /reset
   Token file  ${tokenFile}       (paste its content on the Settings page)
   Data dir    ${dir}             (bun examples/team/e2e/start.ts --reset wipes it)
   Model       ${process.env.E2E_MODEL ?? 'deepseek/deepseek-v4.1-flash'}, budget $${process.env.E2E_BUDGET ?? '20'}

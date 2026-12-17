@@ -111,6 +111,131 @@ Set `TEAM_BUDGET_USD` (or Settings): one ledger row shared by all instances. Del
 are capped by the spawn cap. Check `GET /agents/{id}/stats` for cost per chat. Multi-agent runs
 use many times the tokens of a chat; start small.
 
+## What a heartbeat costs
+
+A beat is a model call (several steps) on a schedule, so it adds up even when nothing happens. The
+server keeps it small in five ways; every knob is in Settings, none is hidden.
+
+**Skip when nothing changed (no model call).** A scheduled beat is skipped, with the reason on the
+Heartbeat tab, when the checklist and orders are the same as the beat that last ran, no watched chat
+got a message, no finding is new, the tasks, programs, decisions, connections and the library files
+the checklist names (`/library/...` paths, a folder counts every file in it) are unchanged, no
+supervisor item, weekly review or deadline is due, and the checklist asks for nothing outside (an
+order with `needs`, a URL, a line that names a connected service). The beat's own notes and the
+ledgers it writes do not count as change. A failed beat saw nothing, so the next one runs.
+
+**Back off when quiet.** Beats that must run although nothing changed (the outside lookups above) and
+beats that find nothing count as quiet. Every `Quiet beats before backing off` (default 3) the gap
+between model calls doubles, up to `Heartbeat longest gap` (default 240 minutes; 0 = never). A new
+chat message, a new finding, an edit of the checklist or a deadline starts it over. Skips say
+`backing off: N quiet beats in a row, checking every 2 h until something changes`. The supervisor
+shows an unchanged finding about the agent's own work again only after `Supervisor repeats an item
+after` (default 72 hours, was 24).
+
+**One observation per beat.** The server reads the team once per beat (tasks, programs, decisions,
+connections: one query per table, not one per program) and the model's `team_status` reads the
+same snapshot.
+
+**A lean toolset.** A beat is offered only the tools its gate can let through: the library reads,
+the team status and notes tools, session and chat reads, the supervisor tools and
+`final_answer`, plus a connector's read tools when the checklist or an order names that service,
+and the tools an order's `needs` open. Writes and everything else are not in the tool list at all
+(a call to one fails as "unavailable tool"). The list keeps the order of the full one and changes
+only when the orders do, so the prompt-cache prefix is the same on every beat. A beat also uses the
+trailing turn reminder and a one-hour cache lifetime with explicit breakpoints (Anthropic models,
+also through a router whose ids start with `anthropic/`), so a beat inside the hour reuses the
+prefix.
+
+**Summarize once, small, on a cheap model.** The session `heartbeat:<agent>` is summarized when a beat
+ends (`session.compact({ keepLast: 0 })`, only when the beat left more than about 6,000 tokens; the
+summary is capped at 1,200 tokens and keeps what was reported, what is still watched and where the
+notes are). The next beat starts from the system prompt, the tools, that summary and its own prompt:
+never from a rolling transcript. During a beat the summarizer only runs when one beat alone fills
+90% of the window, so a beat never summarizes more than once. The working window is
+`min(Heartbeat context window, the model's window, 64,000)`: a larger setting is treated as 64,000,
+because a bigger window only made every summary read more. A heartbeat session's memory is read-only
+(except while the supervisor fixes its own memory), so the pre-compaction memory flush, a model call
+that could only be refused, is not made.
+
+**Models.** Settings > Models has `Heartbeat model` and `Compaction model` (profile and model). Unset
+means "Same as the agent": the model of the agent that beats, or of the session being summarized,
+said so on the page and in `Models in use`. The compaction model applies to every session (chat,
+program, worker, heartbeat). A pick whose provider is failing is charged to that profile in Provider
+health (a beat step to the heartbeat profile, a summary to the compaction profile), shown as a
+warning in Settings > Models, and never replaced by another model: beats fail with the provider's
+error in the call log, a failed summary leaves the session as it was. A pick whose profile was
+removed fails the same way.
+
+Expected effect, from a measured week of one deployment (55 beats, one agent): about 6.7 steps and
+2.7 compaction calls per beat (one summary plus one memory flush, both reading about 100,000 tokens)
+become at most 1 summary per beat that reads one beat (a few thousand tokens), no flush, fewer
+tools in every step (the tool list is typically less than half), and a skipped beat (no call at
+all) whenever nothing changed, with the gap doubling while it stays quiet. On a cheap heartbeat and
+compaction model the same week costs a small fraction.
+
+## What a long chat costs
+
+Every model call re-reads the whole prompt (tools, instructions, history), and a call whose prefix
+changed since the last one is read at full price instead of the cached price. Two numbers decide the
+bill of a chat, channel, program or worker session: how big the prompt gets, and how often its
+beginning changes. A deployment that left the window unset let chats grow to 150,000-300,000 tokens
+per call on a 400,000-token model, and 36% of its cost was full cache misses. Every knob below is in
+Settings, none is hidden.
+
+**Window and summaries.** An agent that sets no window of its own works in `Default context window`
+(Settings > Limits, **160,000 tokens**), never above its model's window. It is summarized at the
+lower of its percent of that window and `Summarize at (default window)` (**104,000 tokens**, 65% of
+160,000). New agents get a summarize-at percent of 65 (was 80); an agent that already stored 80
+keeps it, and the absolute number still stops it at 104,000 while it has no window of its own.
+An agent with a window of its own keeps both its window and its percent. Why these numbers: a
+summary has to fit with the history it replaces, the answer and the tools, and a longer prompt is
+re-read on every step of every turn; 160,000 holds hours of work after tool output is pruned, and
+the window of an agent that really needs more is one dropdown in its settings. An existing
+workspace is not rewritten: only agents with no window of their own change, from "the model's
+whole window" to the default, and the agent editor says so. Empty `Default context window` brings
+back "follow the model". The heartbeat has its own 64,000 window (see above).
+
+**Reminder at the end of the turn.** The clock line, the roster of a lead and the pinned memory
+(at most 2,000 characters) are volatile, so they are sent after the newest message, not before it
+(`reminders.turnPlacement: 'end'`, library ADR-0073): the request of the next turn starts with the
+exact bytes of the last one and only the new input is uncached. Measured on a team agent with
+realistic pinned memory files: the whole reminder is about 2,500 characters (about 630 tokens); a
+turn that read one page or file adds more than that. An agent in a busy group chat also gets the
+unseen messages in the reminder; they were never part of the cached prefix. Models on Anthropic,
+also behind a router whose ids start with `anthropic/`, get explicit cache breakpoints (`cache:
+{ mode: 'breakpoints', ttl: '5m' }`; a beat keeps one hour); other providers cache by themselves.
+
+**Memory save before a summary.** Before older messages are summarized the agent gets one call to
+save what matters to memory. That call reads the whole chat with a shorter tool list, so it costs
+about a window of input. It is now made only when it can save something: it is skipped when nobody
+spoke in the part being summarized (a long job, a program run), when the agent already saved to
+memory after the last person message, or when less than `Memory save before a summary: minimum`
+(3,000 tokens) is being summarized. `0` removes the size rule. It runs on the compaction model of
+Settings > Models, else on the agent's own model. The library offers no way to cut its input to the
+dropped part, so the three rules above are what keeps it rare.
+
+**A tool list that does not move.** The tools an agent used in the last `toolWarmDays` days load up
+front; which ones is fixed for a chat when its first turn lists its tools and saved with the chat,
+so a restart, a deploy or a tool aging out of the window never changes the list of a running chat
+(a changed list is a full cache miss). Only a new chat computes a new set. A chat asks each remote
+MCP server for its tools at most every `Remote tool list reuse` (10 minutes, Settings > Limits; 0 =
+every message), so a message makes no network call per server and a server that changes its tools
+changes a chat's list at most that often. Changing connections or their enablement, a reload from
+the tools panel and accepting changed tools list again at once.
+
+**Logs.** The Logs page groups by model over a time range, so `model_calls` has an index on
+`(model_id, started_at)`; no query filters or groups by the upstream provider alone (it is only
+matched by free text), so it has none. `Largest prompt kept` (Settings > Data retention, default 0 =
+no limit, today's behaviour) drops the full request and response of a call above that many KB and
+keeps tokens, cost and timing; the full bodies of the rest still go after `Full prompts kept`.
+
+Expected effect: prompts stop at about 160,000 tokens instead of 150,000-300,000 (a third to a half
+of the input read by the longest sessions), summaries come at 104,000 and cost one cheaper call,
+most memory-save calls (one extra full-history call per summary) disappear, and cache misses from
+tool-list changes (restarts, aged-out tools, drifting servers) and from the volatile reminder
+shrink. How much of the 36% of cost that were misses goes away depends on the provider: it is
+largest on Anthropic models and gateways that pass the breakpoints through.
+
 ## Backups
 
 SQLite: use `sqlite3 team.db ".backup backup.db"` or `VACUUM INTO 'backup.db'`, which are safe while
@@ -125,6 +250,42 @@ backup tooling. Library uploads are rows in the same database, there is no objec
 `GET /health` needs no token. Library warnings (`onWarning`) and errors go to stdout as JSON-ish
 log lines; ship them with your usual collector. After a crash, `reconcile()` at boot repairs parked
 waits and task rows; check `GET /approvals` for work that is waiting for a person.
+
+## Provider health and failing agents
+
+The server keeps one health row per provider profile (Settings > Providers). It is fed by the
+outcome of every real step call in the model call log, so no extra model call is made.
+
+- **State.** `ok` after a success, `degraded` after 1 or 2 failed calls in a row, `down` after 3,
+  `unknown` before any call. Only failures that say the provider could not serve the call count
+  (no connection, out of credits, a rejected key, a rate limit, a 5xx). A request the provider
+  understood and refused (a 400, a context overflow) changes nothing. Settings > Providers shows a
+  badge per profile with the last success, the last failure and the last error;
+  `GET /providers/health` returns the same. Agents whose model profile is degraded or down show a
+  dot in the agent list.
+- **Probe.** While a profile is suspected down, the minute sweep checks it with the cheap test of
+  the provider (a models list, never a chat request). The delay doubles after every failed probe:
+  1, 2, 4, ... up to 30 minutes. A healthy profile is never probed. The Test button in Settings
+  counts as a probe too.
+- **Alarms** (one open alarm per cause, delivered like the other alarms: rate limited per subject,
+  to the owner's chat or the bell, and acknowledged by themselves when the cause is gone):
+  - *Provider down*: a profile that has been failing for `providerDownMinutes` (Settings > Limits,
+    default 15) and has at least one agent on it. It names the agents on the profile and what to do.
+  - *Agent failing*: an agent whose last `agentFailureAlarmCount` step calls (default 5) all
+    failed, whatever the session: chat, channel, heartbeat, program. It names the agent, model,
+    profile and error, and points at Settings > Providers. It clears when a call succeeds.
+- **Routines and programs paused by the provider.** A routine or program that pauses itself with
+  `max-failures` is marked as provider caused when its stored reason names a provider error
+  (credits, rate limit, connection, 5xx) or when its agent's profile was failing at that moment
+  (a connection failure is stored as "Unexpected error"). It is resumed by itself once the profile
+  works again (a successful call after the pause, or a passing probe), at most once an hour per
+  routine so a flapping provider does not loop. The resume is logged, its alarms are acknowledged
+  and the owner is told once (bell and chat). While it stays paused, one reminder alarm is raised
+  per local day from the second day on. Pauses with any other cause keep the old behaviour: they
+  stay paused until someone resumes them. The settings are in Settings > Limits (Reliability).
+- **No compaction on a dead provider.** The library skips automatic compaction while the model
+  provider is failing (spec 06 section 4), so a dead provider is not asked to summarize on top of
+  every failed step.
 
 ## Channel delivery and the sending breaker
 

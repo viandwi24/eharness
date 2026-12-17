@@ -360,6 +360,21 @@ export const COVERAGE: readonly TableEntry[] = [
   derived('eh_inbox_keys', 'Input deduplication keys', 'expire with the inputs'),
   derived('eh_locks', 'Session locks', 'leases of running instances'),
   derived(
+    'session_warm_tools',
+    'Tools a session loads up front',
+    'computed again for a new session from the tool usage',
+  ),
+  derived(
+    'provider_health',
+    'Health of each provider profile',
+    'rebuilt from the next model calls and probes',
+  ),
+  derived(
+    'provider_pauses',
+    'Routines paused by a provider outage',
+    'kept only until the provider is healthy again; a restored routine stays paused until resumed',
+  ),
+  derived(
     'eh_stream_log',
     'Stream replay log',
     'replays a live stream for a reconnecting client; expires',

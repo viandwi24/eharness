@@ -6,8 +6,9 @@
  * little and costs a lot. The app records which tools an agent calls (`toolUsage` plugin, table
  * `tool_usage`) and `warmTools` loads the ones used in the last N days up front.
  *
- * The warm set of a chat is fixed when its first turn lists the tools: a tool called (or found)
- * later in the same chat never changes the list, only the next chat does. A discovery of the
+ * The warm set of a chat is fixed when its first turn lists the tools and saved (table
+ * `session_warm_tools`): a tool called (or found) later in the same chat, a restart, a deploy or a
+ * tool aging out of the window never changes the list, only a new chat computes a new set. A discovery of the
  * core stays in the session's loaded context; this only covers what the agent is known to use.
  */
 import type { Database } from 'bun:sqlite'
@@ -28,6 +29,12 @@ export interface ToolUsageStore {
   record(agentId: string, tool: string, at: number): void
   /** Tools the agent called at or after `since`. */
   usedSince(agentId: string, since: number): string[]
+  /** The warm set saved for a chat when it first listed its tools; undefined = never saved. */
+  warmSet?(agentId: string, sessionId: string): string[] | undefined
+  /** Save the warm set of a chat (the first listing wins; a second save is ignored). */
+  saveWarmSet?(agentId: string, sessionId: string, tools: string[], at: number): void
+  /** Forget warm sets saved before `before` (a chat that old recomputes once if it ever resumes). */
+  pruneWarmSets?(before: number): void
 }
 
 export function sqliteToolUsage(sqlite: Database): ToolUsageStore {
@@ -48,6 +55,31 @@ export function sqliteToolUsage(sqlite: Database): ToolUsageStore {
         )
         .all(agentId, since)
         .map((r) => r.tool)
+    },
+    warmSet(agentId, sessionId) {
+      const row = sqlite
+        .query<{ tools: string }, [string, string]>(
+          'SELECT tools FROM session_warm_tools WHERE agent_id = ? AND session_id = ?',
+        )
+        .get(agentId, sessionId)
+      if (row === null) return undefined
+      try {
+        const parsed: unknown = JSON.parse(row.tools)
+        return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : []
+      } catch {
+        return undefined
+      }
+    },
+    saveWarmSet(agentId, sessionId, tools, at) {
+      sqlite
+        .query(
+          `INSERT OR IGNORE INTO session_warm_tools (agent_id, session_id, tools, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(agentId, sessionId, JSON.stringify([...tools].sort()), at)
+    },
+    pruneWarmSets(before) {
+      sqlite.query('DELETE FROM session_warm_tools WHERE created_at < ?').run(before)
     },
   }
 }
@@ -100,13 +132,34 @@ export function warmTools(options: {
     const key = `${agentId}\u0000${sessionId}`
     const known = sets.get(key)
     if (known !== undefined) return known
+    // a chat that listed its tools before (another process, before a restart) keeps that set
+    let saved: string[] | undefined
+    try {
+      saved = options.store.warmSet?.(agentId, sessionId)
+    } catch {
+      saved = undefined
+    }
     const days = options.days()
-    let set = none
-    if (days > 0) {
+    let set: ReadonlySet<string> = none
+    if (saved !== undefined) {
+      set = new Set(saved)
+    } else {
+      if (days > 0) {
+        try {
+          set = new Set(options.store.usedSince(agentId, now() - days * DAY_MS))
+        } catch {
+          set = none
+        }
+      }
       try {
-        set = new Set(options.store.usedSince(agentId, now() - days * DAY_MS))
+        options.store.saveWarmSet?.(agentId, sessionId, [...set], now())
+        // another instance may have saved first: its set is the one
+        const first = options.store.warmSet?.(agentId, sessionId)
+        if (first !== undefined) set = new Set(first)
+        // about once per hundred new chats, forget the sets of chats not touched for a year
+        if (Math.random() < 0.01) options.store.pruneWarmSets?.(now() - 365 * DAY_MS)
       } catch {
-        set = none
+        // not saved: the set still holds for this process
       }
     }
     sets.set(key, set)

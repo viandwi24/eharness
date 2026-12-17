@@ -3,6 +3,7 @@
 // `.svelte.ts` wrapper hands it a reactive state object.
 import type { ApiClient } from '../api/client';
 import type { components } from '../api/schema';
+import type { ProviderHealth } from './health';
 
 export type ProviderDefinition = components['schemas']['ProviderDefinition'];
 export type ProviderProfile = components['schemas']['ProviderProfile'];
@@ -11,11 +12,13 @@ export type ProviderModel = components['schemas']['ProviderModel'];
 export type ProvidersState = {
 	providers: ProviderDefinition[];
 	profiles: ProviderProfile[];
+	/** Health per profile (`GET /providers/health`); empty until loaded. */
+	health: ProviderHealth[];
 	loaded: boolean;
 	error: string | null;
 };
 
-export const emptyProvidersState = (): ProvidersState => ({ providers: [], profiles: [], loaded: false, error: null });
+export const emptyProvidersState = (): ProvidersState => ({ providers: [], profiles: [], health: [], loaded: false, error: null });
 
 export function createProvidersCore(api: ApiClient, state: ProvidersState) {
 	// model lists are cached for the page's life; `revision` drops them when profiles change
@@ -39,6 +42,19 @@ export function createProvidersCore(api: ApiClient, state: ProvidersState) {
 			} catch (e) {
 				if (mine === seq) state.error = e instanceof Error ? e.message : String(e);
 			}
+		},
+
+		/** Health of every profile (never throws: the badge is optional). */
+		async loadHealth(): Promise<void> {
+			try {
+				state.health = (await api.get('/providers/health', {})).profiles;
+			} catch {
+				// keep the last known health
+			}
+		},
+
+		healthOf(profileId: string | null | undefined): ProviderHealth | undefined {
+			return profileId ? state.health.find((h) => h.profileId === profileId) : undefined;
 		},
 
 		definition(id: string): ProviderDefinition | undefined {

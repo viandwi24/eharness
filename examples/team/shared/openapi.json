@@ -351,13 +351,13 @@
               "null"
             ],
             "minimum": 16000,
-            "description": "Own context limit in tokens; null = the full window of the agent's current model. Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two."
+            "description": "Own context limit in tokens; null = the team default window (`GET /settings` `defaultContextWindow`, 160000 unless changed; the model's whole window when that is null). Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two."
           },
           "compactAtPercent": {
             "type": "integer",
             "minimum": 50,
             "maximum": 95,
-            "description": "History is summarized when the context reaches this percent of the effective window. Default 80."
+            "description": "History is summarized when the context reaches this percent of the effective window; an agent without a window of its own also stops at `summarizeAtTokens` of the settings. Default 65 (agents created before keep their stored number)."
           },
           "thinking": {
             "type": "string",
@@ -554,13 +554,13 @@
               "null"
             ],
             "minimum": 16000,
-            "description": "See `Agent.contextWindow`; null = the model's window. Rejected when above the model's window."
+            "description": "See `Agent.contextWindow`; null = the team default window. Rejected when above the model's window."
           },
           "compactAtPercent": {
             "type": "integer",
             "minimum": 50,
             "maximum": 95,
-            "description": "See `Agent.compactAtPercent`. Default 80."
+            "description": "See `Agent.compactAtPercent`. Default 65."
           },
           "thinking": {
             "type": "string",
@@ -696,13 +696,13 @@
               "null"
             ],
             "minimum": 16000,
-            "description": "See `Agent.contextWindow`; null = the model's window. Rejected when above the model's window."
+            "description": "See `Agent.contextWindow`; null = the team default window. Rejected when above the model's window."
           },
           "compactAtPercent": {
             "type": "integer",
             "minimum": 50,
             "maximum": 95,
-            "description": "See `Agent.compactAtPercent`. Default 80."
+            "description": "See `Agent.compactAtPercent`. Default 65."
           },
           "thinking": {
             "type": "string",
@@ -1877,6 +1877,8 @@
               "routine-paused",
               "approval-expired",
               "connection-broken",
+              "provider-down",
+              "agent-failing",
               "system"
             ]
           },
@@ -5267,6 +5269,18 @@
             "maximum": 1440,
             "description": "A program, routine or queued run with no activity for this many minutes is stopped through the Stop path and raises an alarm (Health, Needs attention). It is never run again by itself. Default 45."
           },
+          "agentFailureAlarmCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "An agent whose model calls (chat, channel, heartbeat, any session) fail this many times in a row raises an alarm; it clears when a call succeeds. Default 5."
+          },
+          "providerDownMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "A provider profile whose calls have been failing for this many minutes raises an alarm; it clears when calls work again. Default 15."
+          },
           "classifierModel": {
             "type": [
               "string",
@@ -5295,6 +5309,52 @@
             ],
             "description": "Provider profile of `searchModel` (an OpenRouter or AI Gateway profile); null = the workspace default profile, else the first that can search."
           },
+          "heartbeatModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model of every heartbeat beat. null = the model of the agent that beats (the Settings page says so; there is no hidden fallback)."
+          },
+          "heartbeatProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provider profile of `heartbeatModel`; null = the workspace default profile."
+          },
+          "compactionModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Model of the context summaries (compaction) of every session. null = the model of the agent whose session is summarized."
+          },
+          "compactionProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Provider profile of `compactionModel`; null = the workspace default profile."
+          },
+          "heartbeatBackoffMaxMinutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440,
+            "description": "After quiet beats (skipped, or ran and found nothing) the heartbeat interval doubles up to this many minutes; any activity resets it. 0 = never back off. Default 240."
+          },
+          "heartbeatBackoffAfter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Quiet beats in a row before the interval doubles. Default 3."
+          },
+          "supervisorReshowHours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2160,
+            "description": "The supervisor duty shows an unchanged item to a beat again only after this many hours. Default 72."
+          },
           "contextCap": {
             "type": [
               "integer",
@@ -5302,6 +5362,40 @@
             ],
             "minimum": 16000,
             "description": "Deprecated ceiling on every agent context window (tokens). null = none: the window follows each agent model. Initial value: `TEAM_CONTEXT_CAP`."
+          },
+          "defaultContextWindow": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 16000,
+            "description": "Context window (tokens) of an agent that sets none of its own, never above its model window. null = follow the model whole window. Default 160000."
+          },
+          "summarizeAtTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 16000,
+            "description": "History of an agent without a window of its own is summarized at the lower of this many tokens and its percent of the window. null = the percent alone. Default 104000 (65 % of the default window)."
+          },
+          "mcpListTtlMinutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440,
+            "description": "Minutes the tool list of a remote MCP server is reused inside one chat before it is asked again; 0 = on every turn. Default 10."
+          },
+          "memoryFlushMinTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "The memory save before a summary is skipped when less than this many tokens are dropped, when nobody spoke in them, or when the agent already saved after the last person message. 0 = no size rule. Default 3000."
+          },
+          "logBodyMaxKb": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Model call log: a call whose request is larger than this many KB keeps metadata only. 0 = no limit (default)."
           },
           "heartbeatContextWindow": {
             "type": "integer",
@@ -5482,11 +5576,25 @@
           "defaultProfile",
           "timezone",
           "stuckRunMinutes",
+          "agentFailureAlarmCount",
+          "providerDownMinutes",
           "classifierModel",
           "classifierProfile",
           "searchModel",
           "searchProfile",
+          "heartbeatModel",
+          "heartbeatProfile",
+          "compactionModel",
+          "compactionProfile",
+          "heartbeatBackoffMaxMinutes",
+          "heartbeatBackoffAfter",
+          "supervisorReshowHours",
           "contextCap",
+          "defaultContextWindow",
+          "summarizeAtTokens",
+          "mcpListTtlMinutes",
+          "memoryFlushMinTokens",
+          "logBodyMaxKb",
           "heartbeatContextWindow",
           "connectorHealthTtlMs",
           "connectorProbeRetryMs",
@@ -5929,6 +6037,16 @@
             "minimum": 5,
             "maximum": 1440
           },
+          "agentFailureAlarmCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "providerDownMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440
+          },
           "classifierModel": {
             "type": [
               "string",
@@ -5961,12 +6079,90 @@
             "minLength": 1,
             "maxLength": 64
           },
+          "heartbeatModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "heartbeatProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "compactionModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "compactionProfile": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "heartbeatBackoffMaxMinutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "heartbeatBackoffAfter": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "supervisorReshowHours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2160
+          },
           "contextCap": {
             "type": [
               "integer",
               "null"
             ],
             "minimum": 16000
+          },
+          "defaultContextWindow": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 16000,
+            "maximum": 10000000
+          },
+          "summarizeAtTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 16000,
+            "maximum": 10000000
+          },
+          "mcpListTtlMinutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "memoryFlushMinTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "logBodyMaxKb": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
           },
           "heartbeatContextWindow": {
             "type": "integer",
@@ -8852,6 +9048,113 @@
           }
         },
         "description": "Model policy of a profile. `allow` / `deny` entries may use `*`; `extra` adds models by hand (with `contextWindow`, `pricing`)."
+      },
+      "ProviderHealthList": {
+        "type": "object",
+        "properties": {
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderHealth"
+            }
+          }
+        },
+        "required": [
+          "profiles"
+        ]
+      },
+      "ProviderHealth": {
+        "type": "object",
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "ok",
+              "degraded",
+              "down"
+            ],
+            "description": "Derived from real model calls: `ok` after a success, `degraded` after 1-2 failures in a row, `down` after 3, `unknown` before any call."
+          },
+          "lastOkAt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lastFailAt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "consecutiveFailures": {
+            "type": "integer"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Short text of the last failure."
+          },
+          "lastErrorKind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "connection",
+              "credits",
+              "auth",
+              "rate-limit",
+              "server",
+              null
+            ]
+          },
+          "failingSince": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lastProbeAt": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "nextProbeAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the next cheap probe (a models list) runs; null while the profile is fine."
+          },
+          "agentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Live agents whose model calls go to this profile."
+          }
+        },
+        "required": [
+          "profileId",
+          "state",
+          "lastOkAt",
+          "lastFailAt",
+          "consecutiveFailures",
+          "lastError",
+          "lastErrorKind",
+          "failingSince",
+          "lastProbeAt",
+          "nextProbeAt",
+          "agentIds"
+        ]
       },
       "ProviderProfileCreate": {
         "type": "object",
@@ -30425,6 +30728,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Providers"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/providers/health": {
+      "get": {
+        "tags": [
+          "providers"
+        ],
+        "summary": "Health of each provider profile",
+        "description": "Last success, last failure, failures in a row and a derived state per profile, from the outcome of real model calls. A profile that is suspected down is probed with a cheap models list (backoff 1 to 30 minutes). `agentIds` lists the agents whose calls go to the profile.",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderHealthList"
                 }
               }
             }

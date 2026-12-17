@@ -8,6 +8,7 @@ import type { AgentDef } from '../domain/agents.ts'
 import { normalizeSelection, type ProfileView } from '../domain/providers.ts'
 import type { WorkspaceSettings } from '../domain/settings.ts'
 import type { Deps } from './ports.ts'
+import { listProviderHealth } from './provider-health.ts'
 
 export type ModelSource = 'setting' | 'env' | 'built-in' | 'agent'
 
@@ -48,6 +49,10 @@ export interface ModelsReportInput {
     | 'classifierProfile'
     | 'searchModel'
     | 'searchProfile'
+    | 'heartbeatModel'
+    | 'heartbeatProfile'
+    | 'compactionModel'
+    | 'compactionProfile'
   >
   profiles: ReadonlyArray<
     Pick<ProfileView, 'id' | 'label' | 'enabled' | 'isDefault' | 'defaultModel'>
@@ -200,8 +205,20 @@ export function modelsReport(input: ModelsReportInput): SettingsModelsView {
   const background: ModelRow[] = [
     classifier,
     search,
-    agentModel('compaction', 'Context summaries (compaction)', "The agent's own model."),
-    agentModel('heartbeat', 'Heartbeat and digest', "The agent's own model."),
+    pickRow(
+      'compaction',
+      'Context summaries (compaction)',
+      settings.compactionModel,
+      settings.compactionProfile,
+      'Same as the agent: each summary is written by the model of the agent whose session is summarized. A small, cheap model is usually enough.',
+    ),
+    pickRow(
+      'heartbeat',
+      'Heartbeat beats',
+      settings.heartbeatModel,
+      settings.heartbeatProfile,
+      'Same as the agent: a beat runs on the model of the agent that beats. A small, cheap model is usually enough.',
+    ),
     agentModel('programs', 'Programs and routines', "The agent's own model."),
   ]
   if (agentsOnFallback.length > 0 && classifier.source === 'agent') {
@@ -214,11 +231,22 @@ export function modelsReport(input: ModelsReportInput): SettingsModelsView {
 
 export async function getSettingsModels(deps: Deps): Promise<SettingsModelsView> {
   const { profiles } = await deps.providers.describe()
-  return modelsReport({
+  const view = modelsReport({
     settings: deps.settings.get(),
     profiles,
     agents: deps.agents.list(),
     defaultModelSource: (id) => deps.providers.defaultModelSource(id),
     searchModelOf: (id) => deps.providers.searchModelOf(id),
   })
+  // a picked heartbeat or compaction model whose provider is failing: say so, never switch models
+  const health = new Map(listProviderHealth(deps).map((h) => [h.profileId, h]))
+  for (const row of view.background) {
+    if ((row.key !== 'heartbeat' && row.key !== 'compaction') || row.source === 'agent') continue
+    const h = row.profileId === null ? undefined : health.get(row.profileId)
+    if (h === undefined || (h.state !== 'down' && h.state !== 'degraded')) continue
+    view.warnings.push(
+      `${row.label} runs on ${row.profileLabel ?? row.profileId}, which is ${h.state === 'down' ? 'down' : 'failing'}${h.lastError === null ? '' : ` (${h.lastError.slice(0, 120)})`}. Its calls fail until the provider works again: they are not moved to another model.`,
+    )
+  }
+  return view
 }

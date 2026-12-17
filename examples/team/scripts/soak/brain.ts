@@ -36,12 +36,30 @@ function mulberry32(seed: number): () => number {
 
 type Prompt = ReadonlyArray<{ role: string; content: unknown }>
 
-/** Names of the tools whose result came after the last user message. */
+/**
+ * True for a user message that only carries `<system-reminder>` text: with
+ * `reminders.turnPlacement: 'end'` the turn and step reminders trail the wire, after the tool
+ * results, and must not count as the user's message.
+ */
+function isReminder(message: Prompt[number]): boolean {
+  if (message.role !== 'user' || !Array.isArray(message.content)) return false
+  const parts = message.content as Array<{ type?: string; text?: string }>
+  return (
+    parts.length > 0 &&
+    parts.every(
+      (p) => p.type === 'text' && (p.text ?? '').trimStart().startsWith('<system-reminder>'),
+    )
+  )
+}
+
+/** Names of the tools whose result came after the last user message (reminders do not count). */
 function resultsSinceUser(prompt: Prompt): Set<string> {
   const names = new Set<string>()
   for (let i = prompt.length - 1; i >= 0; i--) {
     const message = prompt[i]
-    if (message === undefined || message.role === 'user') break
+    if (message === undefined) break
+    if (isReminder(message)) continue
+    if (message.role === 'user') break
     if (message.role !== 'tool' || !Array.isArray(message.content)) continue
     for (const part of message.content as Array<{ type?: string; toolName?: string }>) {
       if (part.type === 'tool-result' && part.toolName !== undefined) names.add(part.toolName)

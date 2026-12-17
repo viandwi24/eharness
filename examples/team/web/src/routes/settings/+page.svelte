@@ -83,6 +83,10 @@
 	let classifierModel = $state<string | null>(null);
 	let searchProfile = $state<string | null>(null);
 	let searchModel = $state<string | null>(null);
+	let heartbeatProfile = $state<string | null>(null);
+	let heartbeatModel = $state<string | null>(null);
+	let compactionProfile = $state<string | null>(null);
+	let compactionModel = $state<string | null>(null);
 	/** What is typed in each numeric knob (see lib/settings/knobs.ts). */
 	let knobTexts = $state<Record<string, string>>({});
 	let errors = $state<Record<string, string>>({});
@@ -105,6 +109,10 @@
 				classifierModel !== settings.classifierModel ||
 				searchProfile !== settings.searchProfile ||
 				searchModel !== settings.searchModel ||
+				heartbeatProfile !== settings.heartbeatProfile ||
+				heartbeatModel !== settings.heartbeatModel ||
+				compactionProfile !== settings.compactionProfile ||
+				compactionModel !== settings.compactionModel ||
 				mode !== settingsModeOf(settings.defaultPermissionMode) ||
 				toolAccess !== settings.toolAccess ||
 				String(budget ?? '').trim() !== (settings.budgetUsd === null ? '' : String(settings.budgetUsd)) ||
@@ -130,6 +138,10 @@
 		classifierModel = s.classifierModel;
 		searchProfile = s.searchProfile;
 		searchModel = s.searchModel;
+		heartbeatProfile = s.heartbeatProfile;
+		heartbeatModel = s.heartbeatModel;
+		compactionProfile = s.compactionProfile;
+		compactionModel = s.compactionModel;
 		const stored = storedKnobs(s);
 		knobTexts = Object.fromEntries(ALL_KNOBS.map((k) => [k.key, knobText(k, stored[k.key] ?? null)]));
 	}
@@ -215,6 +227,14 @@
 			if (settings && (searchModel !== settings.searchModel || searchProfile !== settings.searchProfile)) {
 				extra.searchModel = searchModel || null;
 				extra.searchProfile = searchProfile || null;
+			}
+			if (settings && (heartbeatModel !== settings.heartbeatModel || heartbeatProfile !== settings.heartbeatProfile)) {
+				extra.heartbeatModel = heartbeatModel || null;
+				extra.heartbeatProfile = heartbeatProfile || null;
+			}
+			if (settings && (compactionModel !== settings.compactionModel || compactionProfile !== settings.compactionProfile)) {
+				extra.compactionModel = compactionModel || null;
+				extra.compactionProfile = compactionProfile || null;
 			}
 			const saved = await api.patch('/settings', { body: { defaultPermissionMode: mode, toolAccess, budgetUsd: v.value.budgetUsd, spawnCap: v.value.spawnCap, timezone: v.value.timezone, defaultModel: model || null, defaultProfile: profile || null, ...extra } });
 			fill(saved);
@@ -460,6 +480,20 @@
 												<ModelPicker id="s-search" bind:profileId={searchProfile} bind:modelId={searchModel} defaultLabel="Built-in search model" fallback={null} showEffective={false} />
 											{/if}
 											<Field.Description>Answers the web_search tool with the provider's own search (OpenRouter or AI Gateway profiles). The built-in model is a small fast one.</Field.Description>
+										</Field.Field>
+										<Field.Field>
+											<Field.Label for="s-heartbeat">Heartbeat model</Field.Label>
+											{#if !settings}<Skeleton class="h-9 w-full max-w-sm" />{:else}
+												<ModelPicker id="s-heartbeat" bind:profileId={heartbeatProfile} bind:modelId={heartbeatModel} defaultLabel="Same as the agent" fallback={null} showEffective={false} />
+											{/if}
+											<Field.Description>Runs every heartbeat beat of every agent. "Same as the agent" uses the model of the agent that beats, which can cost far more than a beat needs: a beat reads, takes notes and rarely writes, so a small, cheap model is usually enough. If its provider is down, beats fail and say so; they never switch to another model.</Field.Description>
+										</Field.Field>
+										<Field.Field>
+											<Field.Label for="s-compaction">Compaction model</Field.Label>
+											{#if !settings}<Skeleton class="h-9 w-full max-w-sm" />{:else}
+												<ModelPicker id="s-compaction" bind:profileId={compactionProfile} bind:modelId={compactionModel} defaultLabel="Same as the agent" fallback={null} showEffective={false} />
+											{/if}
+											<Field.Description>Writes the summary that replaces old messages when a conversation, run or heartbeat session gets long. "Same as the agent" uses the model of the agent whose session is summarized. A small, cheap model is usually enough. If its provider is down, the summary fails (the chat keeps working within its window) and says so; it never switches to another model.</Field.Description>
 										</Field.Field>
 									</Field.Group>
 								</Card.Content>

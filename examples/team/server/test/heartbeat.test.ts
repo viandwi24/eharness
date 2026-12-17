@@ -818,7 +818,12 @@ describe('a beat', () => {
     expect(bell).toHaveLength(1)
     expect(bell[0]).toMatchObject({ kind: 'alert', title: 'Budget 96% used', link: '/settings' })
 
-    // the same findings again: ok, counted as duplicates, nothing new anywhere
+    // the same findings again (the owner edited the checklist, so the beat looks again): ok,
+    // counted as duplicates, nothing new anywhere
+    await i.server.deps.library.writeText(
+      checklistPath(i.leadId),
+      '- check the library for new findings, twice',
+    )
     await fire(i)
     await beatEnds(i, 2)
     const again = await view(i.app, i.leadId)
@@ -902,8 +907,13 @@ describe('a beat', () => {
     const text = JSON.stringify(
       await i.server.factory.peek(`heartbeat:${i.leadId}`).messages({ limit: 50 }),
     )
-    expect(text).toContain('Not available in a heartbeat: memory_create')
-    expect(text).toContain('Not available in a heartbeat: send_message')
+    // the lean toolset does not even offer them (`unavailable tool`); the gate refuses the rest
+    expect(text).toMatch(
+      /Not available in a heartbeat: memory_create|unavailable tool 'memory_create'/,
+    )
+    expect(text).toMatch(
+      /Not available in a heartbeat: send_message|unavailable tool 'send_message'/,
+    )
     expect(await i.server.deps.library.read('/memories/workspace/oops.md')).toBeUndefined()
   })
 })

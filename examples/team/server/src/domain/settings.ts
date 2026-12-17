@@ -40,6 +40,10 @@ export interface WorkspaceSettings {
   timezone: string
   /** A background run with no activity this many minutes is interrupted and alarmed (P54). */
   stuckRunMinutes: number
+  /** An agent whose model calls fail this many times in a row raises an alarm (P54). */
+  agentFailureAlarmCount: number
+  /** A provider profile that has been failing this many minutes raises an alarm (P54). */
+  providerDownMinutes: number
   /**
    * Model of the Auto mode classifier (model id, or the legacy `profile:model`); null = the model
    * of the agent whose action is judged ("Same as the agent"). Never a hidden fallback.
@@ -57,8 +61,48 @@ export interface WorkspaceSettings {
    * a smaller window keeps every model call of it cheap.
    */
   heartbeatContextWindow: number
+  /** Model of every heartbeat beat; null = the model of the agent that beats (stated in the UI, never a hidden fallback). */
+  heartbeatModel: string | null
+  /** Provider profile of `heartbeatModel`; null = the workspace default profile. */
+  heartbeatProfile: string | null
+  /** Model of the context summaries of every session (chat, program, worker, heartbeat); null = the model of the agent. */
+  compactionModel: string | null
+  /** Provider profile of `compactionModel`; null = the workspace default profile. */
+  compactionProfile: string | null
+  /**
+   * Longest gap (minutes) the heartbeat backs off to after a run of beats that found nothing
+   * (the interval doubles per `heartbeatBackoffAfter` quiet beats); 0 = never back off.
+   */
+  heartbeatBackoffMaxMinutes: number
+  /** Quiet beats in a row (skipped, or ran with nothing found) before the interval doubles. */
+  heartbeatBackoffAfter: number
+  /** The supervisor shows an unchanged item to a beat again only after this many hours. */
+  supervisorReshowHours: number
   /** Deprecated ceiling on every agent's context window (tokens, at least 16 000); null = none. */
   contextCap: number | null
+  /**
+   * The context window of an agent that sets none of its own (tokens, at least 16 000), never above
+   * the model's. null = follow the model's whole window (a 1M model then reads up to 1M a call).
+   */
+  defaultContextWindow: number | null
+  /**
+   * Absolute summarize-at (tokens) for agents that use the default window: history is summarized at
+   * the lower of this and the agent's percent of its window. null = the percent alone. An agent with
+   * a window of its own keeps its percent.
+   */
+  summarizeAtTokens: number | null
+  /**
+   * A summary is preceded by a memory save (a model call over the whole chat) only when a person
+   * said something that may be lost; a dropped stretch smaller than this many tokens skips it. 0 = no size rule.
+   */
+  memoryFlushMinTokens: number
+  /** Minutes the tool list of a remote MCP server is reused inside one chat session before it is asked again; 0 = on every turn. */
+  mcpListTtlMinutes: number
+  /**
+   * Largest request body (KB) whose full request and response a model call log row keeps; a bigger
+   * call keeps tokens, cost and timing only. 0 = no limit (every body is kept for `logBodyHours`).
+   */
+  logBodyMaxKb: number
   /** A custom connector is re-checked in the background when its last check is this old (ms); 0 = on every listing; null = never. */
   connectorHealthTtlMs: number | null
   /** One failed check of a connected server is retried after this long (ms) before it counts as down. */
@@ -131,12 +175,28 @@ export const SETTINGS_BUILTIN = {
   toolWarmDays: 7,
   spawnCap: 4,
   stuckRunMinutes: 45,
+  agentFailureAlarmCount: 5,
+  providerDownMinutes: 15,
   classifierModel: null,
   classifierProfile: null,
   searchModel: null,
   searchProfile: null,
   contextCap: null,
+  // a chat that reads 150-300K tokens a call costs several times one at 160K: unset windows stop here
+  defaultContextWindow: 160_000,
+  // 65 % of the default window
+  summarizeAtTokens: 104_000,
+  mcpListTtlMinutes: 10,
+  memoryFlushMinTokens: 3_000,
+  logBodyMaxKb: 0,
   heartbeatContextWindow: 64_000,
+  heartbeatModel: null,
+  heartbeatProfile: null,
+  compactionModel: null,
+  compactionProfile: null,
+  heartbeatBackoffMaxMinutes: 240,
+  heartbeatBackoffAfter: 3,
+  supervisorReshowHours: 72,
   connectorHealthTtlMs: 60_000,
   connectorProbeRetryMs: 3_000,
   longRunMaxCostUsd: 10,
@@ -361,6 +421,8 @@ export function checkSettingsPatch(patch: SettingsPatch): void {
   }
   checkModelPick(patch.classifierModel, patch.classifierProfile, 'classifierModel')
   checkModelPick(patch.searchModel, patch.searchProfile, 'searchModel')
+  checkModelPick(patch.heartbeatModel, patch.heartbeatProfile, 'heartbeatModel')
+  checkModelPick(patch.compactionModel, patch.compactionProfile, 'compactionModel')
   const intIn = (
     name: string,
     v: number | null | undefined,
@@ -383,8 +445,18 @@ export function checkSettingsPatch(patch: SettingsPatch): void {
     }
   }
   intIn('toolWarmDays', patch.toolWarmDays, 0, 365)
+  intIn('agentFailureAlarmCount', patch.agentFailureAlarmCount, 1, 1000)
+  intIn('providerDownMinutes', patch.providerDownMinutes, 1, 1440)
   intIn('contextCap', patch.contextCap, CONTEXT_CAP_MIN, 10_000_000, true)
+  intIn('defaultContextWindow', patch.defaultContextWindow, CONTEXT_CAP_MIN, 10_000_000, true)
+  intIn('summarizeAtTokens', patch.summarizeAtTokens, CONTEXT_CAP_MIN, 10_000_000, true)
+  intIn('memoryFlushMinTokens', patch.memoryFlushMinTokens, 0, 1_000_000)
+  intIn('mcpListTtlMinutes', patch.mcpListTtlMinutes, 0, 24 * 60)
+  intIn('logBodyMaxKb', patch.logBodyMaxKb, 0, 1_000_000)
   intIn('heartbeatContextWindow', patch.heartbeatContextWindow, CONTEXT_CAP_MIN, 10_000_000)
+  intIn('heartbeatBackoffMaxMinutes', patch.heartbeatBackoffMaxMinutes, 0, 24 * 60)
+  intIn('heartbeatBackoffAfter', patch.heartbeatBackoffAfter, 1, 100)
+  intIn('supervisorReshowHours', patch.supervisorReshowHours, 1, 24 * 90)
   intIn('connectorHealthTtlMs', patch.connectorHealthTtlMs, 0, HEALTH_TTL_MAX_MS, true)
   intIn('connectorProbeRetryMs', patch.connectorProbeRetryMs, 0, PROBE_RETRY_MAX_MS)
   numIn('longRunMaxCostUsd', patch.longRunMaxCostUsd, 0, 100_000)

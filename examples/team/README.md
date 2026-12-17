@@ -108,7 +108,7 @@ No key? Set `TEAM_SCRIPTED_MODEL=/path/to/steps.json` in `.env` to run offline w
 | `PORT` | `4000` | HTTP port of the server |
 | `TEAM_BUDGET_USD` | unset | **Initial value only (then Settings):** monthly USD limit of the workspace ledger (also in Settings) |
 | `TEAM_SPAWN_CAP` | `4` | **Initial value only (then Settings):** role agents the lead runs at once (also in Settings) |
-| `TEAM_CONTEXT_CAP` | unset | **Initial value only (then Settings):** deprecated optional global ceiling on every agent's context window (logged once when set). By default the window is the model's own; each agent can set a smaller limit and a summarize-at percent (50-95, default 80) in its settings |
+| `TEAM_CONTEXT_CAP` | unset | **Initial value only (then Settings):** deprecated optional global ceiling on every agent's context window (logged once when set). An agent without a window of its own works in Settings > Limits > Default context window (160,000 tokens, never above its model's); each agent can set its own limit and a summarize-at percent (50-95, default 65) in its settings |
 | `TEAM_LONG_RUN_MAX_COST_USD` | `10` | **Initial value only (then Settings):** a background worker job stops at this estimated cost (0 = no limit); workers run as long jobs in chunks of 80 steps with no fixed step cap, and resume after a restart |
 | `TEAM_LONG_RUN_MAX_HOURS` | `24` | **Initial value only (then Settings):** a worker job stops this long after it started (0 = no limit) |
 | `TEAM_LONG_RUN_CHUNK_STEPS` | `80` | **Initial value only (then Settings):** steps per chunk of a worker job (at least 10) |

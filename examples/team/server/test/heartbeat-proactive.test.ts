@@ -785,7 +785,9 @@ describe('notes and decisions', () => {
     const body = file?.text ?? ''
     expect(body.indexOf('Budi promised')).toBeLessThan(body.indexOf('Ana asked'))
     const text = await beatSession(i)
-    expect(text).toContain('Not available in a heartbeat: memory_create')
+    expect(text).toMatch(
+      /Not available in a heartbeat: memory_create|unavailable tool 'memory_create'/,
+    )
     expect(await i.server.deps.library.read('/library/elsewhere.md')).toBeUndefined()
     expect(await i.server.deps.library.read('/library/notes/heartbeat/other/x.md')).toBeUndefined()
   })

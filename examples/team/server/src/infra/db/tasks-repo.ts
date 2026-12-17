@@ -244,6 +244,32 @@ export function sqliteTaskStore(sqlite: Database): SqliteTaskStore {
         .map(toTask)
     },
 
+    ofPrograms(programIds, limit) {
+      const out = new Map<string, Task[]>()
+      if (programIds.length === 0) return out
+      const wanted = new Set(programIds)
+      // session ids are `program:<id>:<runAt>`: the id is the text between the first two colons
+      const rows = sqlite
+        .query<TaskRow & { program_id: string }, [number]>(
+          `SELECT * FROM (
+             SELECT *, substr(session_id, 9, instr(substr(session_id, 9), ':') - 1) AS program_id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY substr(session_id, 9, instr(substr(session_id, 9), ':') - 1)
+                 ORDER BY started_at DESC, id DESC
+               ) AS rn
+             FROM tasks WHERE session_id LIKE 'program:%' AND state != 'queued'
+           ) WHERE rn <= ? ORDER BY started_at DESC, id DESC`,
+        )
+        .all(limit)
+      for (const row of rows) {
+        if (!wanted.has(row.program_id)) continue
+        const list = out.get(row.program_id) ?? []
+        list.push(toTask(row))
+        out.set(row.program_id, list)
+      }
+      return out
+    },
+
     ofAgent(agentId, dmSessionId) {
       const owned = sqlite
         .query<TaskRow, [string]>(

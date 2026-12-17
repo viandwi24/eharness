@@ -106,6 +106,11 @@ export interface HeartbeatIntake {
       fingerprint?: string | undefined
     },
   ): Promise<string>
+  /**
+   * The words of the live orders and the checklist as of the running beat (lowercase, capped):
+   * the lean toolset offers a connector lookup only when they name it. Absent = nothing named.
+   */
+  references?(agentId: string): string
   /** The running beat may edit its own memory (its supervisor list has memory findings); read by the gate. */
   memoryFix(agentId: string): boolean
   /** A memory edit of the running beat happened (kept for the beat log and the digest). */

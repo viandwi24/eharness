@@ -128,6 +128,7 @@ import {
 } from './app/persona.ts'
 import type { ChannelInboxPort, ChannelsPort, Deps, Lifecycle, PeoplePort } from './app/ports.ts'
 import { programNoteChecked, repairProgramAuthorities } from './app/programs.ts'
+import { recordModelCall } from './app/provider-health.ts'
 import { seedAgents } from './app/seed.ts'
 import {
   addOrder,
@@ -213,6 +214,7 @@ import { sqlitePauseStore } from './infra/db/pause-repo.ts'
 import { sqlitePersonaStore } from './infra/db/persona-repo.ts'
 import { sqliteProgramMemory } from './infra/db/program-memory-repo.ts'
 import { drizzleProgramStore } from './infra/db/programs-repo.ts'
+import { sqliteProviderHealthStore } from './infra/db/provider-health-repo.ts'
 import {
   compactDatabase,
   pruneTables,
@@ -690,7 +692,12 @@ export function compose(config: ServerConfig): Server {
     maxRows: () => settings.get().logMaxRows,
     retentionDays: () => settings.get().logRetentionDays,
     bodyHours: () => settings.get().logBodyHours,
+    bodyMaxBytes: () => settings.get().logBodyMaxKb * 1024,
     log: { warn: (message) => console.warn(`team: ${message}`) },
+    // the outcome of every step call feeds the health of its provider profile
+    onCall: (call) => {
+      if (alarmDeps !== undefined) recordModelCall(alarmDeps, call)
+    },
   })
   activityLog.prune()
   const scriptStore = sqliteScriptStore(conn.sqlite)
@@ -832,6 +839,7 @@ export function compose(config: ServerConfig): Server {
   const toolUsageStore = sqliteToolUsage(conn.sqlite)
   const connectors = createConnectors({
     warm: warmTools({ store: toolUsageStore, days: () => settings.get().toolWarmDays }),
+    mcpListTtlMinutes: () => settings.get().mcpListTtlMinutes,
     health: () => {
       const s = settings.get()
       return { ttlMs: s.connectorHealthTtlMs, retryMs: s.connectorProbeRetryMs }
@@ -839,6 +847,7 @@ export function compose(config: ServerConfig): Server {
     code: codeRuntime,
     worksRoot: () => settings.get().worksRoot,
     companyRoot: () => settings.get().companyRoot,
+    memoryFlushMinTokens: () => settings.get().memoryFlushMinTokens,
     sqlite: conn.sqlite,
     profiles: profileStore,
     vault,
@@ -1183,6 +1192,7 @@ export function compose(config: ServerConfig): Server {
     threads: threadStore,
     notifications: sqliteNotificationStore(conn.sqlite),
     alarms: sqliteAlarmStore(conn.sqlite),
+    providerHealth: sqliteProviderHealthStore(conn.sqlite),
     secrets: createSecretsPort({
       profiles: profileStore,
       reload: () => providers.reload(),
@@ -1482,6 +1492,7 @@ export function compose(config: ServerConfig): Server {
       const g = heartbeatStore.state(agentId).grants
       return { needs: g?.needs ?? [], writes: g?.writes ?? [] }
     },
+    references: (agentId) => heartbeatStore.state(agentId).references ?? '',
     reservePost: (agentId, to, text) => reservePost(deps, agentId, to, text),
     readCheck: (agentId, target) => checkChatRead(deps, agentId, target),
     postPrivacy: (agentId, to) => postPrivacy(deps, agentId, to),

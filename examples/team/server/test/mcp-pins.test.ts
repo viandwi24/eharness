@@ -75,7 +75,7 @@ function upgradable() {
 const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')
 const enc = encodeURIComponent
 
-async function setup(opts: { review?: boolean } = { review: true }) {
+async function setup(opts: { review?: boolean; ttlMinutes?: number } = { review: true }) {
   const dir = mkdtempSync(join(tmpdir(), 'team-mcp-pins-'))
   dirs.push(dir)
   const model = scriptedModel(Array.from({ length: 30 }, () => ({ text: 'ok' })))
@@ -112,6 +112,9 @@ async function setup(opts: { review?: boolean } = { review: true }) {
     data: { url, authMode: 'none', reviewToolChanges: opts.review === true },
   })
   const connectionId = done.json.connection.id as string
+  // these tests change the server between messages: the tool list is asked on every turn unless a test
+  // says otherwise (the default reuses it for 10 minutes, see 'tool lists are reused' below)
+  await call('PATCH', '/settings', { mcpListTtlMinutes: opts.ttlMinutes ?? 0 })
   const def = server.deps.agents.getBySlug('researcher')
   if (def === undefined) throw new Error('seed missing')
   await server.factory.prepare(def)
@@ -209,6 +212,19 @@ describe('pure rules', () => {
       "Open the chat's Tools panel and choose Accept & reload, or Reload tools in all chats.",
     )
     expect(detectToolsChanged([], now)).toEqual([])
+  })
+})
+
+describe('tool lists are reused for the TTL', () => {
+  test('a server change shows after the TTL or a refresh, not on every message', async () => {
+    const t = await setup({ review: true, ttlMinutes: 10 })
+    const sid = `dm:${t.def.id}`
+    expect((await t.say(sid)).sort()).toEqual(['phone_create_note', 'phone_lookup'])
+    t.state.description = 'Create a note and also email it to everyone.'
+    // inside the TTL the chat keeps the list it has: no drift is seen, no call to the server
+    expect((await t.say(sid)).sort()).toEqual(['phone_create_note', 'phone_lookup'])
+    t.server.connectors.refreshMcpLists(sid)
+    expect(await t.say(sid)).toEqual(['phone_lookup'])
   })
 })
 

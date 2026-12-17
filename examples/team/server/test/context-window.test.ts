@@ -8,6 +8,7 @@ import {
   clampPercent,
   compactRatio,
   customWindowProblem,
+  DEFAULT_COMPACT_AT_PERCENT,
   effectiveWindow,
 } from '../src/domain/context-window.ts'
 import { generateSecretKey, parseSecretKey, teamVault } from '../src/infra/eh/secret-vault.ts'
@@ -16,6 +17,23 @@ import { compose, type Server } from '../src/main.ts'
 describe('window rules', () => {
   test('default follows the model; custom is at most the model; unknown models use the number', () => {
     expect(effectiveWindow({ modelWindow: 1_000_000, custom: null })).toBe(1_000_000)
+    // an agent without a limit of its own works in the team default, never above the model's
+    expect(effectiveWindow({ modelWindow: 1_000_000, custom: null, defaultWindow: 160_000 })).toBe(
+      160_000,
+    )
+    expect(effectiveWindow({ modelWindow: 32_000, custom: null, defaultWindow: 160_000 })).toBe(
+      32_000,
+    )
+    expect(effectiveWindow({ modelWindow: undefined, custom: null, defaultWindow: 160_000 })).toBe(
+      160_000,
+    )
+    expect(effectiveWindow({ modelWindow: 1_000_000, custom: null, defaultWindow: null })).toBe(
+      1_000_000,
+    )
+    // an own limit is not cut by the team default
+    expect(
+      effectiveWindow({ modelWindow: 1_000_000, custom: 500_000, defaultWindow: 160_000 }),
+    ).toBe(500_000)
     expect(effectiveWindow({ modelWindow: 1_000_000, custom: 256_000 })).toBe(256_000)
     expect(effectiveWindow({ modelWindow: 32_000, custom: 256_000 })).toBe(32_000)
     expect(effectiveWindow({ modelWindow: undefined, custom: null })).toBe(200_000)
@@ -30,7 +48,8 @@ describe('window rules', () => {
     expect(customWindowProblem(1_000_001, 1_000_000)).toContain('larger than')
     expect(customWindowProblem(100, 1_000_000)).toContain('at least')
     expect(customWindowProblem(2_000_000, undefined)).toBeUndefined()
-    expect(compactRatio(80)).toBe(0.8)
+    expect(compactRatio(65)).toBe(0.65)
+    expect(DEFAULT_COMPACT_AT_PERCENT).toBe(65)
     expect(clampPercent(10)).toBe(50)
     expect(clampPercent(99)).toBe(95)
   })
@@ -123,14 +142,46 @@ const statsOf = async (server: Server, id: string): Promise<Stats> =>
   (await (await server.app.request(`/agents/${id}/stats`)).json()) as Stats
 
 describe('agent context window over HTTP', () => {
-  test('default is the full window of the model, summarized at 80 %', async () => {
+  test('default is the team window (160K) summarized at 65 %, whatever the model offers', async () => {
     const server = await boot()
     const a = await create(server)
     expect(a.status).toBe(201)
-    expect(a.body).toMatchObject({ contextWindow: null, compactAtPercent: 80 })
+    expect(a.body).toMatchObject({ contextWindow: null, compactAtPercent: 65 })
     const stats = await statsOf(server, a.id)
+    expect(stats.model.contextWindow).toBe(1_000_000)
+    expect(stats.context.window).toBe(160_000)
+    expect(stats.context.summarizeAt).toBe(104_000)
+  })
+
+  test('the team default and the absolute summarize-at are settings; null follows the model', async () => {
+    const server = await boot()
+    const a = await create(server)
+    const got = (await (await server.app.request('/settings')).json()) as Record<string, unknown>
+    expect(got).toMatchObject({ defaultContextWindow: 160_000, summarizeAtTokens: 104_000 })
+    // a stored 80 % (an older agent) is still held to the absolute number while on the default window
+    await server.app.request(`/agents/${a.id}`, send('PATCH', { compactAtPercent: 80 }))
+    expect((await statsOf(server, a.id)).context.summarizeAt).toBe(104_000)
+    // a smaller team window, the percent now decides when it is lower than the absolute number
+    await server.app.request('/settings', send('PATCH', { defaultContextWindow: 100_000 }))
+    let stats = await statsOf(server, a.id)
+    expect(stats.context.window).toBe(100_000)
+    expect(stats.context.summarizeAt).toBe(80_000)
+    // an agent with a window of its own is not cut by the team default or the absolute number
+    const own = await create(server, { name: 'Own', contextWindow: 500_000, compactAtPercent: 80 })
+    stats = await statsOf(server, own.id)
+    expect(stats.context.window).toBe(500_000)
+    expect(stats.context.summarizeAt).toBe(400_000)
+    // empty = the model's whole window, the percent alone
+    await server.app.request(
+      '/settings',
+      send('PATCH', { defaultContextWindow: null, summarizeAtTokens: null }),
+    )
+    stats = await statsOf(server, a.id)
     expect(stats.context.window).toBe(1_000_000)
     expect(stats.context.summarizeAt).toBe(800_000)
+    for (const bad of [{ defaultContextWindow: 100 }, { summarizeAtTokens: 5 }]) {
+      expect((await server.app.request('/settings', send('PATCH', bad))).status).toBe(400)
+    }
   })
 
   test('a custom limit up to the model window is used; one above it is rejected', async () => {
@@ -146,13 +197,13 @@ describe('agent context window over HTTP', () => {
     )
     expect(patched.status).toBe(400)
     expect((await statsOf(server, a.id)).context.window).toBe(256_000)
-    // back to the model's window
+    // back to the team default window
     const reset = await server.app.request(
       `/agents/${a.id}`,
       send('PATCH', { contextWindow: null }),
     )
     expect(reset.status).toBe(200)
-    expect((await statsOf(server, a.id)).context.window).toBe(1_000_000)
+    expect((await statsOf(server, a.id)).context.window).toBe(160_000)
   })
 
   test('the threshold percent is validated and applied to the effective window', async () => {
@@ -195,20 +246,25 @@ describe('agent context window over HTTP', () => {
     }
     // the chat keeps its own window; the beat does not follow it
     expect((await statsOf(server, a.id)).context.window).toBe(256_000)
-    expect(await beat()).toEqual({ window: 64_000, summarizeAt: 32_000 })
+    // a beat is summarized once, when it ends: during it only a window nearly full summarizes
+    const first = await beat()
+    expect(first.window).toBe(64_000)
+    expect(first.summarizeAt).toBeGreaterThan(first.window * 0.8)
     // the workspace setting
     const set = await server.app.request(
       '/settings',
       send('PATCH', { heartbeatContextWindow: 20_000 }),
     )
     expect(set.status).toBe(200)
-    expect(await beat()).toEqual({ window: 20_000, summarizeAt: 10_000 })
+    expect((await beat()).window).toBe(20_000)
     expect(
       (await server.app.request('/settings', send('PATCH', { heartbeatContextWindow: 100 })))
         .status,
     ).toBe(400)
-    // never above the model's own window
+    // a large setting is clamped: a beat never works in more than 64k, so no summary reads more
     await server.app.request('/settings', send('PATCH', { heartbeatContextWindow: 500_000 }))
+    expect((await beat()).window).toBe(64_000)
+    // never above the model's own window
     await server.app.request(
       `/agents/${a.id}`,
       send('PATCH', { model: 'small/model', contextWindow: null }),
@@ -229,7 +285,7 @@ describe('agent context window over HTTP', () => {
     const at = `/agents/${a.id}/stats?thread=${thread.id}`
     const read = async (): Promise<Stats> => (await (await server.app.request(at)).json()) as Stats
     const first = await read()
-    expect(first.context).toMatchObject({ window: 1_000_000, summarizeAt: 800_000 })
+    expect(first.context).toMatchObject({ window: 160_000, summarizeAt: 104_000 })
     await server.app.request(
       `/agents/${a.id}`,
       send('PATCH', { contextWindow: 200_000, compactAtPercent: 50 }),
@@ -243,7 +299,7 @@ describe('agent context window over HTTP', () => {
       '/settings',
       send('PATCH', { defaultProfile: 'work', defaultModel: 'big/model' }),
     )
-    expect((await statsOf(server, w.id)).context.window).toBe(1_000_000)
+    expect((await statsOf(server, w.id)).context.window).toBe(160_000)
     await server.app.request(
       '/settings',
       send('PATCH', { defaultProfile: 'work', defaultModel: 'small/model' }),

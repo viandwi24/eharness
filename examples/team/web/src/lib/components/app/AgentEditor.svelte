@@ -18,7 +18,7 @@
 	import { CONFLICT_TEXT, isVersionConflict } from '#lib/conflict.js';
 	import { api } from '#lib/api/index.js';
 	import { formatTokens, formatUsd } from '#lib/context.js';
-	import { costAtThreshold, DEFAULT_COMPACT_AT, effectiveWindow, windowPresets, windowProblem } from '#lib/context-window.js';
+	import { costAtThreshold, DEFAULT_COMPACT_AT, effectiveWindow, summarizeAtTokens, windowPresets, windowProblem } from '#lib/context-window.js';
 	import { effectiveModel, type ModelPick } from '#lib/providers/effective.js';
 	import { formatContext, type ProviderModel } from '#lib/providers/models.js';
 	import { THINKING_LABEL, thinkingChoices, type Thinking } from '#lib/thinking.js';
@@ -102,8 +102,18 @@
 
 	// the model this agent ends up on (its own pick or the workspace default) and what the catalog knows of it
 	let workspacePick = $state<ModelPick>({ profileId: null, modelId: null });
+	// the team's window and summarize-at for an agent that sets none of its own (Settings > Limits)
+	let teamWindow = $state<number | null>(null);
+	let teamSummarizeAt = $state<number | null>(null);
 	onMount(() => {
-		void api.get('/settings').then((s) => (workspacePick = { profileId: s.defaultProfile, modelId: s.defaultModel }), () => {});
+		void api.get('/settings').then(
+			(s) => {
+				workspacePick = { profileId: s.defaultProfile, modelId: s.defaultModel };
+				teamWindow = s.defaultContextWindow;
+				teamSummarizeAt = s.summarizeAtTokens;
+			},
+			() => {}
+		);
 	});
 	const effective = $derived(effectiveModel(providersStore.state.profiles, { profileId: modelProfile, modelId: model }, workspacePick));
 	let modelInfo = $state<ProviderModel | undefined>(undefined);
@@ -127,10 +137,11 @@
 	const modelWindow = $derived(modelInfo?.contextWindow);
 	const presets = $derived(windowPresets(modelWindow));
 	const customError = $derived(windowChoice === 'custom' ? windowProblem(Number.parseInt(customWindow, 10), modelWindow) : undefined);
-	const effWindow = $derived(effectiveWindow(modelWindow, windowValue()));
+	const effWindow = $derived(effectiveWindow(modelWindow, windowValue(), teamWindow));
 	const clamped = $derived(modelWindow !== undefined && (windowValue() ?? 0) > modelWindow);
 	const pct = $derived(Math.min(95, Math.max(50, Number.parseInt(compactAt, 10) || DEFAULT_COMPACT_AT)));
-	const callCost = $derived(costAtThreshold(effWindow, pct, modelInfo?.pricing?.input));
+	const summarizeTokens = $derived(summarizeAtTokens(effWindow, pct, windowValue() !== null, teamSummarizeAt));
+	const callCost = $derived(costAtThreshold(summarizeTokens, 100, modelInfo?.pricing?.input));
 	const thinkingInfo = $derived(thinkingChoices(modelInfo));
 	/** A stored level the current model does not list: still shown, the server sends the nearest one. */
 	const thinkingOff = $derived(thinking !== 'default' && !thinkingInfo.levels.includes(thinking));
@@ -275,7 +286,7 @@
 		<span class="font-medium" id="agent-window-label">Context window</span>
 		<div class="flex flex-wrap items-center gap-2">
 			<NativeSelect bind:value={windowChoice} aria-label="Context window" data-testid="context-window">
-				<NativeSelectOption value="model">Model maximum{modelWindow ? ` (${formatContext(modelWindow)})` : ''}</NativeSelectOption>
+				<NativeSelectOption value="model">Team default{teamWindow ? ` (${formatContext(teamWindow)})` : modelWindow ? ` (model maximum, ${formatContext(modelWindow)})` : ''}</NativeSelectOption>
 				{#each presets as p (p)}<NativeSelectOption value={String(p)}>{formatContext(p)}</NativeSelectOption>{/each}
 				{#if windowChoice !== 'model' && windowChoice !== 'custom' && !presets.includes(Number(windowChoice))}
 					<NativeSelectOption value={windowChoice}>{formatContext(Number(windowChoice))} (above this model)</NativeSelectOption>
@@ -290,7 +301,7 @@
 		{#if errors.contextWindow}<span class="text-xs text-destructive-text">{errors.contextWindow}</span>{/if}
 		<span class="text-xs text-muted-foreground">
 			{#if modelWindow}The model's window is {formatTokens(modelWindow)} tokens.{:else}The model's window is not known to the catalog.{/if}
-			{#if windowChoice === 'model'}This agent always uses the full window of its current model, also after you switch models.{/if}
+			{#if windowChoice === 'model'}{#if teamWindow}This agent works in the team's default window ({formatTokens(teamWindow)} tokens, set in Settings > Limits), or its model's if that is smaller. A bigger window means every call re-reads more: pick a larger one only for an agent that needs it.{:else}This agent uses the full window of its current model, also after you switch models.{/if}{/if}
 			{#if clamped}This limit is above the model's window: the agent works in {formatTokens(effWindow ?? 0)} (the smaller of the two) until the model or the limit changes.{/if}
 		</span>
 		<label class="mt-2 flex flex-col gap-1">
@@ -300,7 +311,7 @@
 		</label>
 		<span class="text-xs text-muted-foreground" data-testid="context-cost">
 			{#if effWindow}
-				Older messages are summarized at {formatTokens(Math.floor((effWindow * pct) / 100))} tokens.
+				Older messages are summarized at {formatTokens(summarizeTokens ?? 0)} tokens{#if windowValue() === null && teamSummarizeAt !== null && summarizeTokens === teamSummarizeAt} (the team's limit in Settings){/if}.
 				{#if callCost !== undefined}A full call at that size costs about {formatUsd(callCost)} of input at the model's price (before prompt caching).{:else}The model's price is not known, so the cost of a call cannot be estimated.{/if}
 			{/if}
 			Changes apply to every chat of this agent from its next message.

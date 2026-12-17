@@ -3,7 +3,7 @@
  * D9 and D10). The routine service claims the slot of a `sys:` routine and calls this module;
  * what to do is decided in `app/heartbeat.ts`, deterministically.
  *
- * A beat is one turn of the rolling session `heartbeat:<agentId>` (compaction keeps it small), a
+ * A beat is one turn of the rolling session `heartbeat:<agentId>` (summarized once when it ends), a
  * `send` with a structured-output spec like a program run. Its end is recorded by the `turn.end`
  * hook of `heartbeat-plugin.ts`, not by awaiting the run here (the heartbeat never parks: urgent things go to the lead DM).
  *
@@ -28,6 +28,10 @@ import type {
   HeartbeatPorts,
   HeartbeatStore,
 } from '../../app/ports.ts'
+import {
+  HEARTBEAT_SUMMARIZE_FROM_TOKENS,
+  HEARTBEAT_SUMMARY_FOCUS,
+} from '../../domain/context-window.ts'
 import type { BeatTrigger } from '../../domain/heartbeat.ts'
 import type { AgentFactory } from './agent-factory.ts'
 
@@ -199,6 +203,26 @@ export function createHeartbeatService(
     wakes.set(`${agentId}:${orderId}`, timer)
   }
 
+  /**
+   * The one summary of a beat, taken when it has ended: everything the session holds is folded
+   * into a short summary (`HEARTBEAT_COMPACTION`), so the next beat starts from the system prompt,
+   * the tools, this summary and its own prompt. A beat that left little behind is not summarized
+   * (it joins the next one's). A failed summary only means the next beat starts larger; the
+   * guard still bounds it. Uses the compaction model of Settings, else the agent's model.
+   */
+  const summarizeBeat = async (
+    session: ReturnType<AgentFactory['openSession']>,
+    sessionId: string,
+  ): Promise<void> => {
+    try {
+      const stats = await session.stats()
+      if (stats.messages < HEARTBEAT_SUMMARIZE_FROM_TOKENS) return
+      await session.compact({ keepLast: 0, instructions: HEARTBEAT_SUMMARY_FOCUS })
+    } catch (error) {
+      log.warn(`heartbeat ${sessionId} summary failed: ${errorText(error)}`)
+    }
+  }
+
   const service: HeartbeatService = {
     ports,
 
@@ -254,14 +278,15 @@ export function createHeartbeatService(
       }
 
       try {
-        const run = factory.openSession(def, sessionId).send(plan.prompt, {
+        const session = factory.openSession(def, sessionId)
+        const run = session.send(plan.prompt, {
           output: { schema: BEAT_SCHEMA, description: 'The result of this heartbeat.' },
           ifBusy: 'reject',
           maxSteps: HEARTBEAT_MAX_STEPS,
         })
         // the end is recorded by the turn.end hook; this only catches a run that never started
         const watched = run.result.then(
-          () => undefined,
+          () => summarizeBeat(session, sessionId),
           (error: unknown) => {
             log.warn(`heartbeat ${sessionId} failed: ${errorText(error)}`)
             abandonBeat(d, agentId, `failed: ${errorText(error)}`, Date.now())

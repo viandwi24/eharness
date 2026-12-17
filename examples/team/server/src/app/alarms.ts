@@ -31,6 +31,7 @@ import { parseRoutineSession } from '../domain/routines.ts'
 import { isWorkItem, type Task } from '../domain/tasks.ts'
 import { postNotice } from './briefings.ts'
 import type { Deps } from './ports.ts'
+import { providerAlarmCleared, sweepProviderHealth } from './provider-health.ts'
 import { sessionsWithOpenDecision } from './work-queue.ts'
 
 /** The bell shows the first sentence of the alarm as its title (the full text is the body). */
@@ -325,6 +326,9 @@ async function causeCleared(
   if (alarm.kind === 'connection-broken') {
     return connections.get(id) === 'connected'
   }
+  if (alarm.kind === 'provider-down' || alarm.kind === 'agent-failing') {
+    return providerAlarmCleared(deps, alarm)
+  }
   if (alarm.kind === 'routine-paused') {
     const routine = deps.routines.get(id)
     return routine === undefined || routine.status !== 'paused'
@@ -373,6 +377,8 @@ export interface SweepReport {
   stuck: number
   connections: number
   cleared: number
+  /** Routines and programs resumed after a provider problem. */
+  resumed: number
 }
 
 /** One pass: raise what no event reports, clear what is fixed, deliver what is waiting. */
@@ -388,9 +394,11 @@ export async function sweepAlarms(
   } catch (error) {
     warn(`connections unreadable: ${String(error)}`)
   }
+  // provider health: probes, the provider and failing-agent alarms, resume of provider pauses
+  const providers = await sweepProviderHealth(deps, now)
   const cleared = await clearAlarms(deps, now)
   await deliverAlarms(deps, now)
-  return { failedRuns, stuck, connections, cleared }
+  return { failedRuns, stuck, connections, cleared, resumed: providers.resumed }
 }
 
 // --- delivery ------------------------------------------------------------------------------------

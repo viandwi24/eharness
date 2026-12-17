@@ -341,13 +341,27 @@ describe('chat: two instances', () => {
     expect(((await idle.json()) as { target: string }).target).toBe('idle')
   })
 
+  // the first step is long: a request sent while it runs is inside the turn by a wide margin, so
+  // a slow machine cannot move it to the start or the end of the turn (where the answer differs)
   const twoSteps = (): ScriptedStepInput[] => [
     {
       toolCalls: [{ toolName: 'write_file', input: { path: '/library/x.md', content: 'x' } }],
-      delayMs: 150,
+      delayMs: 700,
     },
     { text: 'done', delayMs: 20 },
   ]
+
+  /** Wait until `app` sees a turn of the session running (here or on another instance). */
+  async function untilRunning(app: Server['app'], agent = 'researcher'): Promise<void> {
+    const deadline = Date.now() + 10_000
+    for (;;) {
+      const res = await app.request(`/agents/${agent}/stats`)
+      const stats = (await res.json()) as { activeTurn: unknown }
+      if (stats.activeTurn !== null && stats.activeTurn !== undefined) return
+      if (Date.now() > deadline) throw new Error('the turn never showed as running')
+      await sleep(10)
+    }
+  }
 
   test('a message while a turn runs here is steered into it', async () => {
     const a = single(twoSteps())
@@ -357,7 +371,7 @@ describe('chat: two instances', () => {
       postAs(`dm:researcher`, userMessage('start')),
     )
     const firstText = first.text()
-    await sleep(100)
+    await untilRunning(A)
     const steer = await A.request(
       '/sessions/dm:researcher/chat',
       postAs(`dm:researcher`, userMessage('also do this')),
@@ -378,7 +392,7 @@ describe('chat: two instances', () => {
       postAs(`dm:researcher`, userMessage('start')),
     )
     const firstText = first.text()
-    await sleep(100)
+    await untilRunning(B)
     const steer = await B.request(
       '/sessions/dm:researcher/chat',
       postAs(`dm:researcher`, userMessage('also do this')),
@@ -403,7 +417,7 @@ describe('chat: two instances', () => {
       postAs(`dm:researcher`, userMessage('start')),
     )
     const firstText = first.text()
-    await sleep(100)
+    await untilRunning(B)
     for (const app of [A, B]) {
       const busy = await app.request(
         '/sessions/dm:researcher/chat?ifBusy=reject',

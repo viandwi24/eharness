@@ -1,5 +1,6 @@
 import { createRoute, OpenAPIHono, type z } from '@hono/zod-openapi'
 import type { Deps } from '../../app/ports.ts'
+import { listProviderHealth } from '../../app/provider-health.ts'
 import {
   createProfile,
   deleteProfile,
@@ -17,6 +18,7 @@ import {
   ProfileIdParam,
   ProfilePatchSchema,
   ProfileSchema,
+  ProviderHealthListSchema,
   ProvidersSchema,
   TestResultSchema,
   ToolProbeResultSchema,
@@ -36,6 +38,20 @@ const list = createRoute({
   security,
   responses: {
     200: { description: 'Definitions and profiles', content: content(ProvidersSchema) },
+    ...errorResponses,
+  },
+})
+
+const health = createRoute({
+  method: 'get',
+  path: '/providers/health',
+  tags: ['providers'],
+  summary: 'Health of each provider profile',
+  description:
+    'Last success, last failure, failures in a row and a derived state per profile, from the outcome of real model calls. A profile that is suspected down is probed with a cheap models list (backoff 1 to 30 minutes). `agentIds` lists the agents whose calls go to the profile.',
+  security,
+  responses: {
+    200: { description: 'One entry per profile', content: content(ProviderHealthListSchema) },
     ...errorResponses,
   },
 })
@@ -147,6 +163,7 @@ const models = createRoute({
 export function providerRoutes(deps: Deps): OpenAPIHono {
   return new OpenAPIHono()
     .openapi(list, async (c) => c.json(await describeProviders(deps), 200))
+    .openapi(health, (c) => c.json({ profiles: listProviderHealth(deps) }, 200))
     .openapi(create, async (c) => c.json(await createProfile(deps, c.req.valid('json')), 201))
     .openapi(patch, async (c) =>
       c.json(await updateProfile(deps, c.req.valid('param').id, c.req.valid('json')), 200),

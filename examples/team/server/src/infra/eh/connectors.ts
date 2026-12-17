@@ -74,11 +74,14 @@ import {
 } from './connector-catalog.ts'
 import { sqliteEnablementStore, sqliteFlowStore, sqliteRefreshLock } from './connector-stores.ts'
 import type { LibraryChange } from './library-fs.ts'
+import { mcpListCache } from './mcp-list-cache.ts'
 import type { ModelConfig } from './provider.ts'
 import type { WarmTools } from './tool-usage.ts'
 
 /** Connect and listing limit of every remote MCP server (library default 15 s, set explicitly). */
 const MCP_TIMEOUT_MS = 15_000
+/** Minutes a remote server's tool list is reused inside one chat session (setting `mcpListTtlMinutes`). */
+const DEFAULT_MCP_LIST_TTL_MINUTES = 10
 
 type Env = Record<string, string | undefined>
 
@@ -118,6 +121,8 @@ export interface ConnectorsOptions {
   /** Folder of the daily works journal (Settings). */
   worksRoot?: () => string
   companyRoot?: () => string | null
+  /** Tokens below which a dropped stretch gets no pre-summary memory flush (Settings; 0 = no size rule). */
+  memoryFlushMinTokens?: () => number
   /** Resolves a host name to its addresses (custom connector SSRF guard; default: system DNS). */
   resolveHost?: (host: string) => Promise<string[]>
   /** The OAuth callback URL of this server. */
@@ -130,6 +135,11 @@ export interface ConnectorsOptions {
    * recently load up front. Absent = every deferred tool stays deferred.
    */
   warm?: WarmTools
+  /**
+   * Minutes a remote MCP server's tool list is reused inside one chat session (`mcp-list-cache.ts`);
+   * 0 = ask on every turn. Default 10. Read on every listing.
+   */
+  mcpListTtlMinutes?: () => number
   /** Other instances' changes (`connectors-changed`) bump the revision. */
   changes?: ChangeFeed
   /** Id of this instance (its own events are ignored). */
@@ -157,6 +167,8 @@ export interface ConnectorsRuntime extends ConnectorsPort {
    * `activated` keeps answering with the old one until then.
    */
   invalidate(agentId?: string): void
+  /** Forget the kept MCP tool lists of a chat session (every session without an id): the next turn asks the servers. */
+  refreshMcpLists(sessionId?: string): void
   /** A fresh access token of a connection (server side only; never in a view). */
   accessTokenFor(connectionId: string): Promise<string>
   /** A runtime learned that a credential no longer works (revoked bot token): the connection needs a reconnect. */
@@ -233,6 +245,9 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
     ...(options.code === undefined ? {} : { code: options.code }),
     ...(options.worksRoot === undefined ? {} : { worksRoot: options.worksRoot }),
     ...(options.companyRoot === undefined ? {} : { companyRoot: options.companyRoot }),
+    ...(options.memoryFlushMinTokens === undefined
+      ? {}
+      : { memoryFlushMinTokens: options.memoryFlushMinTokens }),
     ...(env.TEAM_TELEGRAM_API_ROOT === undefined
       ? {}
       : { telegramApiRoot: env.TEAM_TELEGRAM_API_ROOT }),
@@ -555,6 +570,10 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
 
   // --- activation --------------------------------------------------------------------------
 
+  const mcpLists = mcpListCache({
+    ttlMs: () => (options.mcpListTtlMinutes?.() ?? DEFAULT_MCP_LIST_TTL_MINUTES) * 60_000,
+  })
+
   const cache = new Map<
     string,
     {
@@ -657,18 +676,25 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
         accessToken: (id) => service.accessToken(id),
         ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         // bounded connect/list (EH_MCP_TIMEOUT): a dead server costs one timeout, not a hung turn
-        // listed before every turn, not once per session: a long-lived chat (a Telegram group) must
-        // see the tools a server adds or changes (a new version of the server, a device that came
-        // online); a failing server backs off and does not hold the turn up
+        // asked every turn but answered from the session's last listing while it is younger than the
+        // TTL (`mcp-list-cache.ts`): a long-lived chat (a Telegram group) still sees the tools a
+        // server adds or changes (a new version, a device that came online) within the TTL, and a
+        // turn makes no network call per server in between; a failing server backs off and does not
+        // hold the turn up
         mcp: (spec) => remoteMcpSource({ ...spec, timeoutMs: MCP_TIMEOUT_MS, refresh: 'turn' }),
         // the app's own rules merge with the connector rules (most restrictive wins)
         appRules: appRulesOf(d),
       })
       const warm = options.warm
-      const out: ActivatedConnectors =
-        warm === undefined || activated.mcpSources.length === 0
+      // the list of a server is reused for the TTL (inner), then the warm tools are applied (outer)
+      const listed =
+        activated.mcpSources.length === 0
           ? activated
-          : { ...activated, mcpSources: activated.mcpSources.map((src) => warm.wrap(d.id, src)) }
+          : { ...activated, mcpSources: activated.mcpSources.map((src) => mcpLists.wrap(src)) }
+      const out: ActivatedConnectors =
+        warm === undefined || listed.mcpSources.length === 0
+          ? listed
+          : { ...listed, mcpSources: listed.mcpSources.map((src) => warm.wrap(d.id, src)) }
       for (const w of out.warnings) {
         // a connection that still needs sign in is a normal state the UI shows, not a server problem
         if (w.code !== 'connection-unavailable') warn(`connectors (${d.slug}): ${w.message}`)
@@ -1074,6 +1100,7 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
     definitions,
     rev: () => revision,
     prepare,
+    refreshMcpLists: (sessionId) => mcpLists.refresh(sessionId),
     invalidate: (agentId) => {
       // stale, not gone: `activated` keeps answering with the old activation until the next
       // `prepare` replaced it (a message that arrives meanwhile must still find its tools)

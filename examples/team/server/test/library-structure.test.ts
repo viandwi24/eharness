@@ -824,7 +824,10 @@ describe('pinned memory', () => {
     const src = await Bun.file(
       new URL('../src/infra/eh/connector-catalog.ts', import.meta.url),
     ).text()
-    expect(src).toContain('/rules.md`, `${r.path}/index.md`, `${r.path}/profile.md`')
+    // the three pins in this order, whatever the line wrapping of the source
+    expect(src.replace(/\s+/g, ' ')).toContain(
+      '`${r.path}/rules.md`, `${r.path}/index.md`, `${r.path}/profile.md`',
+    )
   })
 })
 

@@ -635,8 +635,7 @@ export interface RemindersApi {
 }
 
 export type ProactiveResult =
-  | { status: 'sent' | 'held' | 'silent'; message: string }
-  | { status: 'refused'; message: string }
+  { status: 'sent' | 'held' | 'silent'; message: string } | { status: 'refused'; message: string }
 
 export interface ProactiveApi {
   /**

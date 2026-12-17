@@ -117,13 +117,7 @@ export async function describeBrowser(deps: Deps): Promise<BrowserOverview> {
 // --- profiles ---------------------------------------------------------------------------------
 
 export type BrowserProfileState =
-  | 'missing'
-  | 'installing'
-  | 'ready'
-  | 'running'
-  | 'in-use'
-  | 'controlled'
-  | 'error'
+  'missing' | 'installing' | 'ready' | 'running' | 'in-use' | 'controlled' | 'error'
 
 export interface BrowserProfileView extends BrowserPublicProfileRecord {
   capabilities: BrowserCapabilitiesView | null

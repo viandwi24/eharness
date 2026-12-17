@@ -11,6 +11,10 @@ export const ALARM_KINDS = [
   'routine-paused',
   'approval-expired',
   'connection-broken',
+  /** A provider profile has been failing for longer than the limit (`providerDownMinutes`). */
+  'provider-down',
+  /** An agent's model calls failed N times in a row (`agentFailureAlarmCount`). */
+  'agent-failing',
   'system',
 ] as const
 export type AlarmKind = (typeof ALARM_KINDS)[number]
@@ -120,6 +124,47 @@ export function connectionBrokenText(input: {
       ? ''
       : ` Why: ${oneLine(input.message, 240)}`
   return `The connection "${input.label}" ${state}, so agents that use it cannot work with it.${why} Next: reconnect it on the Connectors page.`
+}
+
+export function providerDownText(input: {
+  profile: string
+  state: string
+  minutes: number
+  kindText: string
+  error: string
+  agents: readonly string[]
+  advice: string
+}): string {
+  const who =
+    input.agents.length === 0
+      ? ''
+      : ` Agents on it that cannot answer: ${input.agents.slice(0, 6).join(', ')}${input.agents.length > 6 ? ` and ${input.agents.length - 6} more` : ''}.`
+  return `The model provider profile "${input.profile}" is ${input.state}: its calls have failed for ${input.minutes} minutes (${input.kindText}: ${oneLine(input.error, 200)}).${who} Next: ${input.advice}. This clears by itself when calls work again.`
+}
+
+export function agentFailingText(input: {
+  agent: string
+  model: string
+  profile: string
+  count: number
+  error: string
+  advice: string
+}): string {
+  return `${input.agent} failed ${input.count} model calls in a row on ${input.model} (profile "${input.profile}"). Why: ${oneLine(input.error, 240)} Next: ${input.advice}. This clears by itself when a call succeeds.`
+}
+
+export function routineProviderPausedText(input: {
+  name: string
+  profile: string
+  kindText: string
+  advice: string
+  days: number
+}): string {
+  return `"${input.name}" is still paused (${input.days} day${input.days === 1 ? '' : 's'}): its provider profile "${input.profile}" failed (${input.kindText}). It resumes by itself once the profile works again. Next: ${input.advice}.`
+}
+
+export function routineResumedText(input: { name: string; profile: string }): string {
+  return `"${input.name}" was paused because its provider profile "${input.profile}" failed; the profile works again, so it resumed by itself.`
 }
 
 export function systemText(input: { step: string; error: string }): string {

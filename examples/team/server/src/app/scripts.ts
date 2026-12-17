@@ -40,8 +40,7 @@ import type { Deps, ScriptCheckResult, ScriptRunnerPort } from './ports.ts'
 
 /** Who acts: a person (the web owner) or an agent (its tool). */
 export type ScriptActor =
-  | { kind: 'person'; name: string }
-  | { kind: 'agent'; agentId: string; name: string }
+  { kind: 'person'; name: string } | { kind: 'agent'; agentId: string; name: string }
 
 export const WEB_OWNER: ScriptActor = { kind: 'person', name: 'web owner' }
 

@@ -7530,6 +7530,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/providers/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health of each provider profile
+         * @description Last success, last failure, failures in a row and a derived state per profile, from the outcome of real model calls. A profile that is suspected down is probed with a cheap models list (backoff 1 to 30 minutes). `agentIds` lists the agents whose calls go to the profile.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description One entry per profile */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ProviderHealthList"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/providers/profiles": {
         parameters: {
             query?: never;
@@ -21233,9 +21290,9 @@ export interface components {
             toolAccess: "auto" | "on-demand" | null;
             /** @description Assigned tasks (the work queue) this agent works on at the same time; further tasks wait as Queued and start when one ends. Default 1. The team-wide spawn cap (`GET /settings`) still applies. */
             taskConcurrency: number;
-            /** @description Own context limit in tokens; null = the full window of the agent's current model. Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two. */
+            /** @description Own context limit in tokens; null = the team default window (`GET /settings` `defaultContextWindow`, 160000 unless changed; the model's whole window when that is null). Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two. */
             contextWindow: number | null;
-            /** @description History is summarized when the context reaches this percent of the effective window. Default 80. */
+            /** @description History is summarized when the context reaches this percent of the effective window; an agent without a window of its own also stops at `summarizeAtTokens` of the settings. Default 65 (agents created before keep their stored number). */
             compactAtPercent: number;
             /**
              * @description How much the model thinks before it answers: `default` = the model's own setting, `none` = off, or a level. A level the current model does not take is sent as the nearest one it does (the model list says which: `thinking.levels`).
@@ -21296,9 +21353,9 @@ export interface components {
             toolAccess?: "auto" | "on-demand" | null;
             /** @description See `Agent.taskConcurrency`. Default 1. */
             taskConcurrency?: number;
-            /** @description See `Agent.contextWindow`; null = the model's window. Rejected when above the model's window. */
+            /** @description See `Agent.contextWindow`; null = the team default window. Rejected when above the model's window. */
             contextWindow?: number | null;
-            /** @description See `Agent.compactAtPercent`. Default 80. */
+            /** @description See `Agent.compactAtPercent`. Default 65. */
             compactAtPercent?: number;
             /**
              * @description See `Agent.thinking`. Default `default`.
@@ -21339,9 +21396,9 @@ export interface components {
             toolAccess?: "auto" | "on-demand" | null;
             /** @description See `Agent.taskConcurrency`. Default 1. */
             taskConcurrency?: number;
-            /** @description See `Agent.contextWindow`; null = the model's window. Rejected when above the model's window. */
+            /** @description See `Agent.contextWindow`; null = the team default window. Rejected when above the model's window. */
             contextWindow?: number | null;
-            /** @description See `Agent.compactAtPercent`. Default 80. */
+            /** @description See `Agent.compactAtPercent`. Default 65. */
             compactAtPercent?: number;
             /**
              * @description See `Agent.thinking`. Default `default`.
@@ -21664,7 +21721,7 @@ export interface components {
         Alarm: {
             id: string;
             /** @enum {string} */
-            kind: "run-failed" | "run-stuck" | "routine-paused" | "approval-expired" | "connection-broken" | "system";
+            kind: "run-failed" | "run-stuck" | "routine-paused" | "approval-expired" | "connection-broken" | "provider-down" | "agent-failing" | "system";
             /** @description What it is about: `program:<id>`, `routine:<id>`, `connection:<id>`, `system:<step>`. */
             subject: string;
             agentId: string | null;
@@ -22559,6 +22616,10 @@ export interface components {
             timezone: string;
             /** @description A program, routine or queued run with no activity for this many minutes is stopped through the Stop path and raises an alarm (Health, Needs attention). It is never run again by itself. Default 45. */
             stuckRunMinutes: number;
+            /** @description An agent whose model calls (chat, channel, heartbeat, any session) fail this many times in a row raises an alarm; it clears when a call succeeds. Default 5. */
+            agentFailureAlarmCount: number;
+            /** @description A provider profile whose calls have been failing for this many minutes raises an alarm; it clears when calls work again. Default 15. */
+            providerDownMinutes: number;
             /** @description Model of the Auto mode classifier. null = "Same as the agent": the model of the agent whose action is judged. The initial value is `TEAM_CLASSIFIER_MODEL` when set. */
             classifierModel: string | null;
             /** @description Provider profile of `classifierModel`; null = the workspace default profile. */
@@ -22567,8 +22628,32 @@ export interface components {
             searchModel: string | null;
             /** @description Provider profile of `searchModel` (an OpenRouter or AI Gateway profile); null = the workspace default profile, else the first that can search. */
             searchProfile: string | null;
+            /** @description Model of every heartbeat beat. null = the model of the agent that beats (the Settings page says so; there is no hidden fallback). */
+            heartbeatModel: string | null;
+            /** @description Provider profile of `heartbeatModel`; null = the workspace default profile. */
+            heartbeatProfile: string | null;
+            /** @description Model of the context summaries (compaction) of every session. null = the model of the agent whose session is summarized. */
+            compactionModel: string | null;
+            /** @description Provider profile of `compactionModel`; null = the workspace default profile. */
+            compactionProfile: string | null;
+            /** @description After quiet beats (skipped, or ran and found nothing) the heartbeat interval doubles up to this many minutes; any activity resets it. 0 = never back off. Default 240. */
+            heartbeatBackoffMaxMinutes: number;
+            /** @description Quiet beats in a row before the interval doubles. Default 3. */
+            heartbeatBackoffAfter: number;
+            /** @description The supervisor duty shows an unchanged item to a beat again only after this many hours. Default 72. */
+            supervisorReshowHours: number;
             /** @description Deprecated ceiling on every agent context window (tokens). null = none: the window follows each agent model. Initial value: `TEAM_CONTEXT_CAP`. */
             contextCap: number | null;
+            /** @description Context window (tokens) of an agent that sets none of its own, never above its model window. null = follow the model whole window. Default 160000. */
+            defaultContextWindow: number | null;
+            /** @description History of an agent without a window of its own is summarized at the lower of this many tokens and its percent of the window. null = the percent alone. Default 104000 (65 % of the default window). */
+            summarizeAtTokens: number | null;
+            /** @description Minutes the tool list of a remote MCP server is reused inside one chat before it is asked again; 0 = on every turn. Default 10. */
+            mcpListTtlMinutes: number;
+            /** @description The memory save before a summary is skipped when less than this many tokens are dropped, when nobody spoke in them, or when the agent already saved after the last person message. 0 = no size rule. Default 3000. */
+            memoryFlushMinTokens: number;
+            /** @description Model call log: a call whose request is larger than this many KB keeps metadata only. 0 = no limit (default). */
+            logBodyMaxKb: number;
             /** @description The working context window (tokens) of every heartbeat session, independent of the chat window of the agent and clamped to its model window. History is summarized early so each beat starts small. Default 64000. */
             heartbeatContextWindow: number;
             /** @description A custom connector is re-checked in the background when its last check is older than this (ms); 0 = on every listing; null = never. Default 60000. */
@@ -22748,11 +22833,25 @@ export interface components {
             /** @description IANA timezone. */
             timezone?: string;
             stuckRunMinutes?: number;
+            agentFailureAlarmCount?: number;
+            providerDownMinutes?: number;
             classifierModel?: string | null;
             classifierProfile?: string | null;
             searchModel?: string | null;
             searchProfile?: string | null;
+            heartbeatModel?: string | null;
+            heartbeatProfile?: string | null;
+            compactionModel?: string | null;
+            compactionProfile?: string | null;
+            heartbeatBackoffMaxMinutes?: number;
+            heartbeatBackoffAfter?: number;
+            supervisorReshowHours?: number;
             contextCap?: number | null;
+            defaultContextWindow?: number | null;
+            summarizeAtTokens?: number | null;
+            mcpListTtlMinutes?: number;
+            memoryFlushMinTokens?: number;
+            logBodyMaxKb?: number;
             heartbeatContextWindow?: number;
             connectorHealthTtlMs?: number | null;
             connectorProbeRetryMs?: number;
@@ -23477,6 +23576,30 @@ export interface components {
             } & {
                 [key: string]: unknown;
             })[];
+        };
+        ProviderHealthList: {
+            profiles: components["schemas"]["ProviderHealth"][];
+        };
+        ProviderHealth: {
+            profileId: string;
+            /**
+             * @description Derived from real model calls: `ok` after a success, `degraded` after 1-2 failures in a row, `down` after 3, `unknown` before any call.
+             * @enum {string}
+             */
+            state: "unknown" | "ok" | "degraded" | "down";
+            lastOkAt: number | null;
+            lastFailAt: number | null;
+            consecutiveFailures: number;
+            /** @description Short text of the last failure. */
+            lastError: string | null;
+            /** @enum {string|null} */
+            lastErrorKind: "connection" | "credits" | "auth" | "rate-limit" | "server" | null;
+            failingSince: number | null;
+            lastProbeAt: number | null;
+            /** @description When the next cheap probe (a models list) runs; null while the profile is fine. */
+            nextProbeAt: number | null;
+            /** @description Live agents whose model calls go to this profile. */
+            agentIds: string[];
         };
         ProviderProfileCreate: {
             /** @description A definition id of `GET /providers`. */

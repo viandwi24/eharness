@@ -33,6 +33,9 @@ import type { HeartbeatIntake } from '../heartbeat-plugin.ts'
 import { toolFactsOf } from '../order-tools.ts'
 import type { SessionGate } from '../permission-plugin.ts'
 
+/** Tools of the core that a beat always keeps (the structured final answer). */
+const CORE_TOOLS: ReadonlySet<string> = new Set(['final_answer'])
+
 export interface HeartbeatGateInput {
   agentId: string
   sessionId: string
@@ -42,9 +45,17 @@ export interface HeartbeatGateInput {
   channels?: (() => ChannelGateway | undefined) | undefined
 }
 
-export function createHeartbeatGate(
-  input: HeartbeatGateInput,
-): SessionGate & { rules: { allow: string[]; deny: string[] } } {
+export interface HeartbeatGate extends SessionGate {
+  rules: { allow: string[]; deny: string[] }
+  /**
+   * The lean toolset of a beat: of `toolNames`, only the tools the gate can ever let through now.
+   * Deterministic (the input order is kept) and stable while the orders do not change, so the
+   * tool list, the first block of the prompt-cache prefix, is the same on every beat.
+   */
+  visible(toolNames: readonly string[]): string[]
+}
+
+export function createHeartbeatGate(input: HeartbeatGateInput): HeartbeatGate {
   const { out } = input
   const deps = {
     connectors: input.connectors,
@@ -182,7 +193,52 @@ export function createHeartbeatGate(
   const memoryTools = [MEMORY_VIEW_TOOL, ...MEMORY_EDIT_TOOLS].filter(
     (t) => !out.rules.deny.includes(t),
   )
+  const plain = new Set<string>(
+    [...HEARTBEAT_ALLOWED, HEARTBEAT_POST_TOOL].filter((r) => !r.includes('(')),
+  )
+  const readRules = HEARTBEAT_ALLOWED.filter((r) => r.includes('('))
+  // a connector's read-only lookup is offered when the checklist or an order names its connector
+  // or the tool; with no mention a beat has no use for it (it can still be asked for by `needs`)
+  const lookupNeedles = new Map<string, string[]>(
+    lookups.map((name) => {
+      const origin = out.toolNameMap[name]
+      const label = deps.connectors.definitions.find((d) => d.id === origin?.connectorId)?.name
+      return [
+        name,
+        // the tool, its service prefix (`docs_lookup` -> `docs`), the connector id and its name
+        [name, name.split('_')[0], origin?.connectorId, label]
+          .filter((n): n is string => typeof n === 'string' && n.trim().length >= 3)
+          .map((n) => n.toLowerCase()),
+      ]
+    }),
+  )
+  const visible = (toolNames: readonly string[]): string[] => {
+    const text = (deps.heartbeat?.()?.references?.(def.id) ?? '').toLowerCase()
+    const granted = new Set(needTools(grants().needs, facts, out.rules))
+    const writable = grants().writes.length > 0
+    const fixing = deps.heartbeat?.()?.memoryFix(def.id) === true
+    return toolNames.filter((name) => {
+      if (plain.has(name)) return true
+      if (memoryTools.includes(name)) return name === MEMORY_VIEW_TOOL || fixing
+      if (fileWrites.includes(name) || name === 'delete_file') return writable
+      if (lookups.includes(name)) {
+        return (lookupNeedles.get(name) ?? []).some((n) => text.includes(n)) || granted.has(name)
+      }
+      if (candidates.includes(name)) return granted.has(name)
+      // a tool of the plugins or the core that no rule names (the structured answer, the output
+      // tool) stays; a connector tool no rule allows is never callable, so it is left out
+      if (!(name in out.toolNameMap)) return CORE_TOOLS.has(name)
+      return readRules.some((rule) =>
+        matchRule(
+          rule,
+          { toolName: name, input: { path: '/library/x', file_path: '/library/x' } },
+          { ...match, polarity: 'allow' },
+        ),
+      )
+    })
+  }
   return {
+    visible,
     rules: {
       allow: [
         ...HEARTBEAT_ALLOWED,

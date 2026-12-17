@@ -10,6 +10,8 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Kbd } from '#lib/components/ui/kbd/index.js';
 	import * as Tooltip from '#lib/components/ui/tooltip/index.js';
+	import { agentsOnUnhealthy, healthLine } from '#lib/providers/health.js';
+	import { providersStore } from '#lib/providers/store.svelte.js';
 	import { agentsStore } from '#lib/stores/agents.svelte.js';
 	import { openNewAgent } from '#lib/stores/dialogs.svelte.js';
 	import { formatTime, stripMarkdown } from '#lib/format.js';
@@ -28,7 +30,14 @@
 	);
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
-	onMount(() => void agentsStore.load());
+	onMount(() => {
+		void agentsStore.load();
+		// agents whose model profile is down are marked; the health is rechecked every minute
+		void providersStore.loadHealth();
+		const timer = setInterval(() => void providersStore.loadHealth(), 60_000);
+		return () => clearInterval(timer);
+	});
+	const unhealthy = $derived(agentsOnUnhealthy(providersStore.state.health));
 
 
 	function onKeydown(e: KeyboardEvent): void {
@@ -90,7 +99,16 @@
 				<AgentAvatar seed={a.id} color={a.color} size={36} label={a.name} />
 				<span class="min-w-0 flex-1">
 					<span class="flex items-baseline justify-between gap-2">
-						<span class="truncate text-sm font-medium">{a.name}</span>
+						<span class="flex min-w-0 items-center gap-1.5">
+							<span class="truncate text-sm font-medium">{a.name}</span>
+							{#if unhealthy.get(a.id)}
+								<span
+									class="size-2 shrink-0 rounded-full {unhealthy.get(a.id)?.state === 'down' ? 'bg-destructive' : 'bg-warning'}"
+									title="Model provider {healthLine(unhealthy.get(a.id)!)}"
+									data-testid="agent-provider-down"
+								></span>
+							{/if}
+						</span>
 						<span class="shrink-0 text-xs text-muted-foreground">{formatTime(act?.lastMessageAt)}</span>
 					</span>
 					<span class="flex items-center justify-between gap-2">

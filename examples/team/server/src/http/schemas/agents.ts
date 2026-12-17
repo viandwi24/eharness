@@ -42,11 +42,11 @@ export const AgentSchema = z
     }),
     contextWindow: z.number().int().min(16_000).nullable().openapi({
       description:
-        "Own context limit in tokens; null = the full window of the agent's current model. Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two.",
+        "Own context limit in tokens; null = the team default window (`GET /settings` `defaultContextWindow`, 160000 unless changed; the model's whole window when that is null). Never above the model's window (a larger value is rejected); when the model changes to a smaller window the effective window is the smaller of the two.",
     }),
     compactAtPercent: z.number().int().min(50).max(95).openapi({
       description:
-        'History is summarized when the context reaches this percent of the effective window. Default 80.',
+        'History is summarized when the context reaches this percent of the effective window; an agent without a window of its own also stops at `summarizeAtTokens` of the settings. Default 65 (agents created before keep their stored number).',
     }),
     thinking: z.enum(AGENT_THINKING).openapi({
       description:
@@ -99,10 +99,10 @@ export const AgentCreateSchema = z
     }),
     contextWindow: z.number().int().min(16_000).nullable().optional().openapi({
       description:
-        "See `Agent.contextWindow`; null = the model's window. Rejected when above the model's window.",
+        "See `Agent.contextWindow`; null = the team default window. Rejected when above the model's window.",
     }),
     compactAtPercent: z.number().int().min(50).max(95).optional().openapi({
-      description: 'See `Agent.compactAtPercent`. Default 80.',
+      description: 'See `Agent.compactAtPercent`. Default 65.',
     }),
     thinking: z.enum(AGENT_THINKING).optional().openapi({
       description: 'See `Agent.thinking`. Default `default`.',

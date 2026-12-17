@@ -110,6 +110,7 @@ import type {
   ProgramBudget,
   ProgramWarning,
 } from '../domain/programs.ts'
+import type { ProviderHealthRow, ProviderPause } from '../domain/provider-health.ts'
 import type {
   ModelView,
   ProfileCreate,
@@ -393,6 +394,8 @@ export interface TaskStore {
   getBySession(sessionId: string): Task | undefined
   /** The runs of a program (task sessions `program:<id>:<runAt>`), newest first. */
   ofProgram(programId: string, limit: number): Task[]
+  /** The newest `limit` runs of each of the programs in one query (a program with no run is absent). */
+  ofPrograms(programIds: readonly string[], limit: number): Map<string, Task[]>
   /** Tasks the agent runs (`owned`) and tasks it handed to others from its DM (`delegated`). */
   ofAgent(agentId: string, dmSessionId: string): { owned: Task[]; delegated: Task[] }
   /** Activity of every agent that has any, by agent id. */
@@ -884,6 +887,22 @@ export interface AlarmStore {
   markDelivered(ids: readonly string[], now: number): void
 }
 
+/** Provider health rows and the pauses that were caused by a failing provider. */
+export interface ProviderHealthStore {
+  get(profileId: string): ProviderHealthRow | undefined
+  list(): ProviderHealthRow[]
+  put(row: ProviderHealthRow): void
+  remove(profileId: string): void
+  /** Pauses not resumed yet, oldest first. */
+  openPauses(): ProviderPause[]
+  openPauseOf(routineId: string): ProviderPause | undefined
+  insertPause(p: Pick<ProviderPause, 'routineId' | 'profileId' | 'kind' | 'pausedAt'>): void
+  closePause(routineId: string, pausedAt: number, now: number): void
+  /** When the routine was last resumed after a provider pause; null: never. */
+  lastResumedAt(routineId: string): number | null
+  setReminded(routineId: string, pausedAt: number, day: string): void
+}
+
 /**
  * Where an alarm goes besides the Health page: a chat message to the owner (the channels'
  * proactive path). `unavailable` = no chat destination now; the bell is the fallback.
@@ -1108,6 +1127,13 @@ export interface ModePort {
 
 /** Read side of the model call log (written by the `activityLog` plugin). */
 export interface ModelCallStore {
+  /** The newest step calls of an agent (not aborted ones), newest first: the failure streak. */
+  recentSteps(
+    agentId: string,
+    limit: number,
+  ): Array<{ status: string; errorMessage: string | null; modelId: string; startedAt: number }>
+  /** Agents with a failed step call since `since` (the candidates of the failing-agent alarm). */
+  agentsWithStepErrorsSince(since: number): string[]
   list(query: ModelCallListQuery): ModelCallPage
   /** Buckets and totals of a range; `bucketMs` default fits the range in about 60 buckets. */
   stats(query: ModelCallFilter & { from: number; to: number; bucketMs?: number }): ModelCallStats
@@ -1374,6 +1400,8 @@ export interface ProvidersPort {
   defaultModelSource(profileId: string): 'env' | 'built-in'
   /** The built-in model of `web_search` on this profile; undefined when the profile cannot search. */
   searchModelOf(profileId: string): string | undefined
+  /** The profile agents without their own pick use; undefined when there is none. */
+  defaultProfileId(): string | undefined
 }
 
 /**
@@ -1833,6 +1861,8 @@ export interface Deps {
   threads: ThreadStore
   notifications: NotificationStore
   alarms: AlarmStore
+  /** Health of the provider profiles and the pauses a failing provider caused. */
+  providerHealth: ProviderHealthStore
   /** Owner delivery of alarms; absent: only the bell. */
   alarmPush?: AlarmPush
   /** Interrupts a stuck run (the same abort as the Stop button). */

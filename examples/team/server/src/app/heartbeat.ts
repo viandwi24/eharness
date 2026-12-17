@@ -14,10 +14,12 @@ import {
   activityLines,
   activityTotal,
   addTally,
+  BEAT_OWN_PREFIX,
   type BeatDecision,
   type BeatItem,
   type BeatRecord,
   type BeatTrigger,
+  backoffFactor,
   beatPrompt,
   boardLine,
   buildDigest,
@@ -43,6 +45,7 @@ import {
   MAX_POST_HISTORY_MS,
   noteLine,
   notesPath,
+  observationHash,
   observationKey,
   observe,
   type PromptOrder,
@@ -52,6 +55,7 @@ import {
   pruneFingerprints,
   pushBeat,
   type RequestText,
+  referencedPaths,
   splitNew,
   statusText,
   unchangedSince,
@@ -112,6 +116,69 @@ const HOUR = 3_600_000
 const STALE_BEAT_MS = 10 * 60_000
 /** The digest looks this far back when there was none before. */
 const FIRST_DIGEST_WINDOW_MS = 24 * HOUR
+
+/** Beats of a backed-off agent start a little early (the routine slot has jitter): this much is forgiven. */
+const BACKOFF_SLACK_MS = 60_000
+
+const formatGap = (ms: number): string =>
+  ms % HOUR === 0 ? `${ms / HOUR} h` : `${Math.round(ms / 60_000)} min`
+
+type ParsedLines = { plain: readonly string[]; active: readonly StandingOrder[] }
+
+/** The words of the live orders and the checklist, lowercase and capped: what the lean toolset matches connectors against. */
+function referencesOf(plain: readonly string[], active: readonly StandingOrder[]): string {
+  return [...plain, ...active.flatMap((o) => [o.text, ...o.refs, ...o.needs])]
+    .join('\n')
+    .toLowerCase()
+    .slice(0, 20_000)
+}
+
+/**
+ * Whether the checklist or an order asks the beat to fetch something no hash of ours can see: a
+ * `needs` tool group, a URL, or a line that names a connected service (a tracker, a CRM). Such a
+ * beat is paced by the backoff, not skipped as unchanged.
+ */
+async function looksOutside(deps: Deps, parsed: ParsedLines): Promise<boolean> {
+  if (parsed.active.some((o) => o.needs.length > 0 || o.refs.some((r) => /^https?:/i.test(r)))) {
+    return true
+  }
+  const text = [...parsed.plain, ...parsed.active.map((o) => o.text)].join('\n').toLowerCase()
+  if (/https?:\/\//.test(text)) return true
+  const services = (await deps.connectors.connections()).filter((c) => c.enabled && !c.builtin)
+  return services.some((c) =>
+    [c.label, c.definitionId].some((w) => w.trim().length >= 3 && text.includes(w.toLowerCase())),
+  )
+}
+
+/**
+ * The library files the checklist and the orders name, as `path@version` (a directory is every
+ * file under it). The beat's own notes and its ledgers are its own work: they are left out.
+ */
+function referencedFiles(
+  deps: Deps,
+  orders: readonly StandingOrder[],
+  plain: readonly string[],
+): string[] {
+  const own = orders.flatMap((o) => (o.ledger === undefined ? [] : [o.ledger]))
+  const paths = referencedPaths([
+    ...plain,
+    ...orders.filter((o) => o.active).flatMap((o) => [o.text, ...o.refs]),
+  ])
+  const out: string[] = []
+  for (const path of paths) {
+    if (
+      path.startsWith(BEAT_OWN_PREFIX) ||
+      own.some((l) => path === l || path.startsWith(`${l}/`))
+    ) {
+      continue
+    }
+    for (const f of deps.library.list({ prefix: path, limit: 200 })) {
+      if (f.path.startsWith(BEAT_OWN_PREFIX) || own.includes(f.path)) continue
+      out.push(`${f.path}@${f.version}`)
+    }
+  }
+  return out
+}
 
 const lead = (deps: Deps) => deps.agents.list().find((a) => a.role === 'lead')
 
@@ -481,30 +548,75 @@ async function collectRequests(deps: Deps, now: number): Promise<RequestText[]> 
   return out.filter((r) => r.at <= now)
 }
 
+/** What the server watches: the findings, and a digest of the state they come from (the skip check hashes it). */
+export interface Observation {
+  findings: Finding[]
+  /** Tasks, programs, decisions and connections in one short text: it changes when any of them does. */
+  state: string
+}
+
+/**
+ * One observation per beat: `beginBeat` takes it and the `team_status` calls of that beat read the
+ * same one (the beat ends, `endBeat`, and the next beat takes a new one). Keyed by the port object
+ * so two servers in one process do not meet.
+ */
+const beatObservations = new WeakMap<object, Map<string, Promise<Observation>>>()
+
+function holdObservation(deps: Deps, agentId: string, now: number): Promise<Observation> {
+  let byAgent = beatObservations.get(deps.heartbeat)
+  if (byAgent === undefined) {
+    byAgent = new Map()
+    beatObservations.set(deps.heartbeat, byAgent)
+  }
+  const held = observeTeamFull(deps, now)
+  byAgent.set(agentId, held)
+  held.catch(() => byAgent.delete(agentId))
+  return held
+}
+
+/** The beat of `agentId` is over: its observation is not reused. */
+function endBeatObservation(deps: Deps, agentId: string): void {
+  beatObservations.get(deps.heartbeat)?.delete(agentId)
+}
+
 /** Everything the server watches, as findings (including the ones already reported). */
 export async function observeTeam(deps: Deps, now: number): Promise<Finding[]> {
+  return (await observeTeamFull(deps, now)).findings
+}
+
+async function observeTeamFull(deps: Deps, now: number): Promise<Observation> {
   const tasks = deps.tasks.list({ limit: 300 })
-  const programs = deps.programs.list({}).map((program) => {
-    const routine = deps.routines.getByProgram(program.id)
+  const routines = deps.routines.list({})
+  const programList = deps.programs.list({})
+  // one query per table, not one per program
+  const routineOf = new Map<string, (typeof routines)[number]>()
+  for (const r of routines) if (r.programId != null) routineOf.set(r.programId, r)
+  const runsOf = deps.tasks.ofPrograms(
+    programList.map((p) => p.id),
+    3,
+  )
+  const programs = programList.map((program) => {
+    const routine = routineOf.get(program.id)
     return {
       program,
       trigger:
         routine === undefined
           ? null
           : { status: routine.status, pausedReason: routine.pausedReason },
-      runs: deps.tasks.ofProgram(program.id, 3),
+      runs: runsOf.get(program.id) ?? [],
     }
   })
   const proposals = deps.decisions.list({ status: 'open', kind: 'proposal', limit: 50 })
   const budget = await deps.heartbeat.budget()
   const connections = (await deps.connectors.connections()).filter((c) => c.enabled)
-  return observe({
+  const decisions = deps.decisions.list({ status: 'open', limit: 100 })
+  const findings = observe({
     now,
     tasks,
-    decisions: deps.decisions.list({ status: 'open', limit: 100 }),
+    decisions,
     waitingSessions: sessionsWithOpenDecision(deps),
     programs,
-    routines: deps.routines.list({}),
+    routines,
     connections: connections.map((c) => ({
       id: c.id,
       label: c.label,
@@ -514,12 +626,31 @@ export async function observeTeam(deps: Deps, now: number): Promise<Finding[]> {
     budget,
     requests: await collectRequests(deps, now),
     existing: [
-      ...deps.programs.list({}).flatMap((p) => [p.name, p.brief]),
+      ...programList.flatMap((p) => [p.name, p.brief]),
       ...proposals.flatMap((d) =>
         d.kind === 'proposal' ? [d.payload.program.name, d.payload.program.brief] : [],
       ),
     ],
   })
+  // the state the findings do not show: a task that finished, a program that ran, a decision
+  // that was answered. Times that move on their own (last activity) are left out on purpose.
+  const recent = now - 2 * DAY_MS
+  const state = JSON.stringify([
+    tasks
+      .filter((t) => t.endedAt === null || t.endedAt > recent)
+      .map((t) => [t.id, t.status, t.pendingKind ?? ''])
+      .sort(),
+    programs.map((p) => [
+      p.program.id,
+      p.program.status,
+      p.trigger?.status ?? '',
+      p.runs[0]?.id ?? '',
+      p.runs[0]?.status ?? '',
+    ]),
+    decisions.map((d) => d.id).sort(),
+    connections.map((c) => [c.id, c.status]),
+  ])
+  return { findings, state }
 }
 
 /**
@@ -531,7 +662,9 @@ export async function teamStatus(
   agentId: string,
   now = deps.clock.now(),
 ): Promise<{ text: string; findings: Finding[] }> {
-  const all = await observeTeam(deps, now)
+  // inside a beat the observation `beginBeat` took is the one the model reads
+  const held = beatObservations.get(deps.heartbeat)?.get(agentId)
+  const all = held === undefined ? await observeTeam(deps, now) : (await held).findings
   const state = deps.heartbeat.store.state(agentId)
   const { fresh } = splitNew(all, state.fingerprints, now)
   // a suggestion is made once: remember it as soon as the model has read it
@@ -834,45 +967,80 @@ export async function beginBeat(
   const grants = grantsFor(deps, agent.id, parsed.orders, at)
   const weekly =
     trigger === 'schedule' ? await weeklyReview(deps, agent, parsed.orders, at) : undefined
-  // the deterministic pre-check: the same orders and checklist as the beat that last ran, no new
-  // chat messages, no finding it was not shown, nothing the model must fetch from outside, no
-  // supervisor finding and no weekly review = a model call could not learn anything
+  // the deterministic pre-check, on one observation of the team taken for this whole beat (the
+  // model's `team_status` reads the same one). A model call could not learn anything when: the same
+  // orders and checklist as the beat that last ran, no new chat message, no finding it was not
+  // shown, the same tasks, programs, decisions and referenced files, no supervisor finding, no
+  // weekly review, no deadline due and nothing to fetch from outside.
   const sinceLast = state.last?.at
-  const lookOutside =
-    parsed.plain.length > 0 ||
-    parsed.active.some(
-      (o) => o.needs.length > 0 || (o.kind === 'deadline' && o.due !== undefined && o.due <= at),
-    )
-  if (
-    trigger === 'schedule' &&
-    sinceLast !== undefined &&
-    !lookOutside &&
-    weekly === undefined &&
-    (supervision === undefined || supervision.items.length === 0)
-  ) {
-    const findings = splitNew(await observeTeam(deps, at), state.fingerprints, at).fresh.map(
-      (f) => f.fingerprint,
-    )
+  const seenKey = observationKey({ orders: parsed.orders, plain: parsed.plain })
+  const observation = trigger === 'deadline' ? undefined : await holdObservation(deps, agent.id, at)
+  const seenFindings =
+    observation === undefined
+      ? (state.seen?.findings ?? [])
+      : splitNew(observation.findings, state.fingerprints, at).fresh.map((f) => f.fingerprint)
+  const noItems = supervision === undefined || supervision.items.length === 0
+  const deadlineDue = parsed.active.some(
+    (o) => o.kind === 'deadline' && o.due !== undefined && o.due <= at,
+  )
+  const hash =
+    observation === undefined
+      ? state.observed
+      : observationHash({
+          state: observation.state,
+          files: referencedFiles(deps, parsed.orders, parsed.plain),
+        })
+  // a beat that runs although nothing changed (a lookup outside, a gap that has passed) keeps its
+  // quiet count; any other beat starts from activity
+  let quietRun = false
+  if (trigger === 'schedule' && sinceLast !== undefined && observation !== undefined) {
     const newMessages = activityTotal(await activityOf(deps, agent.id, sinceLast, at))
-    const key = observationKey({ orders: parsed.orders, plain: parsed.plain })
-    if (unchangedSince(state.seen, { key, findings, newMessages })) {
+    const nothingNew = unchangedSince(state.seen, {
+      key: seenKey,
+      findings: seenFindings,
+      newMessages,
+    })
+    const quiet = (reason: string): BeatPlan => {
       if (supervision?.deep === true) markDeepDone(deps, agent.id, at)
       clearSupervision(deps, agent.id, at)
+      endBeatObservation(deps, agent.id)
       deps.heartbeat.store.updateState(
         agent.id,
-        (s) => ({ ...s, tally: addTally(s.tally, at, { unchanged: 1 }) }),
+        (s) => ({
+          ...s,
+          quiet: (s.quiet ?? 0) + 1,
+          tally: addTally(s.tally, at, { unchanged: 1 }),
+        }),
         at,
       )
-      return skip('nothing new since the last beat')
+      return skip(reason)
+    }
+    if (nothingNew && noItems && weekly === undefined && !deadlineDue) {
+      // back off: after quiet beats the next model call waits for a longer gap, until something
+      // happens (a message, a finding, an edit of the checklist) or the gap has passed
+      const setting = deps.settings.get()
+      const factor = backoffFactor({
+        quiet: state.quiet ?? 0,
+        after: setting.heartbeatBackoffAfter,
+        everyMinutes: config.everyMinutes,
+        maxMinutes: setting.heartbeatBackoffMaxMinutes,
+      })
+      const gap = factor * config.everyMinutes * 60_000
+      if (factor > 1 && at - sinceLast < gap - BACKOFF_SLACK_MS) {
+        return quiet(
+          `backing off: ${state.quiet ?? 0} quiet beats in a row, checking every ${formatGap(gap)} until something changes`,
+        )
+      }
+      if (
+        state.observed !== undefined &&
+        state.observed === hash &&
+        !(await looksOutside(deps, parsed))
+      ) {
+        return quiet('nothing new since the last beat')
+      }
+      quietRun = state.observed !== undefined && state.observed === hash
     }
   }
-  const seenKey = observationKey({ orders: parsed.orders, plain: parsed.plain })
-  const seenFindings =
-    trigger === 'deadline'
-      ? (state.seen?.findings ?? [])
-      : splitNew(await observeTeam(deps, at), state.fingerprints, at).fresh.map(
-          (f) => f.fingerprint,
-        )
   // the gate of this beat: it may send only to the chats of the active orders
   const chats = new Map<string, OrderDestination>()
   for (const o of parsed.active)
@@ -887,6 +1055,9 @@ export async function beginBeat(
         trigger === 'deadline'
           ? (s.seen ?? { key: seenKey, findings: [] })
           : { key: seenKey, findings: seenFindings },
+      ...(hash === undefined ? {} : { observed: hash }),
+      quiet: quietRun ? (s.quiet ?? 0) : 0,
+      references: referencesOf(parsed.plain, parsed.active),
       tally: addTally(s.tally, at, { ran: 1 }),
       window: { since, trigger },
       allowed: [...chats.values()],
@@ -990,6 +1161,7 @@ export const FAILING_BEATS_ALERT = 3
 /** The turn of a beat ended: record it, queue what is new for the digest, interrupt for urgent. */
 export async function finishBeat(deps: Deps, end: BeatEnd): Promise<BeatRecord | undefined> {
   const { agentId, at } = end
+  endBeatObservation(deps, agentId)
   const parsed = end.stop === 'complete' ? parseBeatResult(end.output) : undefined
   let fresh: BeatItem[] = []
   let duplicates = 0
@@ -1054,6 +1226,10 @@ export async function finishBeat(deps: Deps, end: BeatEnd): Promise<BeatRecord |
           ...Object.fromEntries(fresh.map((i) => [i.fingerprint, at])),
         },
         tally: addTally(s.tally, at, { items: fresh.length }),
+        // quiet beats in a row: a beat that found nothing counts, anything else starts over
+        quiet: status === 'ok' ? (s.quiet ?? 0) + 1 : 0,
+        // a beat that failed saw nothing: the next one must look again, not skip as unchanged
+        ...(status === 'failed' ? { seen: undefined, observed: undefined } : {}),
         beats,
       }
     },
@@ -1236,10 +1412,13 @@ export type { HeartbeatState }
 
 /** Close a beat that is still `running` and will not end by itself (it never started). */
 export function abandonBeat(deps: Deps, agentId: string, reason: string, at: number): void {
+  endBeatObservation(deps, agentId)
   deps.heartbeat.store.updateState(
     agentId,
     (s) => ({
       ...s,
+      seen: undefined,
+      observed: undefined,
       beats: s.beats.map((b) =>
         b.status === 'running' ? { ...b, status: 'failed' as const, endedAt: at, reason } : b,
       ),

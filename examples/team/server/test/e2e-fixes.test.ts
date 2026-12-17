@@ -568,7 +568,10 @@ describe('D18: a beat follows the checklist into connected services (reads only)
       await server.heartbeats.heartbeat(lead?.id as string, { slot: Date.now() + 1 })
       await server.heartbeats.idle()
       expect(mcp.seen.calls).toEqual(['lookup'])
-      expect(JSON.stringify(models.lead?.prompts.at(-1))).toContain('Not available in a heartbeat')
+      // a write of a connector is not even offered to a beat (lean toolset); the gate refuses the rest
+      expect(JSON.stringify(models.lead?.prompts.at(-1))).toMatch(
+        /Not available in a heartbeat|unavailable tool 'docs_create_note'/,
+      )
     } finally {
       mcp.server.stop(true)
     }

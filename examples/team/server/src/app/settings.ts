@@ -30,12 +30,18 @@ export function getSettings(deps: Deps): WorkspaceSettings & { updatedAt: number
   const s = deps.settings.get()
   const classifier = splitPick(deps, s.classifierProfile, s.classifierModel)
   const search = splitPick(deps, s.searchProfile, s.searchModel)
+  const heartbeat = splitPick(deps, s.heartbeatProfile, s.heartbeatModel)
+  const compaction = splitPick(deps, s.compactionProfile, s.compactionModel)
   return {
     ...s,
     classifierProfile: classifier.profile,
     classifierModel: classifier.model,
     searchProfile: search.profile,
     searchModel: search.model,
+    heartbeatProfile: heartbeat.profile,
+    heartbeatModel: heartbeat.model,
+    compactionProfile: compaction.profile,
+    compactionModel: compaction.model,
   }
 }
 
@@ -66,6 +72,8 @@ export function patchSettings(
   for (const [profileKey, modelKey] of [
     ['classifierProfile', 'classifierModel'],
     ['searchProfile', 'searchModel'],
+    ['heartbeatProfile', 'heartbeatModel'],
+    ['compactionProfile', 'compactionModel'],
   ] as const) {
     if (clean[profileKey] === undefined && clean[modelKey] === undefined) continue
     const known = deps.providers.profileIds()

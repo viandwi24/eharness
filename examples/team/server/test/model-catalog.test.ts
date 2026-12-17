@@ -73,7 +73,7 @@ describe('working window', () => {
     const patched = await server.app.request('/agents/researcher', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ contextWindow: 128_000 }),
+      body: JSON.stringify({ contextWindow: 128_000, compactAtPercent: 80 }),
     })
     expect(patched.status).toBe(200)
     await (

@@ -21,7 +21,6 @@ import {
   memoryChangeOf,
   pruneSupervisor,
   retryVerdict,
-  SUPERVISOR_SEEN_MS,
   SUPERVISOR_TITLE_PREFIX,
   type SupervisorItem,
   type SupervisorPrompt,
@@ -150,9 +149,11 @@ export async function supervise(deps: Deps, agentId: string, now: number): Promi
     finding: f,
   }))
 
+  // an unchanged item is shown to a beat again only after this long (Settings, default 72 hours)
+  const reshowMs = deps.settings.get().supervisorReshowHours * 3_600_000
   const fresh = (i: SupervisorItem): boolean => {
     const at = state.seen[i.fingerprint]
-    return at === undefined || now - at >= SUPERVISOR_SEEN_MS
+    return at === undefined || now - at >= reshowMs
   }
   const all = [
     ...observed.filter(fresh),

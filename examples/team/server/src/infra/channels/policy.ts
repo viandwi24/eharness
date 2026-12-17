@@ -367,8 +367,7 @@ export const isOnlyEmoji = (text: string): boolean =>
 const ANSWER_EMOJI = /^(👍|✅|👌|❌|👎|🚫)$/u
 
 export type WakeDecision =
-  | { action: 'wake'; reason: string }
-  | { action: 'observe'; reason: string }
+  { action: 'wake'; reason: string } | { action: 'observe'; reason: string }
 
 /** What `decideWake` looks at of a message. */
 export interface Addressable {

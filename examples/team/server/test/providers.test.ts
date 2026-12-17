@@ -633,9 +633,9 @@ describe('agents on store profiles', () => {
       profileId: 'or-work',
       contextWindow: 1_000_000,
     })
-    // the window follows the model (no cap by default): a 1 M-token model works in 1 M tokens
-    // (an agent can set a smaller limit of its own)
-    expect(stats.context.window).toBe(1_000_000)
+    // an agent without a window of its own works in the team default (160K), not in the 1 M the
+    // model offers (an agent can set a larger limit of its own)
+    expect(stats.context.window).toBe(160_000)
   })
 
   test('the model object of the manager is priced by the manager catalog', async () => {

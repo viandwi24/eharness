@@ -363,6 +363,8 @@ export interface HeartbeatState {
    * tool groups (`needs`), the ledger paths it may write, and the sessions the orders name.
    */
   grants?: { needs: string[]; writes: string[]; sessions: string[] }
+  /** Lowercase words of the live orders and the checklist of the running beat (the lean toolset reads it). */
+  references?: string
   /** What the running beat may read of the chats and where it may carry it (`readScopeOf`). */
   reads?: ReadScope
   /** The live orders of the running beat as the post check sees them (`privateOrderRefusal`). */
@@ -387,6 +389,16 @@ export interface HeartbeatState {
    * is skipped without a model call (`unchangedSince`).
    */
   seen?: { key: string; findings: string[] }
+  /**
+   * The hash of everything a beat is shown (`observationHash`) as of the last beat that ran. A beat
+   * that would see the same, with no deadline due and nothing to look up outside, is skipped.
+   */
+  observed?: string
+  /**
+   * Quiet beats in a row: skipped for nothing new, or ran and found nothing. Every `after`
+   * quiet beats the interval doubles (`backoffFactor`); activity, a finding or a failure resets it.
+   */
+  quiet?: number
   /** Beats per UTC day (`YYYY-MM-DD`, the last two weeks): what the Heartbeat tab sums for the week. */
   tally?: Record<string, BeatTally>
 }
@@ -464,13 +476,60 @@ export function observationKey(input: {
     input.orders.filter((o) => o.active).map((o) => [o.id, o.kind, o.text]),
     input.plain,
   ])
-  // FNV-1a: a key, not a secret
+  return hashText(text)
+}
+
+/** FNV-1a: a short key, not a secret. */
+export function hashText(text: string): string {
   let h = 0x811c9dc5
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i)
     h = Math.imul(h, 0x01000193) >>> 0
   }
   return `${h.toString(16)}:${text.length}`
+}
+
+/**
+ * How many intervals apart beats are while nothing happens: x2 every `after` quiet beats, never
+ * past `maxMinutes` (0, or not above the interval, = no backoff). 1 = the normal interval.
+ */
+export function backoffFactor(input: {
+  quiet: number
+  after: number
+  everyMinutes: number
+  maxMinutes: number
+}): number {
+  const { quiet, after, everyMinutes, maxMinutes } = input
+  if (maxMinutes <= everyMinutes || after < 1 || quiet < after) return 1
+  const steps = Math.floor(quiet / after)
+  const cap = Math.floor(maxMinutes / everyMinutes)
+  return Math.max(1, Math.min(2 ** Math.min(steps, 20), cap))
+}
+
+/** Library paths (`/library/...`) a checklist or an order names: the files a beat is asked to look at. */
+export function referencedPaths(texts: readonly string[]): string[] {
+  const found = new Set<string>()
+  for (const text of texts) {
+    for (const m of text.matchAll(/\/library\/[^\s`'"()<>\[\]{},;|]+/g)) {
+      const path = m[0].replace(/[.:!?*]+$/, '')
+      if (path.length > '/library/'.length) found.add(path)
+    }
+  }
+  return [...found].sort()
+}
+
+/** The files a beat writes itself (its own notes) never count as something new for the next beat. */
+export const BEAT_OWN_PREFIX = '/library/notes/heartbeat/'
+
+/**
+ * The hash of the state a beat looks at beyond its checklist, findings and chat messages (those
+ * are `unchangedSince`): tasks, programs, decisions and connections as `observeTeam` digests them,
+ * and the version of every library file the checklist names. Equal to the hash of the last beat
+ * that ran, with nothing new in `unchangedSince` and no deadline due = a model call could not
+ * learn anything.
+ */
+export function observationHash(input: { state: string; files: readonly string[] }): string {
+  return hashText(JSON.stringify([input.state, [...input.files].sort()]))
 }
 
 export const EMPTY_HEARTBEAT_STATE: HeartbeatState = { fingerprints: {}, beats: [] }

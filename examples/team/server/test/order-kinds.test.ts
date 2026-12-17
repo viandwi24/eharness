@@ -680,8 +680,10 @@ describe('the gate follows the orders', () => {
     await i.server.heartbeats.idle()
     await until('the beat', () => i.model.calls.length >= 3)
     const text = await sessionText(i)
-    expect(text).toContain('Not available in a heartbeat: web_fetch')
-    expect(text).toContain('No standing order of an owner or an admin names a ledger')
+    expect(text).toMatch(/Not available in a heartbeat: web_fetch|unavailable tool 'web_fetch'/)
+    expect(text).toMatch(
+      /No standing order of an owner or an admin names a ledger|unavailable tool 'write_file'/,
+    )
     expect(await i.server.deps.library.read(path)).toBeUndefined()
   })
 })

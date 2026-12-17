@@ -47,6 +47,7 @@ import { telegramConnector } from '../telegram/connector.ts'
 import { telegramUserConnector, type UserConnectorOptions } from '../telegram-user/connector.ts'
 import { DECISION_TOOLS, PROGRAM_NOTE_TOOL } from './decisions-plugin.ts'
 import { type LibraryChange, libraryFs, TOOL_MEDIA_DIR } from './library-fs.ts'
+import { gateMemoryFlush } from './memory-flush-gate.ts'
 import { PERSONA_TOOLS } from './persona-plugin.ts'
 import type { ModelConfig } from './provider.ts'
 import { WORK_QUEUE_TOOLS } from './work-queue-plugin.ts'
@@ -136,6 +137,13 @@ export interface CatalogHooks {
    * Files & Sandbox connector then leaves `code()` to the remote connector (one `run_python`).
    */
   remoteRun?: () => boolean
+  /**
+   * Whether the memory of an agent may be written in a session. A heartbeat session may not (its
+   * gate refuses every memory edit but the supervisor's fix of its own memory), so memory roots
+   * are read-only there and the pre-compaction memory flush, a model call that can only be
+   * refused, is not made when a beat is summarized. Absent = writable as the roots say.
+   */
+  memoryWritable?: (sessionId: string, agentSlug: string) => boolean
 }
 
 export interface CatalogOptions {
@@ -162,6 +170,8 @@ export interface CatalogOptions {
   worksRoot?: () => string
   /** The company folder setting (null = built-in folders), read when a memory plugin is built. */
   companyRoot?: () => string | null
+  /** Tokens below which a dropped stretch gets no pre-summary memory flush (0 = no size rule). */
+  memoryFlushMinTokens?: () => number
 }
 
 /** Connection label of the two memory scopes, as people and the model read them. */
@@ -542,25 +552,39 @@ export function createConnectorDefinitions(options: CatalogOptions): AnyConnecto
     memory: {
       paths: { workspace: WORKSPACE_MEMORY, agent: agentMemory },
       plugin: (roots) =>
-        memory({
-          // the shared workspace memory is not offered any more (the library replaces it, P55);
-          // agents keep their own memory
-          roots: () =>
-            roots
-              .filter((r) => r.path !== WORKSPACE_MEMORY)
-              .map(({ path, write, label }) => ({ path, write, label })),
-          // rules and index; an older agent's profile.md stays pinned while it exists (a
-          // reorganization merges it into rules.md and the pin then finds nothing)
-          pinned: () =>
-            roots
-              .filter((r) => r.path !== WORKSPACE_MEMORY)
-              .flatMap((r) => [`${r.path}/rules.md`, `${r.path}/index.md`, `${r.path}/profile.md`]),
-          protocol: teamMemoryProtocol(
-            options.worksRoot?.() ?? WORKS_ROOT_DEFAULT,
-            options.companyRoot?.() ?? null,
-          ),
-          flushOnCompaction: true,
-        }),
+        gateMemoryFlush(
+          memory({
+            // the shared workspace memory is not offered any more (the library replaces it, P55);
+            // agents keep their own memory
+            roots: (ctx) =>
+              roots
+                .filter((r) => r.path !== WORKSPACE_MEMORY)
+                .map(({ path, write, label }) => ({
+                  path,
+                  write:
+                    write && options.hooks.memoryWritable?.(ctx.session.id, ctx.agent.id) !== false,
+                  label,
+                })),
+            // rules and index; an older agent's profile.md stays pinned while it exists (a
+            // reorganization merges it into rules.md and the pin then finds nothing)
+            pinned: () =>
+              roots
+                .filter((r) => r.path !== WORKSPACE_MEMORY)
+                .flatMap((r) => [
+                  `${r.path}/rules.md`,
+                  `${r.path}/index.md`,
+                  `${r.path}/profile.md`,
+                ]),
+            protocol: teamMemoryProtocol(
+              options.worksRoot?.() ?? WORKS_ROOT_DEFAULT,
+              options.companyRoot?.() ?? null,
+            ),
+            flushOnCompaction: true,
+          }),
+          {
+            minTokens: () => options.memoryFlushMinTokens?.() ?? 3000,
+          },
+        ),
     },
     planning: { plugin: () => todos() },
     web: {

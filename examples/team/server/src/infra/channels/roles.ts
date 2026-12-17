@@ -141,12 +141,7 @@ export const roleLabel = (role: Role): string => role
 
 /** Where a role came from (shown in the header and the People tab). */
 export type RoleSource =
-  | 'directory'
-  | 'linked-admin'
-  | 'linked-member'
-  | 'anonymous'
-  | 'bot'
-  | 'default'
+  'directory' | 'linked-admin' | 'linked-member' | 'anonymous' | 'bot' | 'default'
 
 export interface RoleResolution {
   role: Role
