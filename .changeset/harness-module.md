@@ -1,0 +1,5 @@
+---
+"eharness": minor
+---
+
+feat(harness): new subpath `eharness/harness` (Draft) to hand a task to an external agent runtime such as Claude Code, Codex or Antigravity. It has runtime definitions (`defineHarnessRuntime`, `builtinHarnessRuntimes` with pure environment and config-file builders: isolated config dir, auto-update and telemetry off, no parent environment), harness profiles over `eharness/providers` (`harnessProfileSchema`, sealed secrets kept on `{ keep: true }`, `full` access only with a sandbox or an explicit opt-out), `createHarnessManager` (`put`, `check`, `run`; a run that cannot start is a failed result, never a throw), the driver port and events (`collectHarnessRun`, `harnessEventsToUIChunks` onto stock AI SDK UI chunks) and the `harnessWorker()` plugin (a `delegate_to_<profile>` tool per enabled profile with progress, a stored resume handle, usage charged to the turn and a personal-login guard). `eharness/testing` gains `harnessDriverConformance`, `fakeHarnessDriver` and `fakeInstallRegistry`. Spec 37, ADR-0075.

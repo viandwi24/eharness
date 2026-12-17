@@ -9,6 +9,12 @@
  */
 
 export {
+  type FakeHarnessDriver,
+  type FakeHarnessDriverOptions,
+  fakeHarnessDriver,
+  fakeInstallRegistry,
+} from '../harness/test-kit.ts'
+export {
   type ActivityStoreConformanceOptions,
   type ActivityStoreUnderTest,
   activityStoreConformance,
@@ -50,6 +56,10 @@ export {
   fileSystemConformance,
 } from './file-system.conformance.ts'
 export { handoffStoreConformance } from './handoff.conformance.ts'
+export {
+  type HarnessDriverConformanceOptions,
+  harnessDriverConformance,
+} from './harness.conformance.ts'
 export {
   type HttpConformanceOptions,
   type HttpUnderTest,

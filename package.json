@@ -95,6 +95,8 @@
     "./group": "./dist/group/index.js",
     "./guard": "./dist/guard/index.js",
     "./handoff": "./dist/handoff/index.js",
+    "./harness": "./dist/harness/index.js",
+    "./harness/node": "./dist/harness/node.js",
     "./http": "./dist/http/index.js",
     "./identity": "./dist/identity/index.js",
     "./limits": "./dist/limits/index.js",

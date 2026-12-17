@@ -35,6 +35,8 @@ export default defineConfig({
     'codes/index': 'src/codes/index.ts',
     'browser/index': 'src/browser/index.ts',
     'browser/node': 'src/browser/node.ts',
+    'harness/index': 'src/harness/index.ts',
+    'harness/node': 'src/harness/node.ts',
     'sqlite/index': 'src/sqlite/index.ts',
     'sqlite/bun': 'src/sqlite/bun.ts',
     'sqlite/node': 'src/sqlite/node.ts',

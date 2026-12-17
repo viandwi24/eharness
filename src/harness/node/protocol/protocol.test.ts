@@ -1,0 +1,686 @@
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { collectHarnessRun } from '../../events.ts'
+import type { HarnessDriverInput, HarnessEvent, HarnessProfileSettings } from '../../types.ts'
+import { antigravityProtocol, claudeCodeProtocol, codexProtocol, protocolFor } from './index.ts'
+import type { HarnessEndInfo, HarnessProtocol } from './types.ts'
+
+const FIXTURES = join(import.meta.dir, '..', '__fixtures__')
+const fixture = (runtime: string, version: string, name: string): string[] =>
+  readFileSync(join(FIXTURES, runtime, version, `${name}.jsonl`), 'utf8')
+    .split('\n')
+    .filter((l) => l.trim() !== '')
+
+const endInfo = (over: Partial<HarnessEndInfo> = {}): HarnessEndInfo => ({
+  exitCode: 0,
+  signal: null,
+  stderrTail: '',
+  interrupted: false,
+  timedOut: false,
+  ...over,
+})
+
+function parse(
+  protocol: HarnessProtocol,
+  lines: string[],
+  info: Partial<HarnessEndInfo> = {},
+): HarnessEvent[] {
+  const parser = protocol.createParser()
+  const events: HarnessEvent[] = []
+  for (const line of lines) events.push(...parser.line(line))
+  events.push(...parser.end(endInfo(info)))
+  return events
+}
+const types = (events: HarnessEvent[]): string[] => events.map((e) => e.type)
+const finishes = (events: HarnessEvent[]): HarnessEvent[] =>
+  events.filter((e) => e.type === 'finish')
+const textOf = (events: HarnessEvent[]): string =>
+  events.flatMap((e) => (e.type === 'text' ? [e.delta] : [])).join('')
+
+const settings = (over: Partial<HarnessProfileSettings> = {}): HarnessProfileSettings => ({
+  version: 'system',
+  authMethod: 'api-key',
+  permissionMode: 'read-only',
+  sandbox: 'none',
+  timeoutMs: 1000,
+  idleTimeoutMs: 1000,
+  ...over,
+})
+const input = (
+  over: Partial<HarnessDriverInput> = {},
+  s: Partial<HarnessProfileSettings> = {},
+): HarnessDriverInput => ({
+  prompt: 'do the thing',
+  cwd: '/work',
+  binaryPath: '/bin/x',
+  env: {},
+  profileDir: '/p',
+  configFiles: [],
+  settings: settings({ apiKey: 'sk-secret-123456', oauthToken: 'tok-secret-654321', ...s }),
+  ...over,
+})
+
+function checkShape(events: HarnessEvent[]): void {
+  expect(finishes(events)).toHaveLength(1)
+  expect(events.at(-1)?.type).toBe('finish')
+  const sessions = events.filter((e) => e.type === 'session')
+  expect(sessions.length).toBeLessThanOrEqual(1)
+  if (sessions.length === 1) expect(events[0]?.type).toBe('session')
+  // every result answers a call
+  const calls = new Set(events.flatMap((e) => (e.type === 'tool-call' ? [e.id] : [])))
+  for (const e of events) if (e.type === 'tool-result') expect(calls.has(e.id)).toBe(true)
+}
+
+describe('claude-code parser', () => {
+  const p = claudeCodeProtocol()
+  test('text only (full assistant events)', () => {
+    const events = parse(p, fixture('claude-code', '2.1.339', 'text-only'))
+    checkShape(events)
+    expect(events[0]).toMatchObject({
+      type: 'session',
+      id: '11111111-1111-4111-8111-111111111111',
+      model: 'claude-sonnet-4-6',
+      version: '2.1.339',
+    })
+    expect(textOf(events)).toBe('pong')
+    const usage = events.find((e) => e.type === 'usage')
+    expect(usage).toMatchObject({ costUsd: 0.0287781 })
+    if (usage?.type === 'usage') {
+      expect(usage.usage.inputTokens).toBe(3 + 4658 + 2487)
+      expect(usage.usage.inputTokenDetails).toEqual({
+        noCacheTokens: 3,
+        cacheReadTokens: 2487,
+        cacheWriteTokens: 4658,
+      })
+      expect(usage.usage.outputTokens).toBe(5)
+    }
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+
+  test('partial messages: deltas stream, the full block is not repeated', () => {
+    const lines = fixture('claude-code', '2.1.339', 'text-only-partial')
+    const events = parse(p, lines)
+    checkShape(events)
+    expect(events.filter((e) => e.type === 'text')).toHaveLength(1)
+    expect(textOf(events)).toBe('pong')
+    const collected = events.filter((e) => e.type === 'text')[0]
+    expect(collected).toMatchObject({ id: 'msg_0002:0' })
+  })
+
+  test('partial deltas then a full block of another message both appear once', () => {
+    const delta = (mid: string, i: number, t: string): string =>
+      JSON.stringify({
+        type: 'stream_event',
+        api_message_id: mid,
+        event: { type: 'content_block_delta', index: i, delta: { type: 'text_delta', text: t } },
+      })
+    const full = (mid: string, t: string): string =>
+      JSON.stringify({
+        type: 'assistant',
+        message: { id: mid, model: 'm', content: [{ type: 'text', text: t }] },
+      })
+    const events = parse(p, [
+      delta('a', 0, 'he'),
+      delta('a', 0, 'llo'),
+      full('a', 'hello'),
+      full('b', 'other'),
+    ])
+    expect(textOf(events)).toBe('helloother')
+  })
+
+  test('tool use: call, result, final text', () => {
+    const events = parse(p, fixture('claude-code', '2.1.339', 'tool-use'))
+    checkShape(events)
+    const call = events.find((e) => e.type === 'tool-call')
+    expect(call).toMatchObject({ id: 'toolu_0001', name: 'Glob' })
+    const result = events.find((e) => e.type === 'tool-result')
+    expect(result).toMatchObject({ id: 'toolu_0001', output: 'a.txt\nb.txt' })
+    expect(result).not.toHaveProperty('isError')
+    const order = types(events)
+    expect(order.indexOf('tool-call')).toBeLessThan(order.indexOf('tool-result'))
+    expect(textOf(events)).toContain('Found two files')
+    const usage = events.find((e) => e.type === 'usage')
+    if (usage?.type === 'usage') {
+      expect(usage.usage.outputTokenDetails.reasoningTokens).toBe(33)
+      expect(usage.usage.outputTokenDetails.textTokens).toBe(159 - 33)
+    }
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+
+  test('the collected final answer is the text after the last tool', async () => {
+    const events = parse(p, fixture('claude-code', '2.1.339', 'tool-use'))
+    async function* gen(): AsyncGenerator<HarnessEvent> {
+      yield* events
+    }
+    const result = await collectHarnessRun(gen())
+    expect(result.text).toBe('Found two files: `a.txt` and `b.txt`.\n\nDone.')
+    expect(result.toolCalls).toBe(1)
+    expect(result.costUsd).toBeCloseTo(0.0389832)
+  })
+
+  test('resume keeps the session id', () => {
+    const events = parse(p, fixture('claude-code', '2.1.339', 'resume'))
+    checkShape(events)
+    expect(events[0]).toMatchObject({ type: 'session' })
+    expect(textOf(events)).toBe('pong')
+  })
+
+  test('an API error finishes with the error text and its status; no synthetic text', () => {
+    const events = parse(p, fixture('claude-code', '2.1.339', 'error'), { exitCode: 1 })
+    checkShape(events)
+    expect(textOf(events)).toBe('')
+    const [finish] = finishes(events)
+    expect(finish).toMatchObject({ type: 'finish', reason: 'error' })
+    if (finish?.type === 'finish') {
+      expect(finish.message).toContain('not-a-real-model')
+      expect(finish.message).toContain('404')
+    }
+  })
+
+  test('budget and max-turns results map to their reasons', () => {
+    const result = (subtype: string): string =>
+      JSON.stringify({
+        type: 'result',
+        subtype,
+        is_error: true,
+        result: 'stopped',
+        session_id: 's',
+      })
+    expect(finishes(parse(p, [result('error_max_budget_usd')]))).toMatchObject([
+      { reason: 'budget' },
+    ])
+    expect(finishes(parse(p, [result('error_max_turns')]))).toMatchObject([{ reason: 'max-turns' }])
+  })
+
+  test('no result: error with stderr; interrupt and timeout win', () => {
+    const lines = fixture('claude-code', '2.1.339', 'text-only').slice(0, 5)
+    const err = finishes(parse(p, lines, { exitCode: 2, stderrTail: 'boom' }))
+    expect(err).toMatchObject([{ reason: 'error' }])
+    expect((err[0] as { message: string }).message).toContain('boom')
+    expect(finishes(parse(p, lines, { interrupted: true, exitCode: null }))).toEqual([
+      { type: 'finish', reason: 'interrupted' },
+    ])
+    expect(finishes(parse(p, lines, { timedOut: true, exitCode: null }))).toMatchObject([
+      { reason: 'timeout' },
+    ])
+  })
+
+  test('garbage lines are ignored', () => {
+    expect(parse(p, ['', 'not json', '[1]', '{"type":"unknown"}'])).toHaveLength(1)
+  })
+})
+
+describe('claude-code args', () => {
+  const p = claudeCodeProtocol()
+  test('read-only: dontAsk with a read tool allowlist, prompts denied, isolated', () => {
+    const args = p.args(input())
+    expect(args).toContain('--safe-mode')
+    expect(args).toContain('--permission-prompts=none')
+    expect(args).toContain('--permission-mode=dontAsk')
+    expect(args).toContain('--tools=Read,Glob,Grep,WebFetch,WebSearch')
+    expect(args).toContain('--output-format=stream-json')
+    expect(args).toContain('--verbose')
+    expect(args).toContain('--include-partial-messages')
+    expect(args.some((a) => a.startsWith('--resume'))).toBe(false)
+  })
+  test('edit and full', () => {
+    expect(p.args(input({}, { permissionMode: 'edit' }))).toContain('--permission-mode=acceptEdits')
+    const full = p.args(input({}, { permissionMode: 'full' }))
+    expect(full).toContain('--permission-mode=bypassPermissions')
+    expect(full.some((a) => a.startsWith('--tools'))).toBe(false)
+  })
+  test('resume, model, budget, turns', () => {
+    const args = p.args(
+      input({ resumeId: 'sess-1' }, { model: 'sonnet', maxUsdPerRun: 1.5, maxTurns: 7 }),
+    )
+    expect(args).toContain('--resume=sess-1')
+    expect(args).toContain('--model=sonnet')
+    expect(args).toContain('--max-budget-usd=1.5')
+    expect(args).toContain('--max-turns=7')
+  })
+  test('the prompt goes to stdin, secrets nowhere in argv', () => {
+    const i = input({ prompt: '--dangerously-skip-permissions please' })
+    expect(p.stdin?.(i)).toBe('--dangerously-skip-permissions please')
+    const joined = p.args(i).join(' ')
+    expect(joined).not.toContain('please')
+    expect(joined).not.toContain('sk-secret')
+    expect(joined).not.toContain('tok-secret')
+  })
+  test('extraArgs are appended; reserved flags are refused', () => {
+    expect(p.args(input({}, { extraArgs: ['--effort=high'] })).at(-1)).toBe('--effort=high')
+    expect(() => p.args(input({}, { extraArgs: ['--permission-mode=plan'] }))).toThrow(/reserved/)
+    expect(() => p.args(input({}, { extraArgs: ['--model', 'x'] }))).toThrow(/reserved/)
+    expect(() => p.args(input({}, { extraArgs: ['--tools=Bash'] }))).toThrow(/reserved/)
+  })
+  test('auth, login and version', () => {
+    expect(p.authStatus.args).toEqual(['auth', 'status'])
+    expect(
+      p.authStatus.parse(
+        '{"loggedIn":true,"authMethod":"claude.ai","email":"me@example.com","subscriptionType":"max"}',
+        0,
+      ),
+    ).toEqual({ loggedIn: true, detail: 'Signed in (claude.ai, max).' })
+    expect(p.authStatus.parse('{"loggedIn":false}', 1).loggedIn).toBe(false)
+    expect(p.authStatus.parse('garbage', 1).loggedIn).toBe(false)
+    expect(
+      p.login.findUrl('Open https://claude.com/cai/oauth/authorize?code=true&x=1 to sign in.'),
+    ).toBe('https://claude.com/cai/oauth/authorize?code=true&x=1')
+    expect(p.login.expectsPastedCode).toBe(true)
+    expect(p.parseVersion('2.1.339 (Claude Code)\n')).toBe('2.1.339')
+    expect(p.parseVersion('nothing')).toBeUndefined()
+  })
+})
+
+describe('codex parser', () => {
+  const p = codexProtocol()
+  test('text only', () => {
+    const events = parse(p, fixture('codex', '0.166.0', 'text-only'))
+    checkShape(events)
+    expect(events[0]).toEqual({
+      type: 'session',
+      id: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(textOf(events)).toBe('pong')
+    const usage = events.find((e) => e.type === 'usage')
+    if (usage?.type === 'usage') {
+      expect(usage.usage.inputTokens).toBe(13897)
+      expect(usage.usage.inputTokenDetails.cacheReadTokens).toBe(6400)
+      expect(usage.usage.inputTokenDetails.noCacheTokens).toBe(13897 - 6400)
+      expect(usage.usage.outputTokens).toBe(5)
+      expect(usage.usage.totalTokens).toBe(13902)
+      expect(usage).not.toHaveProperty('costUsd')
+    }
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+  test('tool use: command_execution becomes a shell call and its result', () => {
+    const events = parse(p, fixture('codex', '0.166.0', 'tool-use'))
+    checkShape(events)
+    expect(events.filter((e) => e.type === 'tool-call')).toEqual([
+      { type: 'tool-call', id: 'item_1', name: 'shell', input: { command: '/bin/zsh -lc ls' } },
+    ])
+    expect(events.filter((e) => e.type === 'tool-result')).toEqual([
+      { type: 'tool-result', id: 'item_1', output: 'a.txt\nb.txt\n' },
+    ])
+    const usage = events.find((e) => e.type === 'usage')
+    if (usage?.type === 'usage') {
+      expect(usage.usage.outputTokenDetails.reasoningTokens).toBe(15)
+      expect(usage.usage.outputTokenDetails.textTokens).toBe(112 - 15)
+    }
+  })
+  test('a failed command is an error result; a completed-only item still pairs', () => {
+    const events = parse(p, [
+      JSON.stringify({
+        type: 'item.completed',
+        item: {
+          id: 'i',
+          type: 'command_execution',
+          command: 'false',
+          aggregated_output: '',
+          exit_code: 1,
+          status: 'completed',
+        },
+      }),
+      JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }),
+    ])
+    checkShape(events)
+    expect(events[1]).toMatchObject({ type: 'tool-result', isError: true })
+  })
+  test('other item kinds', () => {
+    const item = (i: Record<string, unknown>): string =>
+      JSON.stringify({ type: 'item.completed', item: i })
+    const events = parse(p, [
+      item({ id: 'r', type: 'reasoning', text: 'thinking' }),
+      item({
+        id: 'f',
+        type: 'file_change',
+        changes: [{ path: 'a', kind: 'add' }],
+        status: 'completed',
+      }),
+      item({
+        id: 'm',
+        type: 'mcp_tool_call',
+        server: 'srv',
+        tool: 'go',
+        arguments: { a: 1 },
+        result: { ok: 1 },
+        status: 'completed',
+      }),
+      item({ id: 'w', type: 'web_search', query: 'q' }),
+      JSON.stringify({ type: 'turn.completed', usage: {} }),
+    ])
+    checkShape(events)
+    expect(events.find((e) => e.type === 'reasoning')).toMatchObject({ delta: 'thinking' })
+    expect(
+      events.filter((e) => e.type === 'tool-call').map((e) => (e as { name: string }).name),
+    ).toEqual(['file_change', 'srv__go', 'web_search'])
+  })
+  test('resume', () => {
+    const events = parse(p, fixture('codex', '0.166.0', 'resume'))
+    checkShape(events)
+    expect(textOf(events)).toBe('pong')
+  })
+  test('error: a warning item becomes a notice, turn.failed finishes with the message', () => {
+    const events = parse(p, fixture('codex', '0.166.0', 'error'), { exitCode: 1 })
+    checkShape(events)
+    expect(events.find((e) => e.type === 'notice')).toMatchObject({ level: 'warn' })
+    expect(finishes(events)).toEqual([
+      {
+        type: 'finish',
+        reason: 'error',
+        message:
+          "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+      },
+    ])
+  })
+  test('no events at all and exit 1: error with stderr; interrupt wins', () => {
+    const e = finishes(parse(p, [], { exitCode: 1, stderrTail: 'bad flag' }))
+    expect((e[0] as { message: string }).message).toContain('bad flag')
+    expect(
+      finishes(parse(p, [], { interrupted: true, signal: 'SIGTERM', exitCode: null })),
+    ).toEqual([{ type: 'finish', reason: 'interrupted' }])
+  })
+})
+
+describe('codex args', () => {
+  const p = codexProtocol()
+  test('exec: sandbox per mode, never ask, model, prompt on stdin', () => {
+    const args = p.args(input({}, { model: 'gpt-5.6-luna' }))
+    expect(args.slice(0, 3)).toEqual(['exec', '--json', '--skip-git-repo-check'])
+    expect(args).toContain('-s')
+    expect(args[args.indexOf('-s') + 1]).toBe('read-only')
+    expect(args).toContain('approval_policy="never"')
+    expect(args[args.indexOf('-m') + 1]).toBe('gpt-5.6-luna')
+    expect(args.at(-1)).toBe('-')
+    expect(p.stdin?.(input())).toBe('do the thing')
+    expect(args[args.indexOf('-s') + 1]).toBe('read-only')
+    expect(p.args(input({}, { permissionMode: 'edit' }))).toContain('workspace-write')
+    expect(p.args(input({}, { permissionMode: 'full' }))).toContain('danger-full-access')
+  })
+  test('resume: exec resume, no -s and no -C, sandbox through -c, id before the prompt', () => {
+    const args = p.args(input({ resumeId: 'thread-9' }, { permissionMode: 'edit', model: 'm' }))
+    expect(args.slice(0, 2)).toEqual(['exec', 'resume'])
+    expect(args).not.toContain('-s')
+    expect(args).not.toContain('-C')
+    expect(args).toContain('sandbox_mode="workspace-write"')
+    expect(args.slice(-3)).toEqual(['--', 'thread-9', '-'])
+  })
+  test('without a model there is no -m', () => {
+    expect(p.args(input())).not.toContain('-m')
+  })
+  test('no secrets in argv; extraArgs before the prompt; reserved refused', () => {
+    expect(p.args(input()).join(' ')).not.toContain('sk-secret')
+    const args = p.args(input({}, { extraArgs: ['--color', 'never'] }))
+    expect(args.slice(-4)).toEqual(['--color', 'never', '--', '-'])
+    expect(() => p.args(input({}, { extraArgs: ['-s', 'danger-full-access'] }))).toThrow(/reserved/)
+    expect(() => p.args(input({}, { extraArgs: ['--sandbox=danger-full-access'] }))).toThrow(
+      /reserved/,
+    )
+    expect(() => p.args(input({}, { extraArgs: ['-c', 'x=1'] }))).toThrow(/reserved/)
+  })
+  test('auth, login and version', () => {
+    expect(p.authStatus.parse('Logged in using ChatGPT\n', 0).loggedIn).toBe(true)
+    expect(p.authStatus.parse('Not logged in\n', 0).loggedIn).toBe(false)
+    expect(p.authStatus.parse('Logged in using an API key - sk-***\n', 0).loggedIn).toBe(true)
+    expect(p.login.args).toEqual(['login', '--device-auth'])
+    expect(
+      p.login.findUrl('Visit https://auth.openai.com/codex/device and enter ABCD-12345.'),
+    ).toBe('https://auth.openai.com/codex/device')
+    expect(p.login.findCode?.('enter the code ABCD-12345 now')).toBe('ABCD-12345')
+    expect(p.login.expectsPastedCode).toBe(false)
+    expect(p.parseVersion('codex-cli 0.166.0\n')).toBe('0.166.0')
+  })
+})
+
+describe('antigravity parser', () => {
+  const p = antigravityProtocol()
+  test('text only: deltas, one usage, stop', () => {
+    const events = parse(p, fixture('antigravity', '1.5.31', 'text-only'))
+    checkShape(events)
+    expect(events[0]).toEqual({ type: 'session', id: '11111111-1111-4111-8111-111111111111' })
+    expect(textOf(events)).toBe('pong')
+    const usage = events.filter((e) => e.type === 'usage')
+    expect(usage).toHaveLength(1)
+    if (usage[0]?.type === 'usage') {
+      expect(usage[0].usage.inputTokens).toBe(11215)
+      expect(usage[0].usage.outputTokens).toBe(25)
+      expect(usage[0].usage.outputTokenDetails.reasoningTokens).toBe(23)
+      expect(usage[0].usage.outputTokenDetails.textTokens).toBe(2)
+    }
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+  test('tool use: one call, one result, usage summed over steps equals the result total', () => {
+    const events = parse(p, fixture('antigravity', '1.5.31', 'tool-use'))
+    checkShape(events)
+    expect(events.filter((e) => e.type === 'tool-call')).toEqual([
+      { type: 'tool-call', id: 'step-2', name: 'run_command', input: { CommandLine: 'ls -la' } },
+    ])
+    const result = events.find((e) => e.type === 'tool-result')
+    expect(result).toMatchObject({ id: 'step-2' })
+    expect(result).not.toHaveProperty('isError')
+    expect(textOf(events)).toBe(
+      'Files in `/work`:\n- [a.txt](file:///work/a.txt)\n- [b.txt](file:///work/b.txt)\n\ndone',
+    )
+    const total = events.reduce(
+      (n, e) => n + (e.type === 'usage' ? (e.usage.inputTokenDetails.noCacheTokens ?? 0) : 0),
+      0,
+    )
+    expect(total).toBe(13684)
+  })
+  test('plan mode and resume parse', () => {
+    for (const name of ['plan-mode', 'resume']) {
+      const events = parse(p, fixture('antigravity', '1.5.31', name))
+      checkShape(events)
+      expect(textOf(events).length).toBeGreaterThan(5)
+    }
+  })
+  test('a failed command output is an error result', () => {
+    const step = (state: string, extra: Record<string, unknown>): string =>
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          step_index: 3,
+          state,
+          step_type: 'tool',
+          tool_name: 't',
+          tool_info: { name: 't', parameters: {}, ...extra },
+        },
+      })
+    const events = parse(p, [
+      step('ACTIVE', {}),
+      step('DONE', { output: 'Command exited with code 2.\n\nx' }),
+    ])
+    expect(events.find((e) => e.type === 'tool-result')).toMatchObject({ isError: true })
+  })
+  test('error: finish carries the error text; no session for an empty id', () => {
+    const events = parse(p, fixture('antigravity', '1.5.31', 'error'), { exitCode: 1 })
+    checkShape(events)
+    expect(types(events)).toEqual(['finish'])
+    expect((events[0] as { message: string }).message).toContain('invalid model selection')
+  })
+})
+
+describe('antigravity args', () => {
+  const p = antigravityProtocol()
+  test('modes, prompt as the value of -p, resume and model', () => {
+    const args = p.args(
+      input({ prompt: '-weird prompt', resumeId: 'c1' }, { model: 'gemini-4-hydrogen-low' }),
+    )
+    expect(args.slice(0, 4)).toEqual(['-p', '-weird prompt', '--output-format', 'stream-json'])
+    expect(args[args.indexOf('--mode') + 1]).toBe('plan')
+    expect(args[args.indexOf('--conversation') + 1]).toBe('c1')
+    expect(args[args.indexOf('--model') + 1]).toBe('gemini-4-hydrogen-low')
+    expect(p.stdin).toBeUndefined()
+    expect(p.args(input({}, { permissionMode: 'edit' }))).toContain('accept-edits')
+    expect(p.args(input({}, { permissionMode: 'full' }))).toContain('auto')
+  })
+  test('no secrets in argv; reserved refused', () => {
+    expect(p.args(input()).join(' ')).not.toContain('sk-secret')
+    expect(() => p.args(input({}, { extraArgs: ['--mode=auto'] }))).toThrow(/reserved/)
+    expect(() => p.args(input({}, { extraArgs: ['--dangerously-skip-permissions'] }))).toThrow(
+      /reserved/,
+    )
+    expect(p.args(input({}, { extraArgs: ['--effort', 'low'] })).slice(-2)).toEqual([
+      '--effort',
+      'low',
+    ])
+  })
+  test('auth, login and version', () => {
+    expect(p.authStatus.parse('Signed in as me@example.com (Google OAuth).\n', 0)).toEqual({
+      loggedIn: true,
+      detail: 'Signed in as <email> (Google OAuth).',
+    })
+    expect(p.authStatus.parse('', 1).loggedIn).toBe(false)
+    expect(p.login.args).toEqual(['login', '--no-browser'])
+    expect(p.login.expectsPastedCode).toBe(true)
+    expect(p.parseVersion('1.5.31\n')).toBe('1.5.31')
+  })
+})
+
+describe('protocolFor', () => {
+  test('builtin ids', () => {
+    expect(protocolFor('claude-code')?.runtime).toBe('claude-code')
+    expect(protocolFor('codex')?.runtime).toBe('codex')
+    expect(protocolFor('antigravity')?.runtime).toBe('antigravity')
+    expect(protocolFor('mine')).toBeUndefined()
+  })
+})
+
+describe('codex: error events, ids and the end of the run', () => {
+  const p = codexProtocol()
+  const line = (o: Record<string, unknown>): string => JSON.stringify(o)
+
+  test('an error event is a notice; a completed turn with exit 0 is a stop', () => {
+    const events = parse(
+      p,
+      [
+        line({ type: 'thread.started', thread_id: 't1' }),
+        line({ type: 'error', message: 'Reconnecting... 2/5' }),
+        line({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: 'done' } }),
+        line({ type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 2 } }),
+      ],
+      { exitCode: 0 },
+    )
+    expect(events.filter((e) => e.type === 'notice')).toEqual([
+      { type: 'notice', level: 'warn', text: 'Reconnecting... 2/5' },
+    ])
+    expect(finishes(events)).toEqual([{ type: 'finish', reason: 'stop' }])
+  })
+
+  test('only turn.failed fails the run; its absence with exit 1 is the generic error', () => {
+    const lines = [line({ type: 'error', message: 'stream broke' })]
+    const noFail = finishes(parse(p, lines, { exitCode: 1, stderrTail: 'bad' }))
+    expect(noFail).toMatchObject([{ reason: 'error' }])
+    const failed = finishes(
+      parse(p, [...lines, line({ type: 'turn.failed', error: {} })], { exitCode: 1 }),
+    )
+    expect(failed).toEqual([{ type: 'finish', reason: 'error', message: 'stream broke' }])
+  })
+
+  test('items without an id get stable ids: started and completed pair up', () => {
+    const events = parse(
+      p,
+      [
+        line({ type: 'item.started', item: { type: 'command_execution', command: 'ls' } }),
+        line({ type: 'item.started', item: { type: 'command_execution', command: 'pwd' } }),
+        line({
+          type: 'item.completed',
+          item: { type: 'command_execution', command: 'ls', aggregated_output: 'a', exit_code: 0 },
+        }),
+        line({
+          type: 'item.completed',
+          item: { type: 'command_execution', command: 'pwd', aggregated_output: 'b', exit_code: 0 },
+        }),
+        line({ type: 'turn.completed' }),
+      ],
+      { exitCode: 0 },
+    )
+    const calls = events.flatMap((e) => (e.type === 'tool-call' ? [e.id] : []))
+    const results = events.flatMap((e) => (e.type === 'tool-result' ? [e.id] : []))
+    expect(calls).toHaveLength(2)
+    expect(new Set(calls).size).toBe(2)
+    expect(results).toEqual(calls)
+  })
+})
+
+describe('claude-code: usage without a result event', () => {
+  const p = claudeCodeProtocol()
+  const line = (o: Record<string, unknown>): string => JSON.stringify(o)
+  const start = line({ type: 'system', subtype: 'init', session_id: 's1' })
+  const stream = (event: Record<string, unknown>): string =>
+    line({ type: 'stream_event', api_message_id: 'm1', event })
+
+  test('message usage is charged when the run died before its result', () => {
+    const events = parse(
+      p,
+      [
+        start,
+        stream({
+          type: 'message_start',
+          message: { id: 'm1', usage: { input_tokens: 10, output_tokens: 1 } },
+        }),
+        stream({ type: 'message_delta', usage: { output_tokens: 40 } }),
+        line({
+          type: 'assistant',
+          message: {
+            id: 'm1',
+            content: [{ type: 'text', text: 'hi' }],
+            usage: { input_tokens: 10, output_tokens: 40 },
+          },
+        }),
+      ],
+      { exitCode: 1 },
+    )
+    const usage = events.filter((e) => e.type === 'usage')
+    expect(usage).toHaveLength(1)
+    expect(usage[0]).toMatchObject({ usage: { inputTokens: 10, outputTokens: 40 } })
+  })
+
+  test('with a result the result usage replaces it: nothing is counted twice', () => {
+    const events = parse(p, [
+      start,
+      line({
+        type: 'assistant',
+        message: {
+          id: 'm1',
+          content: [{ type: 'text', text: 'hi' }],
+          usage: { input_tokens: 10, output_tokens: 40 },
+        },
+      }),
+      line({
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'hi',
+        usage: { input_tokens: 10, output_tokens: 40 },
+        total_cost_usd: 0.01,
+      }),
+    ])
+    const usage = events.filter((e) => e.type === 'usage')
+    expect(usage).toHaveLength(1)
+    expect(usage[0]).toMatchObject({ usage: { inputTokens: 10, outputTokens: 40 }, costUsd: 0.01 })
+  })
+})
+
+describe('antigravity: prompt size', () => {
+  test('a prompt over 100 KB is a clear error, not an argv the OS rejects', () => {
+    const p = antigravityProtocol()
+    expect(() => p.args(input({ prompt: 'x'.repeat(100_001) }))).toThrow(/limited to 100 KB/)
+    expect(() => p.args(input({ prompt: 'x'.repeat(100_000) }))).not.toThrow()
+  })
+})
+
+describe('extraArgs shapes in every protocol', () => {
+  test('attached short forms, `--` and bare positionals are refused', () => {
+    for (const [p, bad] of [
+      [codexProtocol(), ['-sdanger-full-access']],
+      [codexProtocol(), ['-C/tmp']],
+      [codexProtocol(), ['--']],
+      [claudeCodeProtocol(), ['stray']],
+      [claudeCodeProtocol(), ['--plugin-dir=/tmp/x']],
+      [antigravityProtocol(), ['--sandbox=none']],
+    ] as Array<[HarnessProtocol, string[]]>) {
+      expect(() => p.args(input({}, { extraArgs: bad }))).toThrow(/extraArgs/)
+    }
+  })
+})

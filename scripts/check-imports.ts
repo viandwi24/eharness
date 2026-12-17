@@ -62,6 +62,7 @@ const subpaths = [
   'clock',
   'codes',
   'browser',
+  'harness',
   'sqlite',
 ]
 /**
@@ -80,9 +81,12 @@ const allowedImports: Record<string, string[]> = {
     'identity',
     'handoff',
     'browser',
+    'harness',
     'sqlite',
   ],
   browser: ['providers'],
+  // `harness/node` reuses the OS sandbox wrapper of `shell` (spec 37 §6.2).
+  harness: ['providers', 'shell'],
   // ADR-0071: the SQLite adapters implement the ports of these subpaths (types, plus runtime helpers).
   sqlite: ['activity', 'channels', 'handoff', 'identity', 'providers', 'scheduler'],
 }
@@ -94,6 +98,8 @@ const nodeOnly = [
   'web/node.ts',
   'browser/node/',
   'browser/node.ts',
+  'harness/node/',
+  'harness/node.ts',
 ]
 /**
  * Reviewed exceptions to rule 3: file -> patterns (as source text of the rule name) that may appear.
