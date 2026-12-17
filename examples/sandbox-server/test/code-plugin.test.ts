@@ -31,6 +31,27 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
+describe.skipIf(!hasPython)('remote sandbox file operations (AI SDK contract)', () => {
+  test('stat, listDirectory and deleteFile follow the contract; stdin is refused', async () => {
+    const sandbox = await remoteSandbox({ url: server.url, token: TOKEN })
+    try {
+      await sandbox.writeTextFile({ path: 'd/a.txt', content: 'hello' })
+      expect(await sandbox.stat({ path: 'd/a.txt' })).toEqual({ type: 'file', size: 5 })
+      expect((await sandbox.stat({ path: 'd' }))?.type).toBe('directory')
+      expect(await sandbox.stat({ path: 'nope' })).toBeNull()
+      expect(await sandbox.listDirectory({ path: 'd' })).toEqual([{ name: 'a.txt', type: 'file' }])
+      expect(await sandbox.listDirectory({ path: 'nope' })).toBeNull()
+      await expect(sandbox.listDirectory({ path: 'd/a.txt' })).rejects.toThrow('not a directory')
+      await expect(sandbox.deleteFile({ path: 'd' })).rejects.toThrow('directory')
+      expect(await sandbox.deleteFile({ path: 'd/a.txt' })).toBe(true)
+      expect(await sandbox.deleteFile({ path: 'd/a.txt' })).toBe(false)
+      await expect(sandbox.spawn({ command: 'true', stdin: true })).rejects.toThrow('stdin')
+    } finally {
+      await sandbox.dispose?.()
+    }
+  })
+})
+
 describe.skipIf(!hasPython)('code() over the remote sandbox', () => {
   test('run_python syncs files in, runs remotely, writes results back; isolation is declared', async () => {
     const fs = inMemoryFs({

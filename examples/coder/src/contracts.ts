@@ -411,13 +411,7 @@ export type AgentProgress = SubagentProgress
 
 /** AI SDK `reasoning` levels (`LanguageModelCallOptions['reasoning']`), shown as "thinking". */
 export type ThinkingLevel =
-  | 'provider-default'
-  | 'none'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh'
+  'provider-default' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 export const THINKING_LEVELS: readonly ThinkingLevel[] = [
   'provider-default',
   'none',

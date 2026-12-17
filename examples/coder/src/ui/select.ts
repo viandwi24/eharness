@@ -7,14 +7,7 @@ import type { Key } from 'ink'
 
 /** What a key means in a list. */
 export type SelectAction =
-  | 'next'
-  | 'previous'
-  | 'pageUp'
-  | 'pageDown'
-  | 'first'
-  | 'last'
-  | 'accept'
-  | 'cancel'
+  'next' | 'previous' | 'pageUp' | 'pageDown' | 'first' | 'last' | 'accept' | 'cancel'
 
 /**
  * The list action of a key, or null. `letters: false` leaves `j`/`k` alone (lists that filter as

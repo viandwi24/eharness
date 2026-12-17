@@ -9,8 +9,7 @@ import { PickerFrame, VISIBLE_ROWS, windowStart } from './PickerFrame.tsx'
 
 /** One row of the list. */
 export type ModelRow =
-  | { kind: 'model'; option: ModelOption; selectable: boolean }
-  | { kind: 'custom'; id: string }
+  { kind: 'model'; option: ModelOption; selectable: boolean } | { kind: 'custom'; id: string }
 
 /** Models whose name or id contains every word of `query` (case-insensitive), order kept. */
 export function filterModels(models: ModelOption[], query: string): ModelOption[] {

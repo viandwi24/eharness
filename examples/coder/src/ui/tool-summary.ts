@@ -136,9 +136,7 @@ export function formatDuration(ms: number): string {
 
 /** Footer of a bash tool result (`shell/bash-tool.ts`), as parsed by {@link parseBashFooter}. */
 export type BashFooter =
-  | { kind: 'exit'; code: number; seconds?: number }
-  | { kind: 'timeout' }
-  | { kind: 'aborted' }
+  { kind: 'exit'; code: number; seconds?: number } | { kind: 'timeout' } | { kind: 'aborted' }
 
 /**
  * Parse the last non-empty line of a bash result: `Exit code <n> · <s>s`, `(timed out after Ns)`

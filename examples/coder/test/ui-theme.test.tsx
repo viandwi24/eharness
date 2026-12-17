@@ -4,6 +4,13 @@ import { render } from 'ink-testing-library'
 import { Footer } from '../src/ui/Footer.tsx'
 import { backgroundIsLight, color, setTheme, themeName, useTheme } from '../src/ui/theme.ts'
 
+const probe = { renders: 0 }
+function Probe(): React.JSX.Element {
+  useTheme()
+  probe.renders++
+  return <Text>x</Text>
+}
+
 const saved = { ...process.env }
 afterEach(() => {
   process.env.COLORFGBG = saved.COLORFGBG as string
@@ -47,17 +54,11 @@ describe('theme', () => {
   test('useTheme re-renders subscribers', async () => {
     delete process.env.NO_COLOR
     setTheme('dark')
-    let renders = 0
-    function Probe() {
-      useTheme()
-      renders++
-      return <Text>x</Text>
-    }
+    const before = probe.renders
     const app = render(<Probe />)
-    const before = renders
     setTheme('light')
     await new Promise((r) => setTimeout(r, 20))
-    expect(renders).toBeGreaterThan(before)
+    expect(probe.renders).toBeGreaterThan(before)
     app.unmount()
   })
   test('footer renders under the light theme', () => {

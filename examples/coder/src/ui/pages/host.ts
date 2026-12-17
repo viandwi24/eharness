@@ -33,8 +33,7 @@ const FLUSH_CAP_MS = 150
 
 /** Phase of the page host. */
 export type PageView =
-  | { phase: 'closed' }
-  | { phase: 'entering' | 'open' | 'leaving'; page: PageSpec }
+  { phase: 'closed' } | { phase: 'entering' | 'open' | 'leaving'; page: PageSpec }
 
 /** What {@link usePageHost} returns. */
 export interface PageHost {

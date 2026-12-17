@@ -5,6 +5,9 @@
 import type { BrowserRuntime, ProcessUsage, RuntimeStatus } from 'eharness/browser'
 import type { CodeSandbox } from 'eharness/code'
 
+type SandboxSpawnOptions = Parameters<CodeSandbox['spawn']>[0]
+type SandboxProcess = Awaited<ReturnType<CodeSandbox['spawn']>>
+
 export interface RemoteSandboxOptions {
   /** Base URL of the sandbox server, e.g. `http://sandbox:4100`. */
   url: string
@@ -32,6 +35,38 @@ async function errorText(res: Response): Promise<string> {
   }
   return res.statusText || 'request failed'
 }
+
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
+
+const STAT_SCRIPT = [
+  'import os,sys,json,stat',
+  'p=sys.argv[1]',
+  'if not os.path.exists(p): sys.exit(3)',
+  's=os.stat(p)',
+  "t='directory' if stat.S_ISDIR(s.st_mode) else 'file' if stat.S_ISREG(s.st_mode) else 'other'",
+  "print(json.dumps({'type':t,'size':s.st_size}))",
+].join('\n')
+
+const LIST_SCRIPT = [
+  'import os,sys,json',
+  'p=sys.argv[1]',
+  'if not os.path.lexists(p): sys.exit(3)',
+  'if not os.path.isdir(p): sys.exit(4)',
+  'out=[]',
+  'for n in os.listdir(p):',
+  '  f=os.path.join(p,n)',
+  "  t='symlink' if os.path.islink(f) else 'directory' if os.path.isdir(f) else 'file' if os.path.isfile(f) else 'other'",
+  "  out.append({'name':n,'type':t})",
+  'print(json.dumps(out))',
+].join('\n')
+
+const DELETE_SCRIPT = [
+  'import os,sys',
+  'p=sys.argv[1]',
+  'if not os.path.lexists(p): sys.exit(3)',
+  'if os.path.isdir(p) and not os.path.islink(p): sys.exit(4)',
+  'os.unlink(p)',
+].join('\n')
 
 const trim = (url: string): string => url.replace(/\/+$/, '')
 
@@ -130,7 +165,11 @@ export async function remoteSandbox(options: RemoteSandboxOptions): Promise<Code
     if (!res.ok) throw new Error(`write ${path}: ${await errorText(res)}`)
   }
 
-  const spawn: CodeSandbox['spawn'] = async (opts) => {
+  const spawn = async (opts: SandboxSpawnOptions): Promise<SandboxProcess> => {
+    // A remote run has no writable stdin: reject before anything starts (AI SDK contract).
+    if ((opts as { stdin?: boolean }).stdin === true) {
+      throw new Error('remote sandbox: a writable stdin (`stdin: true`) is not supported')
+    }
     const ac = new AbortController()
     let killed = false
     let abortReason: unknown
@@ -219,6 +258,24 @@ export async function remoteSandbox(options: RemoteSandboxOptions): Promise<Code
     }
   }
 
+  const inSession = async (
+    script: string,
+    path: string,
+    abortSignal?: AbortSignal,
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+    const proc = await spawn({
+      command: `python3 -c ${shellQuote(script)} ${shellQuote(path)}`,
+      abortSignal,
+    })
+    const dec = new TextDecoder()
+    const [out, err, { exitCode }] = await Promise.all([
+      collect(proc.stdout),
+      collect(proc.stderr),
+      proc.wait(),
+    ])
+    return { exitCode, stdout: dec.decode(out), stderr: dec.decode(err) }
+  }
+
   const sandbox: CodeSandbox = {
     description: `Python and shell run in a remote sandbox server (${info.isolation.label}), Python ${info.python}, no network. Relative file paths resolve against the session's work directory.`,
     isolation: info.isolation,
@@ -247,7 +304,32 @@ export async function remoteSandbox(options: RemoteSandboxOptions): Promise<Code
         throw new Error(`remote sandbox writes UTF-8 only, not ${encoding}`)
       return put(path, new TextEncoder().encode(content), abortSignal)
     },
-    spawn,
+    // Metadata and deletes run a tiny Python script in the session (the server has no route for
+    // them); exit code 3 means "does not exist", 4 "wrong kind of path".
+    stat: async ({ path, abortSignal }) => {
+      const r = await inSession(STAT_SCRIPT, path, abortSignal)
+      if (r.exitCode === 3) return null
+      if (r.exitCode !== 0) throw new Error(`stat ${path}: ${r.stderr.trim() || 'failed'}`)
+      return JSON.parse(r.stdout) as { type: 'file' | 'directory' | 'other'; size: number }
+    },
+    listDirectory: async ({ path, abortSignal }) => {
+      const r = await inSession(LIST_SCRIPT, path, abortSignal)
+      if (r.exitCode === 3) return null
+      if (r.exitCode === 4) throw new Error(`${path} is not a directory`)
+      if (r.exitCode !== 0) throw new Error(`list ${path}: ${r.stderr.trim() || 'failed'}`)
+      return JSON.parse(r.stdout) as {
+        name: string
+        type: 'file' | 'directory' | 'symlink' | 'other'
+      }[]
+    },
+    deleteFile: async ({ path, abortSignal }) => {
+      const r = await inSession(DELETE_SCRIPT, path, abortSignal)
+      if (r.exitCode === 3) return false
+      if (r.exitCode === 4) throw new Error(`${path} is a directory`)
+      if (r.exitCode !== 0) throw new Error(`delete ${path}: ${r.stderr.trim() || 'failed'}`)
+      return true
+    },
+    spawn: spawn as unknown as CodeSandbox['spawn'],
     run: async (opts) => {
       const proc = await spawn(opts)
       const dec = new TextDecoder()

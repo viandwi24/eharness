@@ -39,6 +39,7 @@ function diagnosticsFor(uri: string, text: string): void {
   write({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri, diagnostics } })
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: fixture parses arbitrary LSP params
 function handle(msg: { id?: number; method?: string; params?: any; result?: unknown }): void {
   if (msg.method === undefined) {
     if (msg.id === 9001) configReplied = Array.isArray(msg.result)
