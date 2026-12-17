@@ -31,8 +31,7 @@ export interface BrowserProfilePatch {
 
 /** Result of `update`. */
 export type BrowserProfileUpdate =
-  | { ok: true; profile: BrowserProfile }
-  | { ok: false; reason: 'not-found' | 'conflict' }
+  { ok: true; profile: BrowserProfile } | { ok: false; reason: 'not-found' | 'conflict' }
 
 /** The storage port of profiles (spec 35 §3). Implementations pass `browserProfileStoreConformance`. */
 export interface BrowserProfileStore {

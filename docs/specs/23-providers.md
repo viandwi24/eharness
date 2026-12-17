@@ -209,11 +209,13 @@ spec 12 §3):
   `provider.ignore` (e.g. an upstream that keeps failing mid-stream); an excluded slug is dropped
   from `provider.order` and is never put first by `stickyProvider`;
 - `allowFallbacks` (default on): `false` sends `provider.allow_fallbacks: false`;
-- `stickyProvider` (default off): app-side stickiness. OpenRouter's prompt cache only works within
+- `stickyProvider` (default **on** since 0.15; `false` turns it off): app-side stickiness. OpenRouter's prompt cache only works within
   one upstream provider, so the provider that served the previous call of a conversation
   (`providerMetadata.openrouter.provider`, lowercased and dashed to a slug) is sent first in
-  `provider.order` of the next call. A conversation is told apart by its first two prompt messages;
-  the memory is per provider instance (bounded). A failed call (rejected, an `error` stream part,
+  `provider.order` of the next call. A conversation is told apart by the session id, which the loop sends to OpenRouter models as
+  `providerOptions.openrouter.session_id` (also OpenRouter's native sticky-routing hint; at most 256
+  characters, an app-set value wins, never sent to other providers) and which is stable across
+  compaction; without it (direct model use) by its first two prompt messages. The memory is per provider instance (bounded). A failed call (rejected, an `error` stream part,
   a broken stream) forgets the conversation's provider, so the next call is routed by OpenRouter
   again instead of returning to a failing upstream; an abort forgets nothing. A wrong slug is only
   skipped by OpenRouter while fallbacks are allowed.

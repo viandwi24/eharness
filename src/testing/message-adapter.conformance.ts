@@ -278,7 +278,7 @@ export function messageAdapterConformance(
         await Promise.all(versions.map((m) => adapter.save(sessionId, [m])))
         const loaded = await adapter.load({ sessionId })
         assertTrue(loaded.length === 1, `expected one row, got ${loaded.length}`)
-        const text = (loaded[0]!.parts[0] as { text: string }).text
+        const text = ((loaded[0]?.parts[0] ?? { text: '' }) as { text: string }).text
         assertTrue(
           versions.some((m) => (m.parts[0] as { text: string }).text === text),
           `stored text ${text} is not one of the saved versions`,

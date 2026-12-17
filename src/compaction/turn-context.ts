@@ -10,6 +10,7 @@
 
 import type { LanguageModel, LanguageModelUsage, ModelMessage, Tool, UIMessageChunk } from 'ai'
 import { hookFailed } from '../internal/hook-run.ts'
+import { isProviderOutage } from '../internal/provider-errors.ts'
 import { limitToolMedia, project } from '../messages/project.ts'
 import { sanitizeModelMessages } from '../messages/sanitize.ts'
 import type { ContextStats, HarnessUIMessage, PendingState } from '../messages/types.ts'
@@ -102,6 +103,12 @@ export interface TurnCompaction {
   ): Promise<ContextStats>
   /** True when `error` is a context overflow (built-in patterns or `config.isContextOverflow`). */
   isOverflow(error: unknown): boolean
+  /**
+   * A step ended: `undefined` = the model answered (compaction may use it again), an error = the
+   * step failed; a provider outage (network, auth, credits, rate limit, 5xx) pauses automatic
+   * compaction until a step is answered (spec 06 §4).
+   */
+  noteStep(error: unknown): void
   /** Handle an overflow of a request whose uncalibrated estimate was `raw` (spec 06 §7). */
   onOverflow(args: {
     error: unknown
@@ -268,6 +275,12 @@ export function createTurnCompaction(args: {
   ): Promise<CompactOutcome> {
     const mode = forceMode ?? (hasCompletedStep() ? 'mid-turn' : 'pre-turn')
     if (failed) return { status: 'skipped', reason: 'failed-earlier' }
+    // the provider is failing (the last step or summary ended with a network, auth, credit, rate
+    // limit or 5xx error): the summarizer would call the same model. Overflow recovery still
+    // runs: the provider answered. The next answered step clears this and compaction retries.
+    if (engine.providerFailing && overflow !== true) {
+      return { status: 'skipped', reason: 'provider-failing' }
+    }
     const outcome = await engine.compact({
       mode,
       trigger,
@@ -405,6 +418,25 @@ export function createTurnCompaction(args: {
           args.turnId,
         )
       }
+      if (result.droppedTurns > 0 || result.truncatedOutputs > 0) {
+        // the trimmed request has another prefix than the previous one: a cache miss per step;
+        // warned once per session (the count is in `stats().guardTrimmedSteps`)
+        const steps = engine.noteGuardTrimming()
+        if (steps === 1)
+          rt.warn(
+            {
+              code: 'W_GUARD_TRIMMING',
+              message: `The guard trims the request (limit ${limits.hardLimit} tokens), so the cached prompt prefix changes between calls. Lower compaction.summarizeAt, set compaction.summarizeAtTokens or enable compaction.prune to stay under the limit.`,
+              details: {
+                steps,
+                droppedTurns: result.droppedTurns,
+                truncatedOutputs: result.truncatedOutputs,
+                limit: limits.hardLimit,
+              },
+            },
+            'guard-trimming',
+          )
+      }
       if (result.over) {
         return {
           overflow: `The context (~${result.tokens} tokens) exceeds the hard limit of ${limits.hardLimit} tokens.`,
@@ -448,6 +480,9 @@ export function createTurnCompaction(args: {
       )
     },
     isOverflow: (error) => isContextOverflow(error, config.isContextOverflow),
+    noteStep: (error) => {
+      engine.providerFailing = error !== undefined && isProviderOutage(error)
+    },
     async onOverflow({ error, raw, delivered, wire }) {
       engine.calibration.overflow(raw, reportedTokenCount(error))
       if (!overflowCompacted) {

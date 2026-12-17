@@ -44,13 +44,7 @@ export const stoppedText = (stop: string, text: string): string =>
 
 /** Status of a `subagent` event (`data.status`). */
 export type BackgroundStatus =
-  | 'waiting'
-  | 'completed'
-  | 'failed'
-  | 'stopped'
-  | 'interrupted'
-  | 'timed_out'
-  | 'not_started'
+  'waiting' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'timed_out' | 'not_started'
 
 /** Status of a finished child turn by its stop reason. */
 export function statusOfStop(stop: string): BackgroundStatus {

@@ -133,8 +133,7 @@ export interface ChatSendOptions extends CallOptions {
 
 /** The result of {@link SessionsApi.send}. */
 export type SendResult =
-  | { kind: 'queued'; queued: ChatQueued }
-  | { kind: 'stream'; response: Response }
+  { kind: 'queued'; queued: ChatQueued } | { kind: 'stream'; response: Response }
 
 /** `/sessions/*` calls. */
 export interface SessionsApi {

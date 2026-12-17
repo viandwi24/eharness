@@ -88,8 +88,7 @@ export type WriteResult =
  * @see docs/specs/08-filesystem-plugin.md#1-contract
  */
 export type DeleteResult =
-  | { ok: true }
-  | { ok: false; reason: 'missing' | 'conflict'; currentVersion?: string }
+  { ok: true } | { ok: false; reason: 'missing' | 'conflict'; currentVersion?: string }
 
 /**
  * Result of {@link FileSystem.move}. `'missing'`: `from` does not exist; `'exists'`: `to` exists
@@ -98,8 +97,7 @@ export type DeleteResult =
  * @see docs/specs/08-filesystem-plugin.md#1-contract
  */
 export type MoveResult =
-  | { ok: true }
-  | { ok: false; reason: 'missing' | 'exists' | 'conflict'; currentVersion?: string }
+  { ok: true } | { ok: false; reason: 'missing' | 'exists' | 'conflict'; currentVersion?: string }
 
 /**
  * One grep match.
@@ -258,13 +256,7 @@ export interface ToolMediaStore {
 
 /** Names of the file tools. */
 export type FileToolName =
-  | 'list_files'
-  | 'read_file'
-  | 'write_file'
-  | 'edit_file'
-  | 'delete_file'
-  | 'grep'
-  | 'glob'
+  'list_files' | 'read_file' | 'write_file' | 'edit_file' | 'delete_file' | 'grep' | 'glob'
 
 /**
  * Payload of the `data-filesystem.change` part, written on every mutation (`id` = path).

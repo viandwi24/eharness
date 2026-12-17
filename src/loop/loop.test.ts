@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import type { ModelMessage, Tool } from 'ai'
-import { applyCache, deepMerge, isAnthropicModel, layoutMessages, systemBlocks } from './prompt.ts'
+import {
+  applyCache,
+  deepMerge,
+  isAnthropicModel,
+  isGatewayAnthropicModel,
+  layoutMessages,
+  routingHints,
+  systemBlocks,
+} from './prompt.ts'
 import { stepEndEvent, toolSearchNames } from './step-events.ts'
 import { decideStop, findPending, type StepFacts } from './stop.ts'
 
@@ -131,6 +139,46 @@ describe('prompt layout (spec 02 §5)', () => {
     expect(isAnthropicModel({ provider: 'anthropic.messages', modelId: 'x' } as never)).toBe(true)
   })
 
+  test('Anthropic via a gateway: breakpoints apply to anthropic/… model objects, auto does not', () => {
+    const gateway = { provider: 'openrouter.chat', modelId: 'anthropic/claude-sonnet-4.6' } as never
+    const other = { provider: 'openrouter.chat', modelId: 'openai/gpt-5' } as never
+    expect(isAnthropicModel(gateway)).toBe(false)
+    expect(isGatewayAnthropicModel(gateway)).toBe(true)
+    expect(isGatewayAnthropicModel(other)).toBe(false)
+    const prompt = {
+      system: [{ role: 'system' as const, content: 'sys' }],
+      messages: [{ role: 'user' as const, content: 'hi' }] as ModelMessage[],
+      tools: {},
+      providerOptions: undefined,
+    }
+    const run = (model: never, mode?: 'auto' | 'breakpoints') =>
+      applyCache({
+        config: mode === undefined ? undefined : { mode, ttl: '1h' },
+        model,
+        prompt,
+        lastStable: 0,
+        lastStaticTool: undefined,
+      })
+    const marked = run(gateway, 'breakpoints')
+    expect(marked.system[0]?.providerOptions).toMatchObject({
+      anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } },
+    })
+    expect(marked.messages[0]?.providerOptions).toBeDefined()
+    expect(run(gateway, 'auto')).toBe(prompt)
+    expect(run(gateway)).toBe(prompt)
+    expect(run(other, 'breakpoints')).toBe(prompt)
+  })
+
+  test('routingHints: the session id goes to OpenRouter models only', () => {
+    const or = { provider: 'openrouter.chat', modelId: 'm' } as never
+    expect(routingHints(or, 'sess-1')).toEqual({ openrouter: { session_id: 'sess-1' } })
+    expect(routingHints(or, 'x'.repeat(257))).toBeUndefined()
+    expect(
+      routingHints({ provider: 'openai.chat', modelId: 'm' } as never, 'sess-1'),
+    ).toBeUndefined()
+    expect(routingHints('openrouter/x' as never, 'sess-1')).toBeUndefined()
+  })
+
   test('breakpoints: at most 4, one every 15 blocks back', () => {
     const long: ModelMessage[] = Array.from({ length: 40 }, (_, i) => ({
       role: i % 2 === 0 ? 'user' : 'assistant',
@@ -171,7 +219,7 @@ describe('cache.include', () => {
   test('a non-Anthropic provider gets no markers by default', () => {
     const result = applyCache({
       config: { mode: 'breakpoints' },
-      model: routed,
+      model: { provider: 'openrouter.chat', modelId: 'openai/gpt-5' } as never,
       prompt,
       lastStable: 0,
       lastStaticTool: undefined,

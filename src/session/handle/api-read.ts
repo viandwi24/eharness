@@ -140,6 +140,7 @@ export async function apiStats(s: SessionCtx): Promise<{
   hardLimit: number
   lastCompaction?: { markerId: string; before: number; after: number; at: number } | undefined
   pruned?: { outputs: number; chars: number } | undefined
+  guardTrimmedSteps?: number | undefined
   instructionBlocks?: InstructionBlockStats[] | undefined
   toolSources?: ToolSourceStats[] | undefined
 }> {

@@ -18,8 +18,7 @@ import type { ModelMessage } from 'ai'
  * text (file parts as `[file: name, mediaType]`) or a tool call the agent made, oldest first.
  */
 export type GuardTranscriptEntry =
-  | { role: 'user'; text: string }
-  | { role: 'tool-call'; toolName: string; input: unknown }
+  { role: 'user'; text: string } | { role: 'tool-call'; toolName: string; input: unknown }
 
 /**
  * Prefixes of user-role text the core (not a person) writes: reminders, projected data parts

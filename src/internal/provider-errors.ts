@@ -14,7 +14,7 @@
  * @see docs/specs/06-compaction.md#7-overflow-recovery
  * @see docs/specs/10-errors-and-stop-reasons.md#3-describeerror
  */
-import { APICallError, RetryError, StreamProviderError } from 'ai'
+import { APICallError, LoadAPIKeyError, RetryError, StreamProviderError } from 'ai'
 
 const MAX_CHAIN = 8
 
@@ -106,4 +106,48 @@ export function textsOf(error: object): string[] {
   const e = error as Record<string, unknown>
   for (const value of [e.message, e.responseBody, e.body, e.data, e.error]) pushText(out, value)
   return out
+}
+
+const NETWORK_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_SOCKET',
+  'ConnectionRefused',
+  'ConnectionClosed',
+  'FailedToOpenSocket',
+])
+
+/**
+ * True when `error` says the model provider could not serve the call at all: no connection or
+ * network failure, an authentication or credit rejection (401, 402, 403), a rate limit (429), a
+ * timeout (408) or a server error (5xx). A request the provider understood and refused (400, 404,
+ * 422, a context overflow, a content filter) is not an outage: the next call may work.
+ *
+ * Used by compaction to stop asking a model that is down to summarize (spec 06 §4).
+ */
+export function isProviderOutage(error: unknown): boolean {
+  for (const item of errorChain(error)) {
+    if (LoadAPIKeyError.isInstance(item)) return true
+    const status = statusOf(item)
+    if (status !== undefined) {
+      if (status === 401 || status === 402 || status === 403 || status === 408 || status === 429) {
+        return true
+      }
+      if (status >= 500 && status <= 599) return true
+      continue
+    }
+    // an AI SDK provider error with no status never got an HTTP answer: the connection failed
+    if (APICallError.isInstance(item) || StreamProviderError.isInstance(item)) return true
+    const code = (item as { code?: unknown }).code
+    if (typeof code === 'string' && NETWORK_CODES.has(code)) return true
+    if (item instanceof TypeError && /fetch failed|network|connect/i.test(item.message)) return true
+  }
+  return false
 }

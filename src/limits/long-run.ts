@@ -63,8 +63,7 @@ export type LongRunSession = Pick<HarnessSession, 'enqueue' | 'abort' | 'recover
 
 /** An agent (or any source of sessions), or a function returning it (agents are built after plugins). */
 export type LongRunSessions =
-  | { session(id: string): LongRunSession }
-  | (() => { session(id: string): LongRunSession })
+  { session(id: string): LongRunSession } | (() => { session(id: string): LongRunSession })
 
 /** Input of the `continuePrompt` function. */
 export interface LongRunContinueInfo {

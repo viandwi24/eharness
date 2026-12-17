@@ -58,7 +58,7 @@ describe('hooks are bounded (K-03)', () => {
       setup: () => ({ hooks: { 'input.submit': never } }),
     } as never)
     const agent = build({ plugins: [plugin], hooks: { timeoutMs: 30 } }, warnings)
-    const result = (await guard(agent.session('s').send('a').result)) as any
+    const result = (await guard(agent.session('s').send('a').result)) as { stop?: string }
     expect(result).not.toBe('HUNG')
     expect(result.stop).not.toBe('complete')
     expect(warnings.some((w) => w.code === 'W_HOOK_TIMEOUT')).toBe(true)
@@ -86,11 +86,13 @@ describe('hooks are bounded (K-03)', () => {
       warnings,
     )
     const s = agent.session('s')
-    const result = (await s.send('a').result) as any
+    const result = (await s.send('a').result) as { stop?: string }
     expect(result.stop).toBe('blocked')
     expect(JSON.stringify(warnings)).not.toContain('SECRET')
     expect(warnings.some((w) => w.code === 'W_HOOK_FAILED')).toBe(true)
-    expect(String(((logged[0] as any)[1] as any).error.message)).toContain('ECONNREFUSED')
+    expect(
+      String(((logged[0] as unknown[])[1] as { error: { message: unknown } }).error.message),
+    ).toContain('ECONNREFUSED')
     await agent.close()
   })
 })
@@ -104,7 +106,7 @@ describe('model stream idle timeout (K-03)', () => {
       storage: { messages: inMemoryMessages(), state: inMemoryState() },
       logger: quiet,
     } as never)
-    const result = (await guard(agent.session('s').send('a').result, 4000)) as any
+    const result = (await guard(agent.session('s').send('a').result, 4000)) as { stop?: string }
     expect(result).not.toBe('HUNG')
     expect(result.stop).toBe('timeout')
     await agent.close()

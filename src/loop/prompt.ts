@@ -62,6 +62,30 @@ export function isAnthropicModel(model: LanguageModel): boolean {
   return model.provider.startsWith('anthropic')
 }
 
+/**
+ * True for an Anthropic model reached through a gateway provider: a model object whose id is
+ * `anthropic/…` (OpenRouter, Vercel AI Gateway) under a provider that is not Anthropic's own.
+ */
+export function isGatewayAnthropicModel(model: LanguageModel): boolean {
+  if (typeof model === 'string') return false
+  return !model.provider.startsWith('anthropic') && model.modelId.startsWith('anthropic/')
+}
+
+/** OpenRouter accepts a session id of at most 256 characters. */
+const MAX_ROUTING_SESSION_ID = 256
+
+/**
+ * Provider options that tell a routing gateway which session a call belongs to, so it can keep the
+ * calls on one upstream (the prompt cache is per upstream). OpenRouter models get
+ * `openrouter.session_id`; other models get nothing (never leak the id to other providers).
+ * `undefined` when there is nothing to add.
+ */
+export function routingHints(model: LanguageModel, sessionId: string): ProviderOptions | undefined {
+  if (typeof model === 'string' || !model.provider.startsWith('openrouter')) return undefined
+  if (sessionId === '' || sessionId.length > MAX_ROUTING_SESSION_ID) return undefined
+  return { openrouter: { session_id: sessionId } }
+}
+
 /** True when `config.include` accepts the model; a predicate that throws counts as false. */
 function included(config: CacheConfig | undefined, model: LanguageModel): boolean {
   try {
@@ -135,8 +159,11 @@ export function applyCache(args: {
 }): CachedPrompt {
   const { config, prompt } = args
   if (config === false) return prompt
-  if (!isAnthropicModel(args.model) && !included(config, args.model)) return prompt
   const mode = config?.mode ?? 'auto'
+  // a gateway that forwards message-level `cacheControl` (spec 02 §6.1): breakpoints only, since
+  // the call-level `auto` option is not forwarded by gateways
+  const viaGateway = mode === 'breakpoints' && isGatewayAnthropicModel(args.model)
+  if (!isAnthropicModel(args.model) && !viaGateway && !included(config, args.model)) return prompt
   const control = cacheControl(config ?? {})
   if (mode === 'auto') {
     return {

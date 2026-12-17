@@ -88,10 +88,7 @@ export interface DeviceCodeAuth {
 
 /** How a connector authenticates. `apiKey` fields are merged into the settings form. */
 export type ConnectorAuth =
-  | { type: 'none' }
-  | { type: 'apiKey'; fields: z.ZodObject }
-  | OAuth2Auth
-  | DeviceCodeAuth
+  { type: 'none' } | { type: 'apiKey'; fields: z.ZodObject } | OAuth2Auth | DeviceCodeAuth
 
 /** Per-scope defaults used when a connection is created (see `ensureBuiltinConnections`). */
 export interface ScopeDefaults {
@@ -466,14 +463,7 @@ export interface EnablementStore {
 
 /** What a user is shown, as data. Every view has `viewId` (changes whenever the view changes) and `step`. */
 export type FlowView =
-  | FormView
-  | OAuthView
-  | DeviceCodeView
-  | QrView
-  | ChooseView
-  | ConfirmView
-  | StatusView
-  | ErrorView
+  FormView | OAuthView | DeviceCodeView | QrView | ChooseView | ConfirmView | StatusView | ErrorView
 
 /** Common view fields. */
 interface ViewBase {

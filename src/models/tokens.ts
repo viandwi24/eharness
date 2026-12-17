@@ -343,6 +343,10 @@ export function contextLimits(
   // a function form is resolved per turn by the caller and passed in `options.summarizeAt`
   const summarizeAt =
     options.summarizeAt ?? (typeof configured === 'number' ? configured : DEFAULT_SUMMARIZE_AT)
+  const cap =
+    config.compaction === false || config.compaction === undefined
+      ? undefined
+      : config.compaction.summarizeAtTokens
   const ratio =
     (config.guard?.maxContextRatio ?? DEFAULT_MAX_CONTEXT_RATIO) * (options.ratioFactor ?? 1)
   const reserve =
@@ -358,7 +362,11 @@ export function contextLimits(
     // guard then trims every call silently while the summary never triggers (spec 06 §1)
     summarizeAt: Math.max(
       1,
-      Math.min(Math.floor(window * summarizeAt), Math.floor(hardLimit * SUMMARIZE_BELOW_HARD)),
+      Math.min(
+        Math.floor(window * summarizeAt),
+        Math.floor(hardLimit * SUMMARIZE_BELOW_HARD),
+        typeof cap === 'number' && Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : Infinity,
+      ),
     ),
     hardLimit,
   }
@@ -372,6 +380,7 @@ export function buildStats(
   lastCompaction?: ContextStats['lastCompaction'],
   pruned?: ContextStats['pruned'],
   split?: Pick<ContextStats, 'instructionBlocks' | 'toolSources'>,
+  guardTrimmedSteps?: number,
 ): ContextStats {
   const instructions = calibration.apply(raw.instructions)
   const tools = calibration.apply(raw.tools)
@@ -387,6 +396,9 @@ export function buildStats(
   }
   if (lastCompaction !== undefined) stats.lastCompaction = lastCompaction
   if (pruned !== undefined) stats.pruned = pruned
+  if (guardTrimmedSteps !== undefined && guardTrimmedSteps > 0) {
+    stats.guardTrimmedSteps = guardTrimmedSteps
+  }
   if (split?.instructionBlocks !== undefined) stats.instructionBlocks = split.instructionBlocks
   if (split?.toolSources !== undefined) stats.toolSources = split.toolSources
   return stats

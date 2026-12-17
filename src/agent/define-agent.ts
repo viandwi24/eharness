@@ -289,6 +289,7 @@ function validateNumbers(config: HarnessAgentConfig): void {
   checkNumber('loop.progress.nudges', progress?.nudges, 'non-negative-int')
   const compaction = config.compaction === false ? undefined : config.compaction
   checkNumber('compaction.summarizeAt', staticOnly(compaction?.summarizeAt), 'ratio-open')
+  checkNumber('compaction.summarizeAtTokens', compaction?.summarizeAtTokens, 'positive-int')
   checkNumber('compaction.keepLast', staticOnly(compaction?.keepLast), 'non-negative-int')
   checkNumber('compaction.maxSummaryTokens', compaction?.maxSummaryTokens, 'positive-int')
   checkNumber('compaction.contextWindow', compaction?.contextWindow, 'positive')

@@ -10,6 +10,7 @@ import { HarnessError, isHarnessError } from '../errors.ts'
 import { hookFailed, hookTimeoutOf, runHook } from '../internal/hook-run.ts'
 import { describeModel } from '../internal/model.ts'
 import { observeSpan } from '../internal/observe.ts'
+import { isProviderOutage } from '../internal/provider-errors.ts'
 import { errorText } from '../internal/util.ts'
 import { createKindMessage } from '../messages/kinds.ts'
 import { project } from '../messages/project.ts'
@@ -111,6 +112,8 @@ export type CompactOutcome =
         | 'no-gain'
         | 'aborted'
         | 'failed-earlier'
+        /** An automatic trigger while the model provider is failing (spec 06 §4). */
+        | 'provider-failing'
         | 'budget'
         /** `flushOnly` requests only: no `compaction.before` hook asked for a flush. */
         | 'no-hook'
@@ -163,6 +166,18 @@ export interface SessionCompaction {
   ): ContextStats
   /** Run one compaction (never concurrently for the session). */
   compact(request: CompactRequest): Promise<CompactOutcome>
+  /**
+   * True while the model provider is failing for this session (its last step or summarizer call
+   * ended with a network, auth, credit, rate limit or 5xx error). Automatic compaction is then
+   * skipped (`provider-failing`): it would call the same failing model. Cleared by the next
+   * answered step or summary. In memory; a manual `compact()` ignores it.
+   */
+  providerFailing: boolean
+  /**
+   * The guard trimmed the request of a step (dropped turns or halved outputs): counts it and
+   * returns the new count (in memory, per session handle).
+   */
+  noteGuardTrimming(): number
 }
 
 /** Create the compaction engine of one session. */
@@ -220,6 +235,7 @@ export function createSessionCompaction(deps: {
     if (typeof settings.model === 'function') effective.model = model
   }
   const enabled = config.compaction !== false
+  let providerFailing = false
   const custom = settings.countTokens
   const count: CountTokens =
     custom === undefined
@@ -235,6 +251,7 @@ export function createSessionCompaction(deps: {
   const calibration = createCalibration()
   const isBoundary = (m: HarnessUIMessage) => isBoundaryMessage(m, registry)
   let running = false
+  let guardTrimmedSteps = 0
   const prune = resolvePrune(config.compaction)
   /** Prune saving per message object (spec 06 §5.0 accounting); a changed message is a new object. */
   const savings = new WeakMap<HarnessUIMessage, { tokens: number } & PruneStats>()
@@ -462,8 +479,10 @@ export function createSessionCompaction(deps: {
         onUsage: (usage) => request.onUsage?.(usage, summarizer, 'compaction'),
       })
       summary = result.summary
+      providerFailing = false
     } catch (error) {
       if (isAborted(request.signal)) return { status: 'skipped', reason: 'aborted' }
+      if (isProviderOutage(error)) providerFailing = true
       const reason = error instanceof SummarizeError ? error.reason : undefined
       return {
         status: 'failed',
@@ -552,6 +571,13 @@ export function createSessionCompaction(deps: {
 
   return {
     enabled,
+    get providerFailing() {
+      return providerFailing
+    },
+    set providerFailing(value: boolean) {
+      providerFailing = value
+    },
+    noteGuardTrimming: () => ++guardTrimmedSteps,
     calibration,
     count,
     window,
@@ -571,6 +597,7 @@ export function createSessionCompaction(deps: {
         lastCompaction(),
         options.pruned,
         options.split,
+        guardTrimmedSteps,
       )
     },
     async compact(request) {

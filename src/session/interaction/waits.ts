@@ -56,8 +56,7 @@ export function unresolvedCount(pending: PendingState): number {
  * with a timeout (spec 11 §7.1 rule 5). Both record their timeout result the same way.
  */
 export type TimedWait =
-  | PendingExternal
-  | (PendingClientTool & Required<Pick<PendingClientTool, 'waitId' | 'onTimeout'>>)
+  PendingExternal | (PendingClientTool & Required<Pick<PendingClientTool, 'waitId' | 'onTimeout'>>)
 
 /** True for a client tool call that takes part in the wait machinery (it has a `waitId`). */
 function isTimedClient(c: PendingClientTool): c is TimedWait & PendingClientTool {

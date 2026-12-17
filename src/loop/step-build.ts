@@ -8,7 +8,7 @@ import { hookFailed } from '../internal/hook-run.ts'
 import { sanitizeModelMessages } from '../messages/sanitize.ts'
 import { MAX_STEPS_WRAP_UP } from '../messages/texts.ts'
 import type { StepPreparePatch } from '../plugin/types.ts'
-import { applyCache, deepMerge, layoutMessages, systemBlocks } from './prompt.ts'
+import { applyCache, deepMerge, layoutMessages, routingHints, systemBlocks } from './prompt.ts'
 import type { LoopResult, StepRequest, StepsCtx } from './step-ctx.ts'
 import { aborted, firstOfContinuation, runBounded } from './step-guards.ts'
 import { mergeSettings } from './step-settings.ts'
@@ -92,6 +92,8 @@ export async function buildStep(st: StepsCtx): Promise<StepRequest | LoopResult>
     }
   }
   providerOptions = deepMerge(settings.providerOptions, providerOptions)
+  // a session id for routing gateways; an app-set value wins (spec 23 §OpenRouter)
+  providerOptions = deepMerge(routingHints(stepModel, st.rt.id), providerOptions)
   // the output tool is always active (tool mode); a retry step must call it (spec 05 §3.3)
   if (st.output?.tool !== undefined && !st.wrapping) {
     if (activeTools !== undefined && !activeTools.includes(st.output.toolName)) {

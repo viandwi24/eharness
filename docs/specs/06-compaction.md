@@ -19,6 +19,13 @@ export interface CompactionConfig {
    */
   summarizeAt?: number | ((ctx: HarnessContext) => number | Promise<number>)
   /**
+   * Absolute cap, in tokens, of the threshold: it triggers at `min(summarizeAt × window,
+   * summarizeAtTokens)` (still at most 95% of the hard limit). Default: none. On a 1M window the
+   * default ratio lets every call carry up to 750K tokens; a cap such as 200_000 bounds cost,
+   * latency and long-context degradation. It only lowers the threshold. Positive integer.
+   */
+  summarizeAtTokens?: number
+  /**
    * Most recent COMPLETED turns kept verbatim (the current turn is always kept). Default 4.
    * A function is read once per turn (below).
    */
@@ -118,6 +125,8 @@ export interface ContextStats {
   lastCompaction?: { markerId: string; before: number; after: number; at: number }
   /** Prune stage (§5.0): outputs replaced and characters saved; present only when prune is on. */
   pruned?: { outputs: number; chars: number }
+  /** Steps of this session handle whose request the guard trimmed (§6); present only when > 0. */
+  guardTrimmedSteps?: number
   /** `instructions` by owner and refresh class, in prompt order. Sum = `instructions` within rounding. */
   instructionBlocks?: Array<{ owner: string; refresh: 'static' | 'session' | 'turn'; tokens: number }>
   /** `tools` by source, in order of first appearance. Sum = `tools` within rounding. */
@@ -187,6 +196,20 @@ budget + kept part + instructions + tools) would not be below `summarizeAt`. The
 status is written only when the skip rule passed.
 
 An automatic compaction that failed (§5.5) is not retried in the same turn; the guard takes over.
+
+**Provider failing (no compaction on a dead provider).** The summarizer (and the pre-compaction
+flush) use the same model provider as the steps. While the provider is failing, an automatic
+compaction (`turn` or `auto`) is skipped with `reason: 'provider-failing'` (no summarizer call, no
+flush, no warning) instead of adding a second failing call to every failed step. The session
+engine keeps one in-memory flag: it is set when a step ends in a provider outage, or when the
+summarizer call itself fails with one, and cleared by the next answered step or summary. A
+provider outage is a network or connection failure (an AI SDK provider error with no HTTP
+status, `ECONNREFUSED`, `fetch failed`, ...), a 401, 402, 403, 408 or 429 status, a 5xx status or
+a missing API key. A request the provider understood and refused (400, 404, 422, a content filter)
+is not an outage. Overflow recovery (§7) always runs: the provider answered. A manual `compact()`
+and `flush()` ignore the flag. The flag lives in the session handle: after a restart (or on
+another instance) the first automatic compaction may spend one call to find out. On a successful
+turn nothing changes.
 
 **Thrash (0.4.0).** After a successful mid-turn compaction (before step `s` = step `s`) or
 overflow-recovery compaction (the step being retried) the core remembers its step index. A
@@ -264,6 +287,13 @@ is considered. Normative rules:
 6. **Summarizer transcript** (§5.3) uses the original outputs (capped at 2 000 characters), not
    the placeholders: the summary is where information is condensed.
 7. **Accounting:** see §2 (`ContextStats.messages` reflects the pruned wire, `ContextStats.pruned`).
+
+**Default and recommendation.** Prune stays off by default: turning it on changes what the model
+sees (an output the model may still want to re-read becomes a placeholder), which `api-stability`
+treats as a material default change. Recommended for agents with large tool outputs (file reads,
+web pages, shell logs) and long sessions: `compaction: { prune: {} }`. It is cheaper than the
+summary and, per rule 5, costs one prefix change per turn instead of carrying up to 50K-character
+outputs until summarization.
 
 ### 5.1 Split
 
@@ -562,6 +592,10 @@ A `step.prepare` `messages` rewrite is treated as the current turn (no droppable
       `{ truncated: true, preview, originalChars }`) until the request fits. JSON outputs are
       measured **serialized** (escapes count): the preview keeps as many characters as fit the
       halved size once serialized, so an escape-heavy preview (`"`, `\`) still shrinks;
+   Trimming changes the prompt prefix, so every step that trims is a cache miss. The first one of a
+   session raises `W_GUARD_TRIMMING` (once per session handle, in addition to the per-turn
+   `W_CONTEXT_TRUNCATED`) and each is counted in `stats().guardTrimmedSteps`. The remedies are a
+   lower `summarizeAt`, `summarizeAtTokens` or `prune` (§5.0).
    3. if still over → end the turn with `stop: 'error'`, error code `EH_CONTEXT_OVERFLOW`.
 
 The guard only changes the wire, never stored messages. Truncation uses the same head + tail

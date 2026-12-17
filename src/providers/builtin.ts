@@ -176,8 +176,8 @@ const openRouterSettings = z.object({
     .meta({
       title: 'Prefer the same provider within a session',
       description:
-        'Tries the provider that served the previous call of the same conversation first, so the prompt cache stays warm. Default: off.',
-      default: false,
+        'Tries the provider that served the previous call of the same conversation first, so the prompt cache stays warm (the cache is per upstream provider). A provider that failed is forgotten. Default: on; turn it off to let OpenRouter route every call.',
+      default: true,
       ...ehMeta({ group: 'advanced' }),
     }),
 })
@@ -211,8 +211,14 @@ function slugList(value: string | undefined): string[] {
 /** OpenRouter reports the provider display name (`Amazon Bedrock`); routing wants the slug. */
 const slugOf = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, '-')
 
-/** A stable key of a conversation: the text of its first two prompt messages. */
-function conversationKey(modelId: string, prompt: unknown): string {
+/**
+ * A stable key of a conversation: the session id the loop sends as `openrouter.session_id`
+ * (OpenRouter's own sticky-routing hint; stable across compaction and distinct per session), else
+ * the text of the first two prompt messages.
+ */
+function conversationKey(modelId: string, prompt: unknown, sessionId?: unknown): string {
+  if (typeof sessionId === 'string' && sessionId !== '')
+    return `${modelId}\u0000session:${sessionId}`
   const parts: string[] = [modelId]
   for (const message of Array.isArray(prompt) ? prompt.slice(0, 2) : []) {
     const m = message as { role?: unknown; content?: unknown }
@@ -240,7 +246,7 @@ const upstreamOf = (metadata: unknown): string | undefined => {
 /**
  * App-side sticky routing: remembers which upstream provider served the previous call of a
  * conversation and sends it first in `provider.order` of the next one (OpenRouter's prompt cache
- * only works within one provider). The conversation is told apart by its first two prompt messages.
+ * only works within one provider). The conversation is told apart by the session id the loop sends as `openrouter.session_id` (also OpenRouter's native sticky hint), falling back to the first two prompt messages.
  * A failed call (rejected, an `error` stream part, a broken stream) forgets the remembered provider,
  * so the next call is routed by OpenRouter again instead of returning to a failing upstream.
  */
@@ -258,7 +264,10 @@ function stickyRouting(
   const withOrder = (
     params: Record<string, unknown>,
   ): { params: Record<string, unknown>; key: string } => {
-    const key = conversationKey(m.modelId, params.prompt)
+    const sessionId = (
+      params.providerOptions as { openrouter?: { session_id?: unknown } } | undefined
+    )?.openrouter?.session_id
+    const key = conversationKey(m.modelId, params.prompt, sessionId)
     const sticky = learned.get(key)
     // an excluded upstream is never preferred (it was learned before the setting changed)
     if (sticky === undefined || base?.ignore?.includes(sticky) === true) return { params, key }
@@ -433,7 +442,7 @@ export function openRouterProvider(options: OpenRouterProviderOptions): Provider
               : provider.languageModel(id, modelSettings)
           ) as LanguageModel
           const routed =
-            s.stickyProvider === true
+            s.stickyProvider !== false
               ? stickyRouting(model, learned, hasRouting ? routing : undefined)
               : model
           return openRouterReasoning(routed)

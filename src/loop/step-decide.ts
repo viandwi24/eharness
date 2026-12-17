@@ -41,6 +41,9 @@ export async function decideNext(
     st.external = []
     return { stop: 'complete', steps: 0, model: st.model }
   }
+  // the provider answered, or failed: automatic compaction waits while it is failing (spec 06 §4)
+  if (!sawError) st.compaction.noteStep(undefined)
+  else if (rawError !== undefined) st.compaction.noteStep(rawError)
 
   const pending =
     response === undefined || finishReason !== 'tool-calls'

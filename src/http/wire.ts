@@ -33,11 +33,7 @@ export type HttpLayerErrorCode =
  * `EH_INTERNAL`, and codes the app returns from `authorize` (`{ deny, code }`).
  */
 export type HttpErrorCode =
-  | HttpLayerErrorCode
-  | HarnessErrorCode
-  | HarnessNoticeCode
-  | 'EH_INTERNAL'
-  | (string & {})
+  HttpLayerErrorCode | HarnessErrorCode | HarnessNoticeCode | 'EH_INTERNAL' | (string & {})
 
 /** The body of every non-2xx answer of the routes. */
 export interface HttpErrorBody {

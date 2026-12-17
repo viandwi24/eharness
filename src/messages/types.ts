@@ -163,8 +163,7 @@ export type WaitTimeoutResult = { errorText: string } | { output: JSONValue }
  * the timeout result (`by: 'timeout'`).
  */
 export type WaitResult =
-  | { output: JSONValue; by: 'result' | 'timeout' }
-  | { errorText: string; by: 'result' | 'timeout' }
+  { output: JSONValue; by: 'result' | 'timeout' } | { errorText: string; by: 'result' | 'timeout' }
 
 /** One external wait of the pending state (spec 11 §4.2). */
 export interface PendingExternal {
@@ -307,6 +306,12 @@ export interface ContextStats {
    * saved (original − placeholder). Present only when `compaction.prune` is on.
    */
   pruned?: { outputs: number; chars: number }
+  /**
+   * Steps of this session (since the handle opened) whose request the hard-limit guard trimmed
+   * (dropped turns or halved tool outputs). Present only when above 0. Trimming changes the
+   * prompt prefix, so a growing count means a cache miss on those calls (spec 06 §6).
+   */
+  guardTrimmedSteps?: number
   /**
    * `instructions` split by owner and refresh class, in prompt order (spec 06 §2). The tokens are
    * calibrated like the totals; their sum equals `instructions` within rounding.

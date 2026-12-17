@@ -73,5 +73,4 @@ export interface ModelThinking {
  * then `<provider family>/<modelId>` (`anthropic/claude-sonnet-4-6`), then `<modelId>`.
  */
 export type ModelCatalog =
-  | Record<string, ModelInfo>
-  | ((model: LanguageModel) => ModelInfo | undefined)
+  Record<string, ModelInfo> | ((model: LanguageModel) => ModelInfo | undefined)

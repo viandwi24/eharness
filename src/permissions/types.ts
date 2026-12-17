@@ -10,12 +10,7 @@ import type { GuardTranscriptEntry, JudgeCoordinator } from '../index.ts'
  * (docs/engineering/api-stability.md). The other modes are not affected.
  */
 export type PermissionMode =
-  | 'default'
-  | 'acceptEdits'
-  | 'plan'
-  | 'dontAsk'
-  | 'bypassPermissions'
-  | 'auto'
+  'default' | 'acceptEdits' | 'plan' | 'dontAsk' | 'bypassPermissions' | 'auto'
 
 /** Every mode, in the order of the table in spec 18 §3. */
 export const PERMISSION_MODES: readonly PermissionMode[] = [
@@ -192,16 +187,7 @@ export type AutoListener = (event: AutoEvent) => void
  * | `other` | anything else (MCP tools, custom tools); asks, denied in plan mode |
  */
 export type ToolKind =
-  | 'read'
-  | 'write'
-  | 'shell'
-  | 'fetch'
-  | 'search'
-  | 'agent'
-  | 'ask'
-  | 'plan-exit'
-  | 'safe'
-  | 'other'
+  'read' | 'write' | 'shell' | 'fetch' | 'search' | 'agent' | 'ask' | 'plan-exit' | 'safe' | 'other'
 
 /** How the output of a listing tool is parsed to hide paths a `Read` rule protects. */
 export type ListingFormat = 'grep' | 'list' | 'paths'

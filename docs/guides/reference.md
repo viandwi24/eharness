@@ -251,7 +251,7 @@ their own with `ctx.warn()`. Codes (`WarningCode`, spec 10 §2):
 | Area | Codes |
 |---|---|
 | Loop and cost | `W_LOOP_STUCK` (`details.kind` includes `'tool-errors'`), `W_CONTINUE_LIMIT`, `W_BUDGET` (`details.scope`: `'turn'`, `'session'`, `'ledger'`), `W_MODEL_UNPRICED`, `W_BUDGET_LEDGER_FAILED` (`budget.ledger.onError: 'continue'`), `W_OUTPUT_INVALID` |
-| Context | `W_DEFAULT_CONTEXT_WINDOW`, `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_CACHE_BUST` (also `details.reason: 'client-tools'`), `W_PAGE_CONTEXT_LIMITED` |
+| Context | `W_DEFAULT_CONTEXT_WINDOW`, `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_GUARD_TRIMMING`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_CACHE_BUST` (also `details.reason: 'client-tools'`), `W_PAGE_CONTEXT_LIMITED` |
 | Tools and sources | `W_SHADOWED`, `W_TOOL_SOURCE_FAILED`, `W_INVALID_TOOL_NAME`, `W_MCP_DRIFT`, `W_TOOL_OUTPUT_LIMITED`, `W_GRANT_IGNORED` |
 | Skills | `W_INVALID_SKILL`, `W_SKILL_SOURCE_FAILED` |
 | Messages and parts | `W_INVALID_MESSAGE`, `W_REPAIRED_MESSAGE`, `W_UNKNOWN_DATA_PART`, `W_UNKNOWN_STORED_PART`, `W_WRITE_OUTSIDE_TURN`, `W_TRANSIENT_OVERRIDE`, `W_INVARIANT_VIOLATION` (`debug.invariants`) |

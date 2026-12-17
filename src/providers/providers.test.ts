@@ -901,7 +901,7 @@ describe('openRouterProvider routing and usage accounting', () => {
     expect(byPath.providerOrder?.group).toBe('advanced')
     expect(byPath.ignoreProviders?.group).toBe('advanced')
     expect(byPath.allowFallbacks).toMatchObject({ kind: 'boolean', default: true })
-    expect(byPath.stickyProvider).toMatchObject({ kind: 'boolean', default: false })
+    expect(byPath.stickyProvider).toMatchObject({ kind: 'boolean', default: true })
   })
 
   test('the AI SDK reasoning option becomes OpenRouter reasoning effort; provider-default sends none', async () => {
@@ -959,6 +959,56 @@ describe('openRouterProvider routing and usage accounting', () => {
     return { model, wrapped: instance.languageModel('m'), providerOf }
   }
   const bedrock = { openrouter: { provider: 'Amazon Bedrock' } }
+
+  test('sticky provider is on by default and can be turned off', async () => {
+    const make = (settings: Record<string, unknown>) => {
+      const model = scriptedModel(
+        [
+          { text: 'a', providerMetadata: bedrock },
+          { text: 'b', providerMetadata: bedrock },
+        ],
+        { provider: 'openrouter.chat', modelId: 'm' },
+      )
+      const def = openRouterProvider({ createOpenRouter: () => () => model })
+      const instance = def.create(validateSettings(def.settings, { apiKey: KEY, ...settings }))
+      return { model, wrapped: instance.languageModel('m') }
+    }
+    const run = async (settings: Record<string, unknown>) => {
+      const { model, wrapped } = make(settings)
+      const call = () =>
+        generateText({ model: wrapped, messages: [{ role: 'user', content: 'hi' }] })
+      await call()
+      await call()
+      return (
+        model.doGenerateCalls[1]?.providerOptions as
+          | { openrouter?: { provider?: unknown } }
+          | undefined
+      )?.openrouter?.provider
+    }
+    expect(await run({})).toEqual({ order: ['amazon-bedrock'] })
+    expect(await run({ stickyProvider: false })).toBeUndefined()
+  })
+
+  test('sticky provider: the session id keys the conversation, the prompt hash is the fallback', async () => {
+    const { model, wrapped, providerOf } = stickySetup([
+      { text: 'a', providerMetadata: bedrock },
+      { text: 'b', providerMetadata: bedrock },
+      { text: 'c', providerMetadata: bedrock },
+    ])
+    const call = (session: string, text: string) =>
+      generateText({
+        model: wrapped,
+        messages: [{ role: 'user', content: text }],
+        providerOptions: { openrouter: { session_id: session } },
+      })
+    // same session, different first messages (e.g. after compaction): still sticky
+    await call('s1', 'first prompt')
+    await call('s1', 'a completely different prompt')
+    // another session with the same prompt: not sticky yet
+    await call('s2', 'first prompt')
+    expect(providerOf(model.doGenerateCalls, 1)).toEqual({ order: ['amazon-bedrock'] })
+    expect(providerOf(model.doGenerateCalls, 2)).toBeUndefined()
+  })
 
   test('sticky provider: an excluded upstream is never put first', async () => {
     const model = scriptedModel(

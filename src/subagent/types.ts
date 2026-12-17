@@ -114,8 +114,7 @@ export interface SubagentDefinition {
  * parent (so the catalog may vary per session, person or tenant). A function of no arguments works.
  */
 export type SubagentCatalog =
-  | Record<string, SubagentDefinition>
-  | ((ctx: HarnessContext) => Record<string, SubagentDefinition>)
+  Record<string, SubagentDefinition> | ((ctx: HarnessContext) => Record<string, SubagentDefinition>)
 
 /** What the `answer` callback is asked (`approvals: 'inline'`). */
 export type SubagentApprovalRequest =

@@ -23,12 +23,7 @@ export type ScriptedStreamPart =
 
 /** Finish reasons a scripted step can report. */
 export type ScriptedFinishReason =
-  | 'stop'
-  | 'length'
-  | 'content-filter'
-  | 'tool-calls'
-  | 'error'
-  | 'other'
+  'stop' | 'length' | 'content-filter' | 'tool-calls' | 'error' | 'other'
 
 /**
  * One scripted model call.

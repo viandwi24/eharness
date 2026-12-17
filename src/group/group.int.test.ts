@@ -434,7 +434,7 @@ describe('concurrent routing (spec 16 §5)', () => {
     await session.idle()
     await answered(await route(msg(alice, 'q2', { mentionsBot: true })))
     const seen = [0, 1].map((i) => count(promptText(model, i), 'RACED-GATED'))
-    expect(seen[0]! + seen[1]!).toBe(1) // exactly once, never lost
+    expect((seen[0] ?? 0) + (seen[1] ?? 0)).toBe(1) // exactly once, never lost
     await agent.close()
   })
 

@@ -37,6 +37,25 @@ function makeAgent(config: Partial<HarnessAgentConfig> = {}) {
   return { agent, messages, state }
 }
 
+/**
+ * AI SDK 7.0 let a tool start (and write its transient `data-eh.status { state: 'tool' }`) before the
+ * step's `start-step` reached the stream; 7.1 writes it after. The position is not contract (spec
+ * 04 §2), so goldens record the 7.1 order and a status that precedes `start-step` is moved behind it.
+ */
+function toolStatusAfterStartStep(chunks: unknown): UIMessageChunk[] {
+  const out = [...(chunks as UIMessageChunk[])]
+  for (let i = 0; i < out.length - 1; i++) {
+    const a = out[i] as { type: string; data?: { state?: string } }
+    if (
+      a.type === 'data-eh.status' &&
+      a.data?.state === 'tool' &&
+      out[i + 1]?.type === 'start-step'
+    )
+      [out[i], out[i + 1]] = [out[i + 1] as UIMessageChunk, out[i] as UIMessageChunk]
+  }
+  return out
+}
+
 async function expectGolden(name: string, value: unknown): Promise<void> {
   const file = Bun.file(new URL(`./__golden__/${name}.json`, import.meta.url))
   const actual = JSON.parse(JSON.stringify(value))
@@ -54,7 +73,7 @@ describe('scenario 1: two-step turn (tool call → answer)', () => {
     const run = agent.session('s1').send('Weather in Oslo?')
     const chunks = await collect(run.stream)
     const result = await run.result
-    await expectGolden('two-step-turn.chunks', normalizeVolatile(chunks))
+    await expectGolden('two-step-turn.chunks', toolStatusAfterStartStep(normalizeVolatile(chunks)))
 
     expect(result.stop).toBe('complete')
     expect(result.steps).toBe(2)
@@ -86,7 +105,7 @@ describe('scenario 1: two-step turn (tool call → answer)', () => {
       const run = agent.session(`s${i}`).send('Weather in Oslo?')
       const chunks = await collect(run.stream)
       await run.result
-      expect(normalizeVolatile(chunks)).toEqual(golden)
+      expect(toolStatusAfterStartStep(normalizeVolatile(chunks))).toEqual(golden)
     }
   })
 

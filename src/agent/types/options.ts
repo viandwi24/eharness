@@ -301,6 +301,13 @@ export interface CompactionConfig {
    */
   summarizeAt?: CompactionOption<number>
   /**
+   * Absolute cap, in tokens, of the summarize threshold: compaction triggers at
+   * `min(summarizeAt × window, summarizeAtTokens)`. A 1M-token window at the default ratio would
+   * carry up to 750K tokens on every call (cost, latency, long-context quality); this keeps it
+   * bounded. Default: none (no cap). Never raises the threshold above the ratio one.
+   */
+  summarizeAtTokens?: number
+  /**
    * Most recent completed turns kept verbatim. Default 4. A function is read once per turn with
    * the ctx; an invalid or throwing result falls back to the default.
    */

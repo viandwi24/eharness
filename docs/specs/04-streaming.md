@@ -42,9 +42,10 @@ message carry it as `part.providerMetadata.eharness.durationMs`. A reasoning par
 before the provider wire is built, so the model request is unchanged.
 
 The transient `data-eh.status { state: 'tool' }` chunk is written by the core's execute wrapper
-when a tool starts; with recent AI SDK versions (observed with 7.0.127) a tool can start before its step's
-`start-step` chunk reaches the stream, so the status may precede `start-step` (transient: it never
-changes the message). `finish` / `abort` reach `run.stream` only after the turn's end sequence
+when a tool starts. Its position relative to the step's `start-step` chunk is not part of the
+contract: with AI SDK 7.0.x (observed with 7.0.127) a tool could start before `start-step` reached
+the stream, so the status preceded it; with 7.1 the status follows `start-step` (the golden files
+record the 7.1 order). The part is transient: it never changes the message. `finish` / `abort` reach `run.stream` only after the turn's end sequence
 completed (spec 05 §3 step 17).
 
 Turn kinds (spec 01 `TurnInfo.kind`) differ only at the start:

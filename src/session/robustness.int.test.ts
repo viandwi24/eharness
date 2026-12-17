@@ -68,7 +68,14 @@ describe('inject({ key }) (A2)', () => {
       storage: { messages: inMemoryMessages(), state: inMemoryState() },
       logger: quiet,
     } as never)
-    const s = agent.session('s1') as any
+    const s = agent.session('s1') as unknown as {
+      inject(
+        kind: string,
+        payload: unknown,
+        opts: { key: string },
+      ): Promise<{ message: { id: string } }>
+      messages(): Promise<unknown[]>
+    }
     const payload = { name: 'x', text: 'report' }
     const [a, b] = await Promise.all([
       s.inject('eh.event', payload, { key: 'k1' }),
@@ -85,16 +92,21 @@ describe('wait-timeout expiry backoff (A3)', () => {
     const inner = inMemoryState()
     let failing = false
     let writes = 0
+    // biome-ignore lint/suspicious/noExplicitAny: loose test double for a state port
     const state: any = {
       get: (id: string) => inner.get(id),
-      set: async (id: string, s: any) => {
+      set: async (id: string, s: Parameters<typeof inner.set>[1]) => {
         if (failing) {
           writes++
           throw new Error('db down')
         }
         return inner.set(id, s)
       },
-      setIf: async (id: string, s: any, r: any) => {
+      setIf: async (
+        id: string,
+        s: Parameters<typeof inner.set>[1],
+        r: Parameters<NonNullable<typeof inner.setIf>>[2],
+      ) => {
         if (failing) {
           writes++
           throw new Error('db down')
@@ -142,7 +154,8 @@ describe('failed regenerate leaves no ghost rewind (A7)', () => {
     await s.send('q1').result
     await s.send('q2').result
     const before = (await s.messages()).map((m) => m.id)
-    messages.failSave = (ms: any[]) => ms.some((m) => m.metadata?.eharness?.kind === 'eh.rewind')
+    messages.failSave = (ms: { metadata?: { eharness?: { kind?: string } } }[]) =>
+      ms.some((m) => m.metadata?.eharness?.kind === 'eh.rewind')
     const r = await s.regenerate().result
     expect(r.stop).toBe('error')
     messages.failSave = undefined
@@ -192,7 +205,7 @@ describe('stream log retention (A8)', () => {
     const inner = inMemoryStreamLog()
     const adapter = {
       ...inner,
-      expire: async (k: any, ttl: number) => {
+      expire: async (k: Parameters<typeof inner.append>[0], ttl: number) => {
         expired.push(ttl)
         return inner.expire?.(k, ttl)
       },

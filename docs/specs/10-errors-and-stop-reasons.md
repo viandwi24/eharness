@@ -186,6 +186,7 @@ export interface HarnessWarning { code: WarningCode; message: string; details?: 
 | `W_COMPACTION_FAILED` | automatic compaction failed; continuing with the guard |
 | `W_COMPACTION_FLUSH_SKIPPED` | (0.4.0) a requested pre-compaction flush did not run because it cannot fit: `details: { reason: 'window', trigger, window, tokens }` — the flush model's window is too small for the current context, or (overflow recovery) not larger than the turn model's window (spec 06 §5.2a) |
 | `W_CONTEXT_TRUNCATED` | guard dropped/truncated context to fit |
+| `W_GUARD_TRIMMING` | the guard trimmed a request of this session (once per session handle); every trimmed step changes the cached prefix. `details: { steps, droppedTurns, truncatedOutputs, limit }`; count in `stats().guardTrimmedSteps` (spec 06 §6) |
 | `W_HOOK_TIMEOUT` | an awaited hook did not settle within `config.hooks.timeoutMs` (`details: { hook, owner, timeoutMs }`); handled like a throwing hook (spec 01 §5) |
 | `W_HOOK_FAILED` | a hook threw; skipped (`details: { hook, owner }`). A failed pre-compaction flush is reported the same way with `details: { hook: 'compaction.before', owner, phase: 'flush' }`; compaction continues (spec 06 §5.2a) |
 | `W_INVALID_TOOL_NAME` | a tool source returned an invalid tool name; skipped |

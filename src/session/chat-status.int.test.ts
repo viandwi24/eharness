@@ -178,3 +178,18 @@ describe('R16: cumulative usage in stats()', () => {
     expect(usage.outputTokens).toBe((one.usage.outputTokens ?? 0) + (two.usage.outputTokens ?? 0))
   })
 })
+
+describe('routing hint', () => {
+  test('an OpenRouter model gets its session id as openrouter.session_id; other providers do not', async () => {
+    const providerOptionsOf = async (provider: string): Promise<unknown> => {
+      const model = scriptedModel([{ text: 'ok' }], { provider, modelId: 'm' })
+      const agent = agentOn(shared(), { model })
+      await agent.session('sess-42').send('hi').result
+      return model.calls[0]?.providerOptions
+    }
+    expect(await providerOptionsOf('openrouter.chat')).toMatchObject({
+      openrouter: { session_id: 'sess-42' },
+    })
+    expect(await providerOptionsOf('openai.chat')).toBeUndefined()
+  })
+})

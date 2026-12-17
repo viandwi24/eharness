@@ -46,8 +46,7 @@ export type InstructionInput =
  * @see docs/specs/02-context-registry.md#31-static-tools
  */
 export type ToolInput<DP extends DataPartMap = Record<never, never>> =
-  | Tool
-  | ((ctx: HarnessContext<DP>) => Tool)
+  Tool | ((ctx: HarnessContext<DP>) => Tool)
 
 /**
  * Definition of a dynamic tool source.
@@ -130,8 +129,7 @@ export interface SkillDoc extends SkillMeta {
  * @see docs/specs/07-skills.md#3-dynamic-skills--skillsource
  */
 export type SkillFileContent =
-  | { type: 'text'; text: string }
-  | { type: 'binary'; mediaType: string; data: Uint8Array }
+  { type: 'text'; text: string } | { type: 'binary'; mediaType: string; data: Uint8Array }
 
 /**
  * A static skill.
@@ -179,6 +177,4 @@ export interface SkillSource {
 
 /** The `tools` slot of the agent config and of plugin contributions. */
 export type ToolsInput<DP extends DataPartMap = Record<never, never>> =
-  | Record<string, ToolInput<DP>>
-  | ToolSource
-  | Array<Record<string, ToolInput<DP>> | ToolSource>
+  Record<string, ToolInput<DP>> | ToolSource | Array<Record<string, ToolInput<DP>> | ToolSource>

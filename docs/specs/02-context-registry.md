@@ -283,6 +283,14 @@ It only adds models: an Anthropic model is cached even when `include` returns fa
 that throws counts as false. Use it with `mode: 'breakpoints'`: `'auto'` sets only a call-level
 `providerOptions.anthropic` option, which such a provider may ignore.
 
+Anthropic models reached through a gateway provider (a model object whose id is `anthropic/…`
+under a provider that is not Anthropic's, e.g. `openrouter.chat`) get the `'breakpoints'` mode
+without `include` (0.15): the gateway forwards message-level `cacheControl` upstream. `'auto'`
+stays a no-op for them (call-level options are not forwarded). Opt in with
+`cache: { mode: 'breakpoints' }`. For jobs that run less often than every 5 minutes (schedules,
+heartbeats) add `ttl: '1h'`: the 1-hour write costs 2x instead of 1.25x but survives the gap, so
+the next run reads the prefix instead of rewriting it.
+
 | Mode | What the core does |
 |---|---|
 | `'auto'` (default) | call-level `providerOptions.anthropic.cacheControl = { type: 'ephemeral', ttl }` (Anthropic automatic caching: the breakpoint follows the last cacheable block) |

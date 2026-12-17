@@ -165,6 +165,23 @@ describe('window and limits', () => {
     ).toBe(7_200)
   })
 
+  test('summarizeAtTokens caps the threshold, never raises it', () => {
+    const capped = (cap: number, window: number, ratio?: number) =>
+      contextLimits(
+        {
+          compaction: {
+            summarizeAtTokens: cap,
+            ...(ratio === undefined ? {} : { summarizeAt: ratio }),
+          },
+        },
+        window,
+      ).summarizeAt
+    expect(capped(200_000, 1_000_000)).toBe(200_000)
+    expect(capped(200_000, 128_000)).toBe(96_000)
+    expect(capped(500_000, 1_000_000, 0.3)).toBe(300_000)
+    expect(contextLimits({}, 1_000_000).summarizeAt).toBe(750_000)
+  })
+
   test('summarizeAt never lies above the hard limit: a 32k output cap on a 128k window', () => {
     const limits = contextLimits(
       { compaction: { summarizeAt: 0.8 }, settings: { maxOutputTokens: 32_768 } },
