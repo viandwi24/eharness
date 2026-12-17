@@ -127,7 +127,7 @@ No key? Set `TEAM_SCRIPTED_MODEL=/path/to/steps.json` in `.env` to run offline w
 | `TEAM_BROWSER_ROOT` | `<data dir>/browser` | downloaded engines (`chrome/<version>/`, `lightpanda/<version>/`) and the logins of managed profiles (`profiles/<id>/`); safe to delete: profiles stay, logins are lost |
 | `TEAM_BROWSER_XVFB` | - | `1` = headed Chrome on a Linux server without a display (needs `xvfb-run`) |
 | `TEAM_BROWSER_MAX` | `4` | browsers open at once; the Browser page shows each running profile's memory and CPU and the server's free memory |
-| `TEAM_HARNESS_DRIVER` | `local` when the root is writable, else `off` | external agent runtimes (Claude Code, Codex, Antigravity; Settings > Agent runtimes): `off` turns installs and runs off |
+| `TEAM_HARNESS_DRIVER` | `local` when the root is writable, else `off` | external agent runtimes (Claude Code, Codex, Antigravity, OpenCode; Settings > Agent runtimes): `off` turns installs and runs off |
 | `TEAM_HARNESS_ROOT` | `<data dir>/harness` | installed CLI versions (`runtimes/<runtime>/<version>/`), the folder of each profile (config and CLI login, `profiles/<id>/`) and the scratch work folders of agents (`work/`); safe to delete: profiles stay, installs and logins are lost |
 | `TEAM_ROUTINE_TICK_MS` | `15000` | routine ticker interval (`0` = off) |
 | `TEAM_LOG_MAX_ROWS` | `5000` | **Initial value only (then Settings):** model call log (Logs page): rows kept |
@@ -551,6 +551,12 @@ docker run -d --name team -p 4000:4000 --env-file examples/team/.env -v team-dat
   `TEAM_WEB_URL` only when the web lives elsewhere). Links the agents send (artifacts, shares,
   channel replies) use it.
 - `docker logs team` shows the server log; the container health check calls `/api/health`.
+- **Agent runtimes** (Settings > Agent runtimes) keep everything under `/data/harness`: the CLI
+  versions installed from the page, each profile's own login and the agents' work folders, so a
+  restart or a new image keeps them. OpenCode versions are installed from the page too (GitHub release, checked by sha256). The image includes Node, npm and `tar` for those installs (Linux releases are `.tar.gz`; `unzip` is only for the managed Chrome)
+  (`--build-arg TEAM_HARNESS_NODE=0` leaves them out). A `system` profile uses a CLI and login of the
+  container itself, which a new image does not keep: in Docker prefer a pinned version installed from
+  the page with an API key, a token or a login of the profile.
 
 ## Browser
 

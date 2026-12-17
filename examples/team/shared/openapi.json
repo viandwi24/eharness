@@ -11581,6 +11581,7 @@
             "enum": [
               "npm",
               "script",
+              "github",
               "system-only"
             ]
           },
@@ -11651,6 +11652,7 @@
                   "enum": [
                     "npm",
                     "script",
+                    "github",
                     "system"
                   ]
                 },
@@ -34068,7 +34070,7 @@
           "harness"
         ],
         "summary": "Agent runtimes, installed versions and profiles",
-        "description": "The runtimes (Claude Code, Codex, Antigravity) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.",
+        "description": "The runtimes (Claude Code, Codex, Antigravity, OpenCode) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.",
         "security": [
           {
             "Bearer": []
@@ -34126,10 +34128,10 @@
               "type": "string",
               "minLength": 1,
               "example": "claude-code",
-              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`."
+              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`."
             },
             "required": true,
-            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`.",
+            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`.",
             "name": "runtime",
             "in": "path"
           }
@@ -34196,10 +34198,10 @@
               "type": "string",
               "minLength": 1,
               "example": "claude-code",
-              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`."
+              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`."
             },
             "required": true,
-            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`.",
+            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`.",
             "name": "runtime",
             "in": "path"
           }
@@ -34276,10 +34278,10 @@
               "type": "string",
               "minLength": 1,
               "example": "claude-code",
-              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`."
+              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`."
             },
             "required": true,
-            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`.",
+            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`.",
             "name": "runtime",
             "in": "path"
           },

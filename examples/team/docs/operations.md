@@ -31,21 +31,23 @@ connectors. A curated OAuth connector needs an OAuth app: `TEAM_GITHUB_CLIENT_ID
 its single-use `state` is the proof. Give the server an egress policy that blocks private networks:
 custom connectors fetch user-supplied URLs.
 
-## Agent runtimes (Claude Code, Codex, Antigravity)
+## Agent runtimes (Claude Code, Codex, Antigravity, OpenCode)
 
 An agent can hand a coding task to an official agent CLI that runs on this server: **Claude Code**,
-**Codex** or **Antigravity**. The CLI owns its own loop and tools; this app owns which version
+**Codex**, **Antigravity** or **OpenCode**. The CLI owns its own loop and tools; this app owns which version
 runs, how it logs in, what it may touch, the progress shown in the chat and the cost. Everything is
 in Settings > Agent runtimes (routes `/harness/*`); nothing exists until the owner adds it (no
 seeded profiles).
 
-- **Install and pin.** Claude Code and Codex are installed from npm at an **exact version** into
+- **Install and pin.** Claude Code and Codex are installed from npm, and OpenCode from its GitHub
+  releases (the archive is checked against the release's sha256 digest, unpacked with the host's
+  `tar`/`unzip`, links and special files refused; https only, and the digest is integrity, not authenticity), each at an **exact version** into
   `TEAM_HARNESS_ROOT` (default `<data dir>/harness`, `runtimes/<runtime>/<version>/`); the page lists
-  the versions the registry offers and the install runs in the background with progress. A profile
+  the versions the registry (or the releases) offer and the install runs in the background with progress. A profile
   pins one version, so an upgrade of the CLI never changes what an agent runs until the owner picks
-  the new version. A pinned version cannot be removed (`RUNTIME_IN_USE`). Antigravity has no npm
-  package: it uses the binary the host already has (`version: system`); the page shows its path and
-  version. `TEAM_HARNESS_DRIVER=off` (also the default when the root is not writable) turns installs
+  the new version. A pinned version cannot be removed (`RUNTIME_IN_USE`). Antigravity has no
+  official versioned download: it uses the binary the host already has (`version: system`); the
+  page shows its path and version (OpenCode can also use the host binary this way). `TEAM_HARNESS_DRIVER=off` (also the default when the root is not writable) turns installs
   and runs off. The root is a disposable cache: delete it and the profiles stay, installs and CLI
   logins are lost.
 - **Profiles.** A profile is a runtime, a version, an authentication method, a model, a permission
@@ -59,6 +61,12 @@ seeded profiles).
   in through the CLI's own flow from the page (it shows the URL to open and the code to enter or to
   paste back; credentials stay in the profile folder, this app never reads them); `system`: the login
   of the user the server runs as (the real home directory).
+- **`system` profiles and OpenCode.** A `system` OpenCode profile also reads the host's global
+  OpenCode config (agent-level permissions, MCP servers, plugins), which can override the profile's
+  permission map. For agents prefer `api-key` or `cli-login` profiles (isolated config). OpenCode
+  `read-only` and `edit` runs have its Code Mode `execute` and the automation tools denied; `read-only`
+  still reads the web (as Claude Code's `WebFetch` does), which a prompt-injected agent could use to
+  send out what it has read.
 - **Personal logins are for the owner.** `cli-login` and `system` profiles are personal. A personal
   plan is licensed to the person who signed in: the vendors' terms do not allow serving other people
   through one person's plan. The app therefore refuses a personal profile unless the turn is the
@@ -77,7 +85,14 @@ seeded profiles).
   `bypassPermissions`. Codex: the sandbox modes `read-only`, `workspace-write` (edit) and
   `danger-full-access` (full). Antigravity (verified on 1.5.31): `read-only` maps to plan mode, which
   plans and writes only its own plan file and does not edit the project; `edit` allows file edits
-  and denies shell commands; `full` is its automatic mode. `full` needs the OS sandbox or an explicit
+  and denies shell commands; `full` is its automatic mode. OpenCode (verified on 2.4.1) is driven by
+  an `opencode.json` the app writes per profile: `read-only` denies edit and shell and allows web
+  fetch, `edit` allows edits and denies the shell, `full` allows everything (and passes `--auto`).
+  OpenCode runs any model its providers offer: set the profile's **model** as `provider/model`
+  (required, for example `openrouter/openai/gpt-4o-mini`). With an API key the key goes to that
+  provider's variable (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...; a provider with no
+  known variable is refused); other providers use `cli-login` (`opencode auth login`, saved in the
+  profile folder) or `system`. `full` needs the OS sandbox or an explicit
   "allow full access without a sandbox" on the profile.
 - **Check and Test.** Check shows whether the version is installed, the credential is set and what
   the CLI's own status command says (emails redacted); it starts no model run. Test runs

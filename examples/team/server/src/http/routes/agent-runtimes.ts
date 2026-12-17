@@ -45,7 +45,7 @@ const overview = createRoute({
   tags,
   summary: 'Agent runtimes, installed versions and profiles',
   description:
-    'The runtimes (Claude Code, Codex, Antigravity) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.',
+    'The runtimes (Claude Code, Codex, Antigravity, OpenCode) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.',
   security,
   responses: {
     200: { description: 'Overview', content: content(HarnessOverviewSchema) },

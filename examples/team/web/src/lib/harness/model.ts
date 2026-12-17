@@ -49,6 +49,7 @@ export const permissionLabel = (m: unknown): string => (typeof m === 'string' ? 
 export function permissionHelp(runtime: string, mode: unknown): string {
 	if (mode === 'edit') return 'May edit files in its working folder; other risky actions are refused.';
 	if (mode === 'full') return 'No prompts at all. Only allowed in a sandbox, or when the profile explicitly allows it.';
+	if (runtime === 'opencode') return 'Read-only lets OpenCode read files and fetch web pages; it runs no commands and never edits.';
 	if (runtime === 'antigravity') return 'Read-only runs Antigravity in plan mode: it produces a plan at most and does not execute commands.';
 	return 'May read files and run read-only commands; never edits.';
 }

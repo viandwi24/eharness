@@ -61,6 +61,16 @@ RUN if [ "$TEAM_BROWSER_LIBS" = "1" ]; then \
        libxdamage1 libxfixes3 libxrandr2 libgbm1 "$ASOUND" libpango-1.0-0 libcairo2 xvfb xauth \
     && rm -rf /var/lib/apt/lists/*; \
   fi
+# Agent runtimes (P67): CLI versions are installed at runtime into /data/harness (the volume), never baked
+# in: npm packages with npm, GitHub release archives (OpenCode, verified by sha256) with `tar`; npm and
+# some CLI shims (`#!/usr/bin/env node`) need Node. Build with
+# --build-arg TEAM_HARNESS_NODE=0 to leave it out (then only CLIs already in the image can run).
+ARG TEAM_HARNESS_NODE=1
+RUN if [ "$TEAM_HARNESS_NODE" = "1" ]; then \
+    apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm tar ca-certificates \
+    && rm -rf /var/lib/apt/lists/*; \
+  fi
 COPY examples/team/python/requirements.txt /tmp/requirements.txt
 RUN python3 -m venv /opt/eh-python \
   && /opt/eh-python/bin/pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.txt \

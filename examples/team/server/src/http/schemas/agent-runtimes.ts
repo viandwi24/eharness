@@ -10,7 +10,8 @@ export const HarnessRuntimeParam = z.object({
     .openapi({
       param: { name: 'runtime', in: 'path' },
       example: 'claude-code',
-      description: 'Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`.',
+      description:
+        'Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`.',
     }),
 })
 
@@ -57,7 +58,7 @@ export const HarnessRuntimeSchema = z
   .object({
     id: z.string(),
     label: z.string(),
-    installer: z.enum(['npm', 'script', 'system-only']),
+    installer: z.enum(['npm', 'script', 'github', 'system-only']),
     package: z.string().optional(),
     binary: z.string(),
     authMethods: z.array(z.string()),
@@ -74,7 +75,7 @@ export const HarnessRuntimeSchema = z
     installed: z.array(
       z.object({
         version: z.string(),
-        source: z.enum(['npm', 'script', 'system']),
+        source: z.enum(['npm', 'script', 'github', 'system']),
         installedAt: z.number(),
         sizeBytes: z.number().optional(),
         pinnedBy: z.array(z.string()).openapi({ description: 'Profiles that pin this version.' }),

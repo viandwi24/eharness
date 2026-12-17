@@ -1,6 +1,6 @@
 /**
  * Agent runtimes (docs/plans/P67-team-harness.md, spec 37): views of the external agent CLIs
- * (Claude Code, Codex, Antigravity) the Settings page shows. Pure types and constants; the
+ * (Claude Code, Codex, Antigravity, OpenCode) the Settings page shows. Pure types and constants; the
  * library objects stay behind `HarnessPort` (`app/ports.ts`).
  */
 import type { ProviderFieldView } from './providers.ts'
@@ -22,7 +22,7 @@ export interface HarnessSystemBinaryView {
 
 export interface HarnessInstalledView {
   version: string
-  source: 'npm' | 'script' | 'system'
+  source: 'npm' | 'script' | 'github' | 'system'
   installedAt: number
   sizeBytes?: number
   /** Ids of the profiles that pin this version. */
@@ -46,8 +46,8 @@ export interface HarnessInstallJobView {
 export interface HarnessRuntimeView {
   id: string
   label: string
-  installer: 'npm' | 'script' | 'system-only'
-  /** npm package name, when there is one. */
+  installer: 'npm' | 'script' | 'github' | 'system-only'
+  /** npm package name, or the GitHub repo (owner/name), when there is one. */
   package?: string
   binary: string
   authMethods: string[]

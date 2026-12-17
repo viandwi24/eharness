@@ -510,7 +510,7 @@ export function backoffFactor(input: {
 export function referencedPaths(texts: readonly string[]): string[] {
   const found = new Set<string>()
   for (const text of texts) {
-    for (const m of text.matchAll(/\/library\/[^\s`'"()<>\[\]{},;|]+/g)) {
+    for (const m of text.matchAll(/\/library\/[^\s`'"()<>[\]{},;|]+/g)) {
       const path = m[0].replace(/[.:!?*]+$/, '')
       if (path.length > '/library/'.length) found.add(path)
     }

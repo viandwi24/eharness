@@ -30,6 +30,7 @@ import {
   type HarnessInstaller,
   type HarnessLoginSession,
   nodeHarnessInstaller,
+  opencodeDriver,
   reapHarnessOrphans,
   type StartHarnessLoginOptions,
   startHarnessLogin,
@@ -181,6 +182,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
             'claude-code': claudeCodeDriver(),
             codex: codexDriver(),
             antigravity: antigravityDriver(),
+            opencode: opencodeDriver(),
           },
         ).map(([id, d]) => [id, withRealHome(d)]),
       )
@@ -303,8 +305,18 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
       out.push({
         id: r.id,
         label: r.label,
-        installer: r.package.installer ?? (r.package.npm === undefined ? 'system-only' : 'npm'),
-        ...(r.package.npm === undefined ? {} : { package: r.package.npm }),
+        installer:
+          r.package.installer ??
+          (r.package.github !== undefined
+            ? 'github'
+            : r.package.npm === undefined
+              ? 'system-only'
+              : 'npm'),
+        ...(r.package.npm === undefined
+          ? r.package.github === undefined
+            ? {}
+            : { package: r.package.github.repo }
+          : { package: r.package.npm }),
         binary: r.package.binary,
         authMethods: [...r.authMethods],
         capabilities: { ...r.capabilities },
@@ -358,7 +370,10 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
         'HARNESS_OFF',
       )
     }
-    if (def.package.installer === 'system-only' || def.package.npm === undefined) {
+    if (
+      def.package.installer === 'system-only' ||
+      (def.package.npm === undefined && def.package.github === undefined)
+    ) {
       throw invalid(
         `${def.label} uses the binary the host already has: nothing to install.`,
         'SYSTEM_ONLY',
@@ -582,13 +597,15 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
         'HARNESS_OFF',
       )
     }
-    // a copy that can only read, in an empty scratch folder: the stored profile is not touched
+    // a copy that can only read, in an empty scratch folder: the stored profile is not touched.
+    // Antigravity's read-only is its plan mode, which writes a plan instead of answering; its
+    // `edit` mode answers and denies shell commands, and the folder is an empty scratch one.
     const temp = inMemoryProfileStore()
     await temp.put({
       ...profile,
       settings: {
         ...profile.settings,
-        permissionMode: 'read-only',
+        permissionMode: profile.definitionId === 'antigravity' ? 'edit' : 'read-only',
         timeoutMs: HARNESS_TEST_TIMEOUT_MS,
         idleTimeoutMs: HARNESS_TEST_TIMEOUT_MS,
         ...(profile.settings.maxTurns === undefined ? { maxTurns: 3 } : {}),

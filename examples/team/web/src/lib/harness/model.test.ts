@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { buildSettings, initialValues } from '../providers/form';
-import { activeJob, canLogin, canRemoveVersion, checkSummary, conflictText, defaultVersion, hasInstalling, isLoginDone, isPersonalProfile, jobProgress, jobText, loginBadge, outputTail, permissionHelp, sortVersions, suggestId, testLine, validId, versionOf, versionOptions } from './model';
+import { activeJob, canLogin, canRemoveVersion, checkSummary, conflictText, defaultVersion, hasInstalling, isLoginDone, isSystemOnly, isPersonalProfile, jobProgress, jobText, loginBadge, outputTail, permissionHelp, sortVersions, suggestId, testLine, validId, versionOf, versionOptions } from './model';
 
 const job = (o: object) => ({ runtime: 'codex', version: 'latest', state: 'installing' as const, startedAt: 1, ...o });
 
@@ -67,6 +67,7 @@ describe('personal profiles', () => {
 		expect(versionOf({ settings: { version: '2.1.0' } })).toBe('2.1.0');
 		expect(versionOf({ settings: {} })).toBe('system');
 		expect(permissionHelp('antigravity', 'read-only')).toContain('plan mode');
+		expect(permissionHelp('opencode', 'read-only')).toContain('no commands');
 		expect(permissionHelp('codex', 'read-only')).toContain('never edits');
 		expect(permissionHelp('codex', 'edit')).toContain('edit files');
 	});
@@ -105,5 +106,13 @@ describe('ids and form values', () => {
 		expect(buildSettings(fields, values, undefined, 'create')).toEqual({ ok: true, settings: { authMethod: 'api-key', apiKey: 'sk-1' } });
 		const stored = { authMethod: 'api-key', apiKey: { set: true } };
 		expect(buildSettings(fields, initialValues(fields, stored), stored, 'edit')).toEqual({ ok: true, settings: { authMethod: 'api-key' } });
+	});
+});
+
+describe('installer kinds', () => {
+	test('only system-only runtimes lack an install picker; npm and github runtimes can pin', () => {
+		expect(isSystemOnly({ installer: 'system-only' })).toBe(true);
+		expect(isSystemOnly({ installer: 'npm' })).toBe(false);
+		expect(isSystemOnly({ installer: 'github' })).toBe(false);
 	});
 });

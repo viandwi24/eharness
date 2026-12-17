@@ -42,7 +42,7 @@
 		type HarnessTest
 	} from '#lib/harness/model.js';
 
-	/** Settings -> Agent runtimes: external agent CLIs (Claude Code, Codex, Antigravity) and the profiles that run them. */
+	/** Settings -> Agent runtimes: external agent CLIs (Claude Code, Codex, Antigravity, OpenCode) and the profiles that run them. */
 	let overview = $state<HarnessOverview | null>(null);
 	let loadError = $state('');
 
@@ -218,7 +218,7 @@
 	<div class="max-w-xl">
 		<h2 class="text-base font-semibold">Agent runtimes</h2>
 		<p class="mt-1 text-sm text-muted-foreground">
-			Run external agent CLIs (Claude Code, Codex, Antigravity) as workers for your agents. Install a version here, then add a profile that says how to sign in and what the CLI may do. Agents use profiles through the Agent runtimes connector.
+			Run external agent CLIs (Claude Code, Codex, Antigravity, OpenCode) as workers for your agents. Install a version here, then add a profile that says how to sign in and what the CLI may do. Agents use profiles through the Agent runtimes connector.
 		</p>
 	</div>
 

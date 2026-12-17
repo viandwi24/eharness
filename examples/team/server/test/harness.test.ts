@@ -185,9 +185,17 @@ describe('routes', () => {
     expect(r.status).toBe(200)
     expect(r.json.profiles).toEqual([])
     expect(r.json.driver).toBe('local')
-    expect(r.json.runtimes.map((x: Json) => x.id)).toEqual(['claude-code', 'codex', 'antigravity'])
+    expect(r.json.runtimes.map((x: Json) => x.id)).toEqual([
+      'claude-code',
+      'codex',
+      'antigravity',
+      'opencode',
+    ])
     const agy = r.json.runtimes.find((x: Json) => x.id === 'antigravity')
     expect(agy.installer).toBe('system-only')
+    const oc = r.json.runtimes.find((x: Json) => x.id === 'opencode')
+    expect(oc.installer).toBe('github')
+    expect(oc.package).toBe('anomalyco/opencode')
     const claude = r.json.runtimes.find((x: Json) => x.id === 'claude-code')
     expect(claude.system).toEqual({ path: join(b.root, 'system', 'claude-code'), version: '9.9.9' })
     const apiKey = r.json.form.fields.find((f: Json) => f.path === 'apiKey')

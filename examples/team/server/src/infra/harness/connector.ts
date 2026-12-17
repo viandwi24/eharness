@@ -27,7 +27,7 @@ export function harnessConnector(hook: () => HarnessHook | undefined): AnyConnec
     version: '1',
     name: 'Agent runtimes',
     description:
-      'Let an agent hand a coding task to Claude Code, Codex or Antigravity running on this server. Pick the runtime profiles it may use; each run is logged with its cost.',
+      'Let an agent hand a coding task to Claude Code, Codex, Antigravity or OpenCode running on this server. Pick the runtime profiles it may use; each run is logged with its cost.',
     icon: 'terminal',
     category: 'workspace',
     source: 'curated',

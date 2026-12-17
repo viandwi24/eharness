@@ -10247,7 +10247,7 @@ export interface paths {
         };
         /**
          * Agent runtimes, installed versions and profiles
-         * @description The runtimes (Claude Code, Codex, Antigravity) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.
+         * @description The runtimes (Claude Code, Codex, Antigravity, OpenCode) with the host binary, the installed versions (and which profile pins each) and the install jobs; the profiles (secrets redacted); the settings form. Poll this while an install runs.
          */
         get: {
             parameters: {
@@ -10311,7 +10311,7 @@ export interface paths {
                 query?: never;
                 header?: never;
                 path: {
-                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`. */
                     runtime: string;
                 };
                 cookie?: never;
@@ -10382,7 +10382,7 @@ export interface paths {
                 query?: never;
                 header?: never;
                 path: {
-                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`. */
                     runtime: string;
                 };
                 cookie?: never;
@@ -10456,7 +10456,7 @@ export interface paths {
                 query?: never;
                 header?: never;
                 path: {
-                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`. */
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`. */
                     runtime: string;
                     /** @description Exact installed version. */
                     version: string;
@@ -25209,7 +25209,7 @@ export interface components {
             id: string;
             label: string;
             /** @enum {string} */
-            installer: "npm" | "script" | "system-only";
+            installer: "npm" | "script" | "github" | "system-only";
             package?: string;
             binary: string;
             authMethods: string[];
@@ -25227,7 +25227,7 @@ export interface components {
             installed: {
                 version: string;
                 /** @enum {string} */
-                source: "npm" | "script" | "system";
+                source: "npm" | "script" | "github" | "system";
                 installedAt: number;
                 sizeBytes?: number;
                 /** @description Profiles that pin this version. */
