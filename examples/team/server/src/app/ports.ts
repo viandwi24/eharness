@@ -1948,6 +1948,8 @@ export interface Deps {
 
 export interface HarnessPort {
   readonly driver: HarnessDriverState
+  /** Ids of the runtime profiles (synchronous snapshot, for validating an agent's model pick). */
+  profileIds(): string[]
   runtimes(): Promise<HarnessRuntimeView[]>
   profiles(): Promise<Array<Omit<HarnessProfileView, 'offered'>>>
   form(): HarnessFormView

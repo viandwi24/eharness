@@ -47,6 +47,7 @@ docs/     architecture, API, operations
 - **Connectors** (Claude style): built-in Files, Memory, Planning, Web, Ask the user and Team; GitHub and any remote MCP URL, connected once for the workspace (available to all agents, each agent may override) or for one agent; per agent each capability is Allowed, Ask first or Off. Secrets are encrypted, writes of external connectors always ask, even in Bypass mode. Custom connectors are added like in Claude: **Add custom connector** → name + remote MCP URL → the server probes it (OAuth detected or not) → choose *Sign in now*, *Sign in when needed* or *No sign in*, an optional OAuth client and request headers → each one becomes its own card. Their tool prefix is a slug of the name taken at creation, so renaming never renames tools. The composer's tools menu switches connectors per chat, and **Tool access** (Auto / On demand) decides whether third-party tools are loaded up front or found through `tool_search`. A chat pins the tool definitions a remote MCP server first showed it (a server must not silently rewrite what a tool does), so after a server upgrade the changed tools stay off in long-lived chats: the chat's **Tools** panel marks them *Changed on the server*, Health lists a finding, and the owner accepts the new definitions with **Accept & reload** (one chat), **Reload tools** (every chat of an agent) or **Accept new definitions in all chats** on the connection. Reloading clears the library's MCP pins (`mcp:<name>:pins`) from the stored session states; see `docs/specs/09-tools-and-mcp.md`.
 - **Channels** (Telegram bot): the **Channels** page lists your connected channels as cards; open one for its own pages (overview, chats, people, inbox, activity, reminders, delivery, settings): connect a bot (token from @BotFather) or a Telegram account; it runs and records on its own, agents allowed on the Connectors page use its tools, and an optional answering agent replies to DMs and mentions; see the chats it was added to with a policy each (wake on mention, always, or observe only; reply or post-by-tool; retention), the people who wrote (link them to a team member, or ignore them; strangers get silence), the conversations with their logs, an activity feed and the outbound queue, all as searchable, sortable, paged tables. Groups, forum topics, channels and DMs; approvals with buttons. See [Telegram bot](#telegram-bot).
 - **Persona**: who an agent is is editable and versioned, from the agent dialog's **Persona** tab or by asking the agent in a chat: identity, voice and preferences, admin-only operating rules, per-chat overlays (Channels page) and notes on how people like to be addressed. Owners and admins confirm a change (a button in the chat); members can only propose it; every version has its author, source and diff and can be reverted. A persona never weakens the rules: roles and approvals stay code. See [the walkthrough](../../docs/guides/walkthrough-server.md#28f-the-persona-of-an-agent-editable-versioned-never-above-the-rules-p42).
+- **Agent runtimes (Claude Code, Codex, Antigravity, OpenCode)**: part of Settings > Providers, next to the model providers. How to use Claude Code: (1) Settings > Providers > **New > Claude Code**, pick a version, log in (or give an API key), press **Test**; (2a) create an agent and pick that profile as its **Model** (every turn runs through Claude Code on this server, with the CLI's own tools); or (2b) connect the **Agent runtimes** connector and let an agent delegate tasks to it. A personal login (CLI login, token, system) answers only the owner. Any other runtime profile follows Settings > Limits > **Runtime agents** (`runtimeAgentsFor`: owner, owner and admins (default), or everyone): the web app is the owner, a chat follows the requester's role, a sub-agent follows its parent, and a script or API run with no requester is refused unless the setting is everyone. See [docs/operations.md](docs/operations.md#agent-runtimes-claude-code-codex-antigravity-opencode).
 - **Cost controls**: a per-workspace USD budget on a shared ledger and a cap on concurrent
   delegations. Multi-agent runs cost many times a chat, see the
   [lead and role agents guide](../../docs/guides/lead-and-role-agents.md).
@@ -127,7 +128,7 @@ No key? Set `TEAM_SCRIPTED_MODEL=/path/to/steps.json` in `.env` to run offline w
 | `TEAM_BROWSER_ROOT` | `<data dir>/browser` | downloaded engines (`chrome/<version>/`, `lightpanda/<version>/`) and the logins of managed profiles (`profiles/<id>/`); safe to delete: profiles stay, logins are lost |
 | `TEAM_BROWSER_XVFB` | - | `1` = headed Chrome on a Linux server without a display (needs `xvfb-run`) |
 | `TEAM_BROWSER_MAX` | `4` | browsers open at once; the Browser page shows each running profile's memory and CPU and the server's free memory |
-| `TEAM_HARNESS_DRIVER` | `local` when the root is writable, else `off` | external agent runtimes (Claude Code, Codex, Antigravity, OpenCode; Settings > Agent runtimes): `off` turns installs and runs off |
+| `TEAM_HARNESS_DRIVER` | `local` when the root is writable, else `off` | external agent runtimes (Claude Code, Codex, Antigravity, OpenCode; Settings > Providers > Agent runtimes): `off` turns installs and runs off |
 | `TEAM_HARNESS_ROOT` | `<data dir>/harness` | installed CLI versions (`runtimes/<runtime>/<version>/`), the folder of each profile (config and CLI login, `profiles/<id>/`) and the scratch work folders of agents (`work/`); safe to delete: profiles stay, installs and logins are lost |
 | `TEAM_ROUTINE_TICK_MS` | `15000` | routine ticker interval (`0` = off) |
 | `TEAM_LOG_MAX_ROWS` | `5000` | **Initial value only (then Settings):** model call log (Logs page): rows kept |
@@ -495,6 +496,61 @@ For a company group (for example a forum supergroup with a topic per division):
     the words); a message that just restates the request ("ingatkan ...", "remind me ...") is refused with a
     correction. The heartbeat and the digest stay off this page (they have their own pages).
 
+## Files in chats
+
+An agent that makes a file (a PDF, a deck, a spreadsheet, a chart, an archive, any type) gives it to
+the person with `attach_files` (artifacts connector, capability "Send files"). Pass library paths or
+artifact ids; it works the same everywhere:
+
+- **Chat (Telegram DM or group)**: the files are sent right after the reply, as documents, quoting the
+  asker in a group. A small common image (jpeg, png, webp) goes as a photo, anything else as a
+  document. From a background task or a sub-agent started in that chat the files go to the
+  conversation that asked.
+- **Web app**: the files show as cards in the chat (an artifact as its artifact card).
+- **File or link, by what was asked**: `as: "file"` sends the file, `as: "link"` gives a link that opens
+  without signing in. Default: the file, and for an HTML artifact (page, deck) a link too. An
+  artifact with one file goes as that file, with several as a zip.
+- **Size**: limits come from the adapter capabilities (`maxUploadBytes`, `maxPhotoBytes`; Telegram: 50
+  MB for a file, 10 MB for a photo). A file over the limit is replaced by a signed download link, and
+  the tool result says so. An adapter that cannot upload gets links.
+- **Links**: an artifact link is `<web>/s/rl_...`, read-only, valid 7 days, signed with the server
+  secret. Making the artifact private revokes every link given so far. A link to a library file is a
+  signed download that expires (it cannot be revoked). A public artifact (made public by an owner or
+  admin) uses its public link. `artifact_create` in a chat turn returns such a link and tells the model to
+  use `attach_files`; the private app link is never given to a chat.
+
+**Who may ask for files, by role.** Owners and admins can make and send any file. Members and guests
+cannot write to the library, so without more they would get no file. Settings > Limits > **Files in
+chats** (**People who can ask for files**) decides: `Owner and admins only`, `+ members` (default) or
+`+ members and guests`. For a person the setting allows, a chat has one **outputs folder**,
+`/library/outputs/<chat>/` (`<chat>` is the chat session id made file-name safe, e.g.
+`channel-c1-<node>`; a hash is added when the id had to change, so two chats never share one). The
+agent is told the folder in the turn (a reminder, not the instructions) and:
+
+- `html_to_pdf` (give `output`), `write_file`, `edit_file`, `read_file`, `list_files` and
+  `artifact_create` (its `files[].from` and `dir`) work only when every path is inside that folder;
+  `run_python` reads and writes only that folder (anything else it writes is "not saved");
+- `attach_files` accepts only paths inside that folder and artifacts created in the same session;
+- anything else is refused with a plain reason ("You can create files only in /library/outputs/<chat>/
+  for this chat"). Other tools stay refused by the role (publishing an artifact, installing packages,
+  the rest of the library). A role policy that already lets the role write is not confined.
+
+For every non-staff requester (a member or guest), `attach_files` gives files only from the chat's
+outputs folder and from artifacts of the same chat (made by the chat session or by a sub-agent of it),
+even when a role policy lets that role write. Read-risk tools (`read_file`, `grep`, `glob`) stay
+governed by the role policy: a member's default policy allows no `read` risk, so those tools are
+refused unless a connection's policy says otherwise; under an outputs scope only `read_file` and
+`list_files` inside the folder are let through. A print of a web address (`url`) or with scripts is
+also refused under the outputs scope (staff only). When the chat cannot receive files at all the
+result says "this chat cannot receive files: here is a link"; files an agent staged for a reply are
+still delivered (once) when the turn ends early or the reply cannot be queued, and the owner is
+notified when there is no chat to send them to.
+
+Everybody in the same chat shares the chat's folder. The folder is ordinary library data: it follows
+the library's own history retention; `TEAM_MEDIA_RETENTION_DAYS` only covers tool media and browser
+screenshots, so there is no automatic cleanup of outputs (delete them in the Library). The setting is
+a web Settings value (no env var).
+
 ## Telegram account (MTProto)
 
 For groups and channels a bot cannot join (history backfill, admin log). Get an `api_id` and
@@ -551,7 +607,7 @@ docker run -d --name team -p 4000:4000 --env-file examples/team/.env -v team-dat
   `TEAM_WEB_URL` only when the web lives elsewhere). Links the agents send (artifacts, shares,
   channel replies) use it.
 - `docker logs team` shows the server log; the container health check calls `/api/health`.
-- **Agent runtimes** (Settings > Agent runtimes) keep everything under `/data/harness`: the CLI
+- **Agent runtimes** (Settings > Providers) keep everything under `/data/harness`: the CLI
   versions installed from the page, each profile's own login and the agents' work folders, so a
   restart or a new image keeps them. OpenCode versions are installed from the page too (GitHub release, checked by sha256). The image includes Node, npm and `tar` for those installs (Linux releases are `.tar.gz`; `unzip` is only for the managed Chrome)
   (`--build-arg TEAM_HARNESS_NODE=0` leaves them out). A `system` profile uses a CLI and login of the
@@ -574,6 +630,30 @@ The **Browser** page (admin) and the **Browser** connector give agents a real br
 - **Docker.** Chrome needs system libraries; the image installs them when built with
   `TEAM_BROWSER_LIBS=1` (the default). Build with `--build-arg TEAM_BROWSER_LIBS=0` for a smaller image
   (manual profiles and Lightpanda still work). `--no-sandbox` is added only inside a container.
+  The default Browser profile and `html_to_pdf` need that default build (Chrome, and `fonts-liberation` for
+  text in PDFs); the first Chrome download goes into `/data/browser`, so keep it on the volume.
+
+**First use needs no setup.** On a server with `TEAM_BROWSER_DRIVER=local`, the first time an agent
+with the Browser connection starts and no profile exists, the server creates a **Default** managed
+headless Chrome. The agent's first browser call downloads Chrome in the background (a one-time
+download of about 150 MB into `TEAM_BROWSER_ROOT`) and answers `BUSY: ... being downloaded (42% of
+160 MB)` until it is ready, then starts it; the Browser page shows the same progress. Create more
+profiles (or delete **Default**) on the Browser page as before; with `TEAM_BROWSER_DRIVER=off` nothing
+is created. When an agent needs a person (a login, a CAPTCHA, or while someone else controls the
+browser) its answer carries the **live view link** (`<web url>/browser/<profile id>`) next to the
+takeover card.
+
+**First download is staff only.** Only owners, admins and the web app start the first-use Chrome
+download; a member or guest whose request would need it is told "The browser is not set up yet: ask an
+admin."
+
+**PDFs.** The Browser connection also gives agents `html_to_pdf` (capability **Make PDFs**, allowed
+by default): an agent writes an HTML document or slides into the library and prints it to a PDF in
+`/library/outputs/` in a separate tab of its browser profile (Chrome profiles only; the page it is
+browsing is not touched). The print runs in its own browser context (none of the profile's logins or
+cookies) and every request it makes is checked against the profile's domain rules and the private-host
+block, redirects and iframes included; `file:` is never loaded. Details and the slide recipe: the built-in `documents` skill and the
+[browser guide](../../docs/guides/browser-agents.md).
 
 Create a profile and give it to an agent:
 
@@ -589,6 +669,24 @@ While an agent works you can watch the page live. **Take control** pauses the ag
 (`BUSY:`); **Give back** returns control. When the agent meets a login, CAPTCHA or 2FA it calls
 `browser_request_human`: the turn waits, a takeover card appears in the decision center with **Open
 browser**, and **Give back** resumes it. The library solves no CAPTCHAs.
+
+## Defaults that make files and browsing work
+
+What a **new agent** (created without an explicit connection list) gets, without any setup:
+
+- **Files** read and write, **Run Python** where the server has a code sandbox (below), **Artifacts**
+  (show and attach what it makes), memory and planning;
+- **Web** (search and fetch) and **Browser**: they follow the workspace connection you set up on the
+  Connectors page, so switching one off there switches it off for new agents too. Web search needs an
+  OpenRouter or AI Gateway provider (Settings > Providers); without one `web_search` answers that
+  instead of searching (reading pages still works);
+- the built-in skills **documents** (PDF reports, slides, Word, PowerPoint, Excel, charts, then check
+  and `attach_files`) and **browsing** (search first, snapshot, act carefully, ask a person for logins,
+  cite sources). They are served from the app, not stored in the library, so they follow the version;
+  save a library skill with the same name (`/skills/documents/SKILL.md`, for agents that read library
+  skills) to replace one. **Settings > Limits > Skills** turns them off for every agent.
+
+Existing agents are not changed: open an agent's **Connectors** tab to switch the same things on.
 
 ## Code sandbox (Python)
 
@@ -611,6 +709,8 @@ Allowed by default ("Ask first" makes it ask). Settings shows the driver, the Py
   Use it for development and trusted agents. Packages: the interpreter as it is, or a base
   environment built from `TEAM_CODE_REQUIREMENTS` (for example `examples/team/python/requirements.txt`),
   plus `TEAM_CODE_INSTALL` for packages agents ask for.
+- Document libraries are in the recommended list: reportlab (exact PDFs), python-pptx, python-docx and
+  XlsxWriter next to openpyxl, matplotlib and pypdf (all pure wheels; HTML to PDF is `html_to_pdf`, not weasyprint).
 - The team image installs Python and a pinned virtual environment (`/opt/eh-python`, from
   `python/requirements.txt`): code runs with `local` inside the container. An optional pip cache
   volume only speeds up `TEAM_CODE_INSTALL`; nothing depends on it.

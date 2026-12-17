@@ -204,7 +204,12 @@ async function offeredTools(
   await server.factory.prepare(def)
   const session = server.factory.openSession(def, `dm:${def.id}`)
   await session.send('hi').result
-  return (model.calls[0]?.tools ?? []).map((t: { name: string }) => t.name).sort()
+  // the built-in skills (P68) are every agent's: their tools are not what this file compares
+  const skillTools = new Set(['load_skill', 'read_skill_file', 'search_skills'])
+  return (model.calls[0]?.tools ?? [])
+    .map((t: { name: string }) => t.name)
+    .filter((n) => !skillTools.has(n))
+    .sort()
 }
 
 describe('sleep (ADR-0067)', () => {
@@ -251,7 +256,8 @@ describe('migration of the tool checklist and MCP servers', () => {
     servers.pop()
 
     const model = scriptedModel([{ text: 'ok' }])
-    const server = await boot({ dbFile, model, seed: false })
+    // no browser here: a Default profile (P68) would add the browser tools to every agent
+    const server = await boot({ dbFile, model, seed: false, env: { TEAM_BROWSER_DRIVER: 'off' } })
     expect(server.deps.agents.getBySlug('reader')?.connectors).toBeDefined()
     // idempotent: a second boot changes nothing
     const before = JSON.stringify(
@@ -322,7 +328,8 @@ describe('migration of the tool checklist and MCP servers', () => {
       Object.keys(server.connectors.activated('id-bare')?.toolNameMap ?? {}).filter(
         (n) =>
           !(server.connectors.activated('id-bare')?.rules.deny ?? []).includes(n) &&
-          !n.startsWith('browser_'),
+          !n.startsWith('browser_') &&
+          n !== 'html_to_pdf',
       ),
     ).toEqual([])
 

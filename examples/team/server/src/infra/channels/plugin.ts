@@ -37,6 +37,7 @@ import {
 import { auditSummary, auditTarget } from './governor.ts'
 import { MEMORY_READ_TOOLS, memoryWriteRefusal, SMALL_TALK_MEMORY_REFUSAL } from './medium.ts'
 import type { NodeRow } from './model.ts'
+import { outputsGate } from './outputs.ts'
 import { nativeToolName, senderLabel } from './policy.ts'
 import { decideTool, isStaff, MEMBER_WORKER_TYPE } from './roles.ts'
 import {
@@ -1088,6 +1089,10 @@ export function channels(options: ChannelsPluginOptions): HarnessPlugin<'channel
               reason: `Not allowed: only ${needsOwner ? 'the owner' : 'an owner or an admin'} can do that. Say so in one plain sentence.`,
             }
         }
+        // files for a person without write rights: allowed only inside this chat's outputs folder
+        const scope = await gw.outputsScope(sessionId)
+        const gate = scope === undefined ? undefined : outputsGate(e.toolName, e.input, scope)
+        if (gate !== undefined) return gate.ok ? undefined : { type: 'denied', reason: gate.reason }
         const decision = decideTool(
           requester.role,
           e.toolName,
@@ -1114,6 +1119,15 @@ export function channels(options: ChannelsPluginOptions): HarnessPlugin<'channel
             },
             refresh: 'turn' as const,
             id: 'channel-medium',
+          },
+          {
+            text: (c: HarnessContext) =>
+              gw.outputsNote(
+                c.session.id,
+                (c.turn as { source?: { keys?: string[] } } | undefined)?.source?.keys,
+              ),
+            refresh: 'turn' as const,
+            id: 'channel-outputs',
           },
           {
             text: (c: HarnessContext) =>

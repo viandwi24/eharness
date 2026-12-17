@@ -241,7 +241,7 @@
 
 	<div class="flex flex-col gap-1">
 		<span class="font-medium" id="agent-model-label">Model</span>
-		<ModelPicker bind:profileId={modelProfile} bind:modelId={model} id="agent-model" />
+		<ModelPicker bind:profileId={modelProfile} bind:modelId={model} id="agent-model" runtimes />
 		{#if errors.model || errors.modelProfile}<span class="text-xs text-destructive-text">{errors.model ?? errors.modelProfile}</span>{/if}
 	</div>
 

@@ -45,7 +45,7 @@ async function checkHarnessProfiles(deps: Deps, value: unknown): Promise<void> {
   }
   if (unknown.length > 0) {
     throw invalid(
-      `Unknown runtime profile: ${unknown.join(', ')}. Create it in Settings > Agent runtimes first.`,
+      `Unknown runtime profile: ${unknown.join(', ')}. Create it in Settings > Providers (Agent runtimes) first.`,
       'PROFILE_UNKNOWN',
     )
   }

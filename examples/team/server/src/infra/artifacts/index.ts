@@ -73,6 +73,13 @@ export function artifactsConnector(
         'write',
         ARTIFACT_TOOLS.create,
       ),
+      cap(
+        'attach',
+        'Send files',
+        'Hand files (library paths or artifacts) to the person being answered: sent into the chat, or shown as a card in the app; a file over the chat limit becomes a signed link.',
+        'write',
+        ARTIFACT_TOOLS.attach,
+      ),
       cap('read', 'Find artifacts', 'List and look up artifacts.', 'read', ARTIFACT_TOOLS.read),
       cap(
         'share',

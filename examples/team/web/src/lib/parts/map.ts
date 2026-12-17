@@ -295,6 +295,11 @@ export function viewModel(message: UIMessage, live = true): PartView[] {
 			const d = isRecord(part.data) ? part.data : {};
 			const id = str(d.id);
 			if (id) out.push({ kind: 'artifact', key, id, artifactKind: str(d.kind) ?? 'file', title: str(d.title) ?? 'Artifact', version: typeof d.version === 'number' ? d.version : undefined });
+		} else if (type === 'data-artifacts.file') {
+			// written by `attach_files` in the web app: a library file handed to the person (a file card)
+			const d = isRecord(part.data) ? part.data : {};
+			const url = str(d.url);
+			if (url && !out.some((v) => v.kind === 'file' && v.url === url)) out.push({ kind: 'file', key, url, mediaType: str(d.mediaType) ?? 'application/octet-stream', filename: str(d.filename) });
 		} else if (type === 'step-start') {
 			// layout marker only
 		} else {

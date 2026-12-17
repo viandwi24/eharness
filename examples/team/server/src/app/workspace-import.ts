@@ -2001,7 +2001,7 @@ async function applyAgent(
 ): Promise<string | undefined> {
   const { deps } = ctx
   const notes: string[] = []
-  const known = deps.providers.profileIds()
+  const known = [...deps.providers.profileIds(), ...(deps.harness?.profileIds() ?? [])]
   let model = doc.model
   let modelProfile = doc.modelProfile
   if (modelProfile !== null && !known.includes(modelProfile)) {

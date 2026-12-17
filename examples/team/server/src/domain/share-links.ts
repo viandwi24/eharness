@@ -127,6 +127,8 @@ export function fixShareLinks(
     if (!prefix.startsWith('http') && /[\w.\-/]/.test(before)) continue
     if (token.length < MIN_TOKEN_LENGTH) continue
     if (live.has(token)) continue
+    // a signed read link is verified by its own signature, not by the list of public shares
+    if (token.startsWith('rl_')) continue
     const near = closest(token, known, maxDistance, maxLengthDelta)
     if (near !== undefined) {
       out += text.slice(cursor, tokenAt) + near.token

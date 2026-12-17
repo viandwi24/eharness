@@ -74,6 +74,9 @@ export const TELEGRAM_CAPABILITIES: ChannelCapabilities = {
   maxCaptionLength: 1024,
   // `getFile` serves files up to 20 MB
   maxDownloadBytes: 20 * 1024 * 1024,
+  // the Bot API takes files up to 50 MB and photos up to 10 MB (a bigger image goes as a document)
+  maxUploadBytes: 50 * 1024 * 1024,
+  maxPhotoBytes: 10 * 1024 * 1024,
   reactions: true,
   edit: true,
   delete: true,

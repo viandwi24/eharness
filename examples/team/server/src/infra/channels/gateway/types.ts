@@ -21,6 +21,7 @@ import type { ChannelLog } from '../messages.ts'
 import type { NodeRow } from '../model.ts'
 import type { NodeStore } from '../nodes.ts'
 import type { Outbound, OutboundOptions } from '../outbound.ts'
+import type { ChatFilesFor, OutputsScope } from '../outputs.ts'
 import type { PeopleNotes } from '../people-notes.ts'
 import type { Person, PersonAccount, PersonStore } from '../persons.ts'
 import type {
@@ -161,6 +162,11 @@ export interface GatewayDeps {
    * for that. Read per message.
    */
   held?: () => boolean
+  /**
+   * Who may ask for files in a chat (Settings `chatFilesFor`), read on every call. Absent =
+   * `members`.
+   */
+  chatFilesFor?: () => ChatFilesFor
   /**
    * Stops the session of a delegated agent (a child of a channel session): the requester's new
    * message cancels a foreground delegation instead of waiting for it. Absent = never interrupted.
@@ -898,6 +904,17 @@ export interface ChannelGateway {
   isBound(agentId: string, connectionId: string): boolean
   /** A node of a connection by node id, native id, old conversation id or exact title. */
   nodeOf(connectionId: string, ref: string): NodeRow | undefined
+  /**
+   * The outputs folder a person without write rights is confined to, when the setting lets their
+   * role ask for files: set for the requester of a chat session (a member or guest the setting
+   * allows and whose role policy does not already allow writes). Undefined for staff, for a web
+   * or autonomous turn, for a role the setting does not allow and outside a chat.
+   */
+  outputsScope(sessionId: string): Promise<OutputsScope | undefined>
+  /** The chat session a session answers for: itself, or the chat session a delegated child belongs to. */
+  chatSessionOf(sessionId: string): string | undefined
+  /** The turn reminder about the outputs folder, for a requester under a scope. */
+  outputsNote(sessionId: string, keys?: readonly string[]): Promise<string | undefined>
   /** The node a channel session answers in (undefined for any other session). */
   conversationOf(sessionId: string): SessionTarget | undefined
   /** `trusted`: the caller checked access itself (a script's grants); the connection need not be the agent's. */
@@ -908,6 +925,20 @@ export interface ChannelGateway {
     options?: { trusted?: boolean },
   ): ResolvedTarget
   post(target: ResolvedTarget, options: PostOptions): Promise<string[]>
+  /** What the platform takes from the conversation a session answers in (0 = no uploads); undefined outside a chat. */
+  uploadLimitsOf(
+    sessionId: string,
+  ): { maxUploadBytes: number; maxPhotoBytes: number | undefined; platform: string } | undefined
+  /**
+   * Hand files to the person a session is answering: held and sent right after the reply of a running
+   * chat turn (quoting the asker), or sent at once to the originating conversation from a delegated
+   * child or background work. Undefined when the session does not belong to a chat.
+   */
+  attachToAnswer(
+    sessionId: string,
+    files: OutboundFile[],
+    caption?: string,
+  ): Promise<{ via: 'reply' | 'now'; conversation: string } | undefined>
   /** Agents' copy map (`channel_copy`). */
   copies: CopyStore
   /** The feed settings of a chat session (undefined outside a chat). */

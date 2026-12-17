@@ -270,6 +270,10 @@ export interface ChannelCapabilities {
   maxCaptionLength?: number
   /** Largest file the adapter can download for the gateway. */
   maxDownloadBytes?: number
+  /** Largest file the platform accepts in one upload (default: the app's `MAX_UPLOAD_BYTES`). */
+  maxUploadBytes?: number
+  /** Largest image sent as a photo; a bigger one goes as a document (default: no limit). */
+  maxPhotoBytes?: number
   /** Edits older than this are refused by the platform (ms). */
   editMaxAgeMs?: number
   reactions: boolean

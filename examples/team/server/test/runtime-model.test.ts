@@ -1,0 +1,287 @@
+/**
+ * Runtime profiles as the model of an agent (plan P69): an agent whose model profile is a harness
+ * profile answers through the CLI (fake driver), keeps its CLI session between turns, is booked as
+ * a harness run, refuses requesters of a personal login, and blocks deleting the profile.
+ */
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { emptyHarnessUsage } from 'eharness/harness'
+import { inMemoryProfileStore } from 'eharness/providers'
+import { fakeHarnessDriver, scriptedModel } from 'eharness/testing'
+import { scriptedModelConfig } from '../src/infra/eh/provider.ts'
+import { setWebTurn } from '../src/infra/harness/hook.ts'
+import { createHarnessService } from '../src/infra/harness/index.ts'
+import { createRuntimeModels, runtimeAllowed } from '../src/infra/harness/model.ts'
+import { compose, type Server } from '../src/main.ts'
+import { postAs, userMessage } from './support/http.ts'
+
+// biome-ignore lint/suspicious/noExplicitAny: loosely typed JSON of the API under test
+type Json = Record<string, any>
+const dirs: string[] = []
+const servers: Server[] = []
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.close()
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')
+
+function boot() {
+  const dir = mkdtempSync(join(tmpdir(), 'team-runtime-model-'))
+  dirs.push(dir)
+  const driver = fakeHarnessDriver({
+    script: (input) => [
+      { type: 'session', id: 'cli-1', version: '2.1.339' },
+      { type: 'tool-call', id: 'c1', name: 'Read', input: { file_path: 'a.md' } },
+      { type: 'text', id: 't', delta: `cli says: ${input.prompt.split('\n').at(-1)}` },
+      {
+        type: 'usage',
+        usage: { ...emptyHarnessUsage(), inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        costUsd: 0.02,
+      },
+      { type: 'finish', reason: 'stop' },
+    ],
+  })
+  const server = compose({
+    dbFile: join(dir, 'team.db'),
+    models: scriptedModelConfig(scriptedModel([{ text: 'not the cli' }]) as never),
+    env: { TEAM_SECRET_KEY: key, TEAM_HARNESS_ROOT: join(dir, 'harness') },
+    changePollMs: 0,
+    seed: false,
+    reconcile: { onBoot: false, everyMs: 0 },
+    routines: { tickMs: 0 },
+    tuning: { streams: { flushMs: 5, pollMs: 20 }, inbox: { pollMs: 40 }, abortPollMs: 40 },
+    harness: {
+      installer: {
+        async available() {
+          return { versions: ['2.1.339'], tags: {} }
+        },
+        async install() {
+          throw new Error('no')
+        },
+        async list() {
+          return []
+        },
+        async remove() {},
+        async binary() {
+          return '/bin/claude'
+        },
+        async system() {
+          return undefined
+        },
+      },
+      drivers: { 'claude-code': driver },
+    },
+  })
+  servers.push(server)
+  return { server, driver }
+}
+
+const send = async (s: Server, method: string, path: string, body?: unknown) => {
+  const res = await s.app.request(path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+  const text = await res.text()
+  return { status: res.status, json: (text === '' ? undefined : JSON.parse(text)) as Json }
+}
+
+const profile = (id: string, settings: Record<string, unknown>) => ({
+  id,
+  runtime: 'claude-code',
+  settings: { version: '2.1.339', permissionMode: 'edit', ...settings },
+})
+
+async function agentOn(s: Server, profileId: string, extra: Record<string, unknown> = {}) {
+  const made = await send(s, 'POST', '/agents', {
+    name: 'Coder',
+    instructions: 'Write code.',
+    modelProfile: profileId,
+    ...extra,
+  })
+  expect(made.status).toBe(201)
+  return made.json
+}
+
+async function turn(s: Server, agentId: string, text: string): Promise<string> {
+  const res = await s.app.request(
+    `/sessions/dm:${agentId}/chat`,
+    postAs(`dm:${agentId}`, userMessage(text)),
+  )
+  return await res.text()
+}
+
+describe('runtime profile as the model of an agent', () => {
+  test('an agent on an api-key runtime profile answers through the CLI and resumes its session', async () => {
+    const { server, driver } = boot()
+    expect(
+      (
+        await send(
+          server,
+          'POST',
+          '/harness/profiles',
+          profile('cc', { authMethod: 'api-key', apiKey: 'sk-ant-test-0123456789' }),
+        )
+      ).status,
+    ).toBe(201)
+    const agent = await agentOn(server, 'cc', { model: 'ignored/model' })
+    expect(agent.modelProfile).toBe('cc')
+    expect(agent.model).toBeNull()
+
+    const first = await turn(server, agent.id, 'first question')
+    expect(first).toContain('cli says:')
+    expect(first).toContain('▸ Read a.md')
+    expect(driver.inputs[0]?.resumeId).toBeUndefined()
+    expect(driver.inputs[0]?.prompt).toContain('Write code.')
+
+    await turn(server, agent.id, 'second question')
+    expect(driver.inputs[1]?.resumeId).toBe('cli-1')
+    expect(driver.inputs[1]?.prompt).toContain('second question')
+    expect(driver.inputs[1]?.prompt).not.toContain('Write code.')
+
+    // booked once per run as a harness call, with the CLI's cost
+    const logs = await send(server, 'GET', '/logs?kind=harness')
+    expect(JSON.stringify(logs.json)).toContain('harness:claude-code')
+  })
+
+  test('a personal login answers only the owner: a refusal text, nothing runs', async () => {
+    const driver = fakeHarnessDriver()
+    const service = createHarnessService({
+      config: { driver: 'local', root: mkdtempSync(join(tmpdir(), 'team-rt-')) },
+      store: inMemoryProfileStore(),
+      installer: {
+        async available() {
+          return { versions: [], tags: {} }
+        },
+        async install() {
+          throw new Error('no')
+        },
+        async list() {
+          return []
+        },
+        async remove() {},
+        async binary() {
+          return '/bin/claude'
+        },
+        async system() {
+          return undefined
+        },
+      },
+      drivers: { 'claude-code': driver },
+      workSweepEveryMs: 0,
+    })
+    dirs.push(service.config.root)
+    await service.ready
+    await service.createProfile({
+      id: 'mine',
+      runtime: 'claude-code',
+      settings: { version: '2.1.339', authMethod: 'cli-login', permissionMode: 'edit' },
+    } as never)
+    await service.createProfile({
+      id: 'shared',
+      runtime: 'claude-code',
+      settings: {
+        version: '2.1.339',
+        authMethod: 'api-key',
+        apiKey: 'sk-ant-test-0123456789',
+        permissionMode: 'edit',
+      },
+    } as never)
+    // no gateway: nobody is the owner
+    const runtimes = createRuntimeModels({ service, channels: () => undefined })
+    const state = new Map<string, unknown>()
+    const ctx = {
+      sessionId: 'dm:a1',
+      state: {
+        get: (k: string) => state.get(k),
+        set: (k: string, v: unknown) => void state.set(k, v),
+      },
+    }
+    const modelOf = (profileId: string) =>
+      runtimes.bind('a1', profileId, ctx) as unknown as {
+        doGenerate(o: unknown): Promise<{ content: Array<{ text?: string }> }>
+      }
+    const options = { prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] }
+    const refused = await modelOf('mine').doGenerate(options)
+    expect(refused?.content[0]?.text).toContain('only answers the owner')
+    expect(driver.inputs.length).toBe(0)
+    // an api-key profile answers anyone once the setting says everyone
+    const open = createRuntimeModels({
+      service,
+      channels: () => undefined,
+      runtimeAgentsFor: () => 'everyone',
+    })
+    const answered = await (
+      open.bind('a1', 'shared', ctx) as unknown as {
+        doGenerate(o: unknown): Promise<{ content: Array<{ text?: string }> }>
+      }
+    ).doGenerate(options)
+    expect(answered?.content.some((c) => c.text?.includes('done: hello'))).toBe(true)
+    expect(driver.inputs.length).toBe(1)
+  })
+
+  test('who may use a runtime agent follows the setting and the requester role', async () => {
+    const gw = (role?: string, bound = false) =>
+      ({
+        conversationOf: () => (bound ? { node: { kind: 'direct' } } : undefined),
+        requesterOf: async () => (role === undefined ? undefined : { role }),
+      }) as never
+    // default staff: owner and admin, not member or guest, not a run with no requester
+    expect(await runtimeAllowed('staff', gw('owner'), 'channel:c:n')).toBe(true)
+    expect(await runtimeAllowed('staff', gw('admin'), 'channel:c:n')).toBe(true)
+    expect(await runtimeAllowed('staff', gw('member'), 'channel:c:n')).toBe(false)
+    expect(await runtimeAllowed('staff', gw('guest'), 'channel:c:n')).toBe(false)
+    expect(await runtimeAllowed('staff', gw(), 'api:a:r')).toBe(false)
+    expect(await runtimeAllowed('staff', undefined, 'routine:r1')).toBe(false)
+    // owner only
+    expect(await runtimeAllowed('owner', gw('admin'), 'channel:c:n')).toBe(false)
+    expect(await runtimeAllowed('owner', gw('owner'), 'channel:c:n')).toBe(true)
+    // everyone
+    expect(await runtimeAllowed('everyone', gw('guest'), 'channel:c:n')).toBe(true)
+    expect(await runtimeAllowed('everyone', gw(), 'api:a:r')).toBe(true)
+    // the web app is the owner (marked turn); the marker is per turn
+    expect(await runtimeAllowed('owner', gw(), 'chat:a:t')).toBe(false)
+    setWebTurn('chat:a:t', true)
+    expect(await runtimeAllowed('owner', gw(), 'chat:a:t')).toBe(true)
+    // a child follows its parent: a web parent = owner, a chat parent = its requester, else refused
+    expect(await runtimeAllowed('owner', gw(), 'chat:a:t:agent:k1')).toBe(true)
+    setWebTurn('chat:a:t', false)
+    expect(await runtimeAllowed('staff', gw(), 'chat:a:t:agent:k1')).toBe(false)
+    expect(await runtimeAllowed('staff', gw('member'), 'channel:c:n:agent:k1')).toBe(false)
+    expect(await runtimeAllowed('staff', gw('admin'), 'channel:c:n:agent:k1')).toBe(true)
+  })
+
+  test('the settings value is validated and defaults to staff', async () => {
+    const { server } = boot()
+    expect((await send(server, 'GET', '/settings')).json.runtimeAgentsFor).toBe('staff')
+    const patched = await send(server, 'PATCH', '/settings', { runtimeAgentsFor: 'owner' })
+    expect(patched.status).toBe(200)
+    expect(patched.json.runtimeAgentsFor).toBe('owner')
+    expect((await send(server, 'PATCH', '/settings', { runtimeAgentsFor: 'nobody' })).status).toBe(
+      400,
+    )
+  })
+
+  test('a runtime profile in use cannot be deleted; an unknown profile is rejected', async () => {
+    const { server } = boot()
+    await send(
+      server,
+      'POST',
+      '/harness/profiles',
+      profile('cc', { authMethod: 'api-key', apiKey: 'sk-ant-test-0123456789' }),
+    )
+    const agent = await agentOn(server, 'cc')
+    const del = await send(server, 'DELETE', '/harness/profiles/cc')
+    expect(del.status).toBe(409)
+    expect(del.json.error.code).toBe('PROFILE_IN_USE')
+    const bad = await send(server, 'POST', '/agents', {
+      name: 'X',
+      instructions: 'x',
+      modelProfile: 'ghost',
+    })
+    expect(bad.status).toBe(400)
+    await send(server, 'DELETE', `/agents/${agent.id}`)
+  })
+})

@@ -6,6 +6,14 @@ import { checkCompanyRoot } from './library-structure.ts'
 import { EH_MODE, type TeamMode, teamModeOf } from './modes.ts'
 import { checkWorksRoot, WORKS_ROOT_DEFAULT } from './works-journal.ts'
 
+/** Who may ask for files in a chat (see `WorkspaceSettings.chatFilesFor`). */
+export const CHAT_FILES_FOR = ['staff', 'members', 'everyone'] as const
+export type ChatFilesFor = (typeof CHAT_FILES_FOR)[number]
+
+/** Who may use an agent that runs on a runtime profile (see `WorkspaceSettings.runtimeAgentsFor`). */
+export const RUNTIME_AGENTS_FOR = ['owner', 'staff', 'everyone'] as const
+export type RuntimeAgentsFor = (typeof RUNTIME_AGENTS_FOR)[number]
+
 /**
  * The workspace default mode as stored: one of the three product modes, in eharness spelling
  * (`default` = Manual). Legacy values (`acceptEdits`, `plan`, `dontAsk`) normalize to Manual.
@@ -128,6 +136,23 @@ export interface WorkspaceSettings {
    * request is the approval). Off: every agent-written version waits for approval on the Scripts page.
    */
   scriptsChatApproval: boolean
+  /**
+   * Every agent has the built-in skills (documents, browsing) without setup. Off: only the skills
+   * of the library (agents with skills enabled) and of connectors.
+   */
+  builtinSkills: boolean
+  /**
+   * Who may ask an agent for files in a chat (a PDF, a spreadsheet, slides): `staff` = owners and
+   * admins only, `members` = plus members, `everyone` = plus guests. Others get their files made
+   * and sent from one outputs folder of the chat only (`/library/outputs/<chat>/`).
+   */
+  chatFilesFor: ChatFilesFor
+  /**
+   * Who may use an agent whose model is a runtime profile (a CLI with its own shell and file
+   * tools, outside this app's approvals): `owner` = the owner only, `staff` = plus admins,
+   * `everyone` = any requester. Personal CLI logins always stay owner-only. Default `staff`.
+   */
+  runtimeAgentsFor: RuntimeAgentsFor
   /** The team's name, given to agents in chats ("You are <agent>, the assistant of <team>"); null = none. */
   teamName: string | null
   /** Folder of the daily works journal (`<root>/YYYY/MM/DD.md`); default `/library/works`. */
@@ -208,6 +233,9 @@ export const SETTINGS_BUILTIN = {
   scriptConcurrency: 4,
   scriptRunsPerScript: 500,
   scriptsChatApproval: true,
+  builtinSkills: true,
+  chatFilesFor: 'members',
+  runtimeAgentsFor: 'staff',
   teamName: null,
   worksRoot: WORKS_ROOT_DEFAULT,
   companyRoot: null,
@@ -372,6 +400,18 @@ export function checkSettingsPatch(patch: SettingsPatch): void {
     } catch {
       throw invalid(`unknown timezone: ${patch.timezone}`, 'INVALID_SETTINGS')
     }
+  }
+  if (patch.chatFilesFor !== undefined && !CHAT_FILES_FOR.includes(patch.chatFilesFor)) {
+    throw invalid(`chatFilesFor must be one of ${CHAT_FILES_FOR.join(', ')}`, 'INVALID_SETTINGS')
+  }
+  if (
+    patch.runtimeAgentsFor !== undefined &&
+    !RUNTIME_AGENTS_FOR.includes(patch.runtimeAgentsFor)
+  ) {
+    throw invalid(
+      `runtimeAgentsFor must be one of ${RUNTIME_AGENTS_FOR.join(', ')}`,
+      'INVALID_SETTINGS',
+    )
   }
   if (patch.toolAccess !== undefined && !TOOL_ACCESS.includes(patch.toolAccess)) {
     throw invalid(`toolAccess must be one of ${TOOL_ACCESS.join(', ')}`, 'INVALID_SETTINGS')

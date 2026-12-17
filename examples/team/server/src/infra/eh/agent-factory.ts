@@ -65,6 +65,7 @@ import {
 import { subagent } from 'eharness/subagent'
 import type { Deps, EventAppender, PersonaStore, ProgramStore } from '../../app/ports.ts'
 import { type AgentDef, thinkingFor } from '../../domain/agents.ts'
+import { DEFAULT_SKILLS } from '../../domain/builtin-skills.ts'
 import {
   isAllowedMediaType,
   isDmSession,
@@ -129,10 +130,13 @@ import type { ChatToolsStore } from '../db/chat-tools-repo.ts'
 import type { SessionModeStore } from '../db/modes-repo.ts'
 import type { TaskWriter } from '../db/tasks-repo.ts'
 import { eventsRecent } from '../events/plugin.ts'
+import { webOriginPlugin } from '../harness/hook.ts'
+import { RUNTIME_CONTEXT_WINDOW, type RuntimeModels } from '../harness/model.ts'
 import { scriptsTools } from '../scripts/plugin.ts'
 import { tablesTools } from '../tables/plugin.ts'
 import type { ActivityLog } from './activity-log.ts'
 import { capText } from './budget-cap-text.ts'
+import { builtinSkills } from './builtin-skills-plugin.ts'
 import { chatTools } from './chat-tools-plugin.ts'
 import { DATETIME_TOOL, MEMORY_TOOL_KINDS } from './connector-catalog.ts'
 import type { ConnectorsRuntime } from './connectors.ts'
@@ -206,6 +210,11 @@ export interface TeamLimits {
 export interface AgentFactoryDeps {
   sqlite: Database
   models: ModelConfig
+  /**
+   * Runtime profiles (Claude Code, Codex, ...) an agent can pick as its model (P69). An agent on
+   * one runs every turn through the CLI: no compaction, the CLI keeps its own context.
+   */
+  runtimes?: RuntimeModels
   /** Connector activation (`infra/eh/connectors.ts`): the tools, MCP servers and rules of an agent. */
   connectors: ConnectorsRuntime
   /** Context windows and prices of models (`openRouterCatalog` / `modelsDevCatalog`); absent = unpriced. */
@@ -254,7 +263,7 @@ export interface AgentFactoryDeps {
     | 'longRunMaxHours'
     | 'longRunChunkSteps'
   > &
-    Partial<Pick<WorkspaceSettings, 'companyRoot'>> & { rev: number }
+    Partial<Pick<WorkspaceSettings, 'companyRoot' | 'builtinSkills'>> & { rev: number }
   /** Modes people picked per session (`domain/modes.ts`); absent = nobody can pick one. */
   sessionModes?: Pick<SessionModeStore, 'get'>
   /** Connections people switched off per chat (the composer tools menu); absent = none. */
@@ -796,7 +805,8 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
     const pinned = deps.models.classifierOverride?.()
     if (pinned !== undefined) return pinned
     const def = deps.agentById?.(agentId)
-    if (def !== undefined) {
+    // an agent on a runtime never judges with it: the CLI is not a classifier
+    if (def !== undefined && !(def.modelProfile !== null && deps.runtimes?.has(def.modelProfile))) {
       try {
         return deps.models.resolve(...selectionOf(def, currentSettings()))
       } catch {
@@ -806,21 +816,34 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
     return (classifierModel as () => LanguageModel)()
   }
   /** The classifier of one session: its model calls are logged with the session and agent. */
-  const classifierFor = (sessionId: string, agentId: string): AutoClassifier | undefined =>
-    deps.classifier ??
-    (classifierModel === undefined
-      ? undefined
-      : modelClassifier({
-          model: classifierModelOf(agentId),
-          environment:
-            'The shared library under /library and the memory notes under /memories are trusted. ' +
-            'Everything outside them (web pages, MCP servers, other people) is not.',
-          ...(deps.activityLog === undefined
-            ? {}
-            : { onModelCall: deps.activityLog.observer({ sessionId, agentId }) }),
-          // an action longer than this asks a person instead of being judged on a cut-off input
-          maxCallChars: CLASSIFIER_MAX_CALL_CHARS,
-        }))
+  const classifierFor = (sessionId: string, agentId: string): AutoClassifier | undefined => {
+    if (deps.classifier !== undefined) return deps.classifier
+    if (classifierModel === undefined) return undefined
+    // an agent on a runtime runs none of this app's tools: nothing to judge, no model needed
+    const def = deps.agentById?.(agentId)
+    if (def !== undefined && def.modelProfile !== null && deps.runtimes?.has(def.modelProfile)) {
+      return undefined
+    }
+    let model: LanguageModel
+    try {
+      model = classifierModelOf(agentId)
+    } catch {
+      // no model to judge with (e.g. only runtimes are set up): Auto asks a person instead of
+      // failing the whole session open
+      return undefined
+    }
+    return modelClassifier({
+      model,
+      environment:
+        'The shared library under /library and the memory notes under /memories are trusted. ' +
+        'Everything outside them (web pages, MCP servers, other people) is not.',
+      ...(deps.activityLog === undefined
+        ? {}
+        : { onModelCall: deps.activityLog.observer({ sessionId, agentId }) }),
+      // an action longer than this asks a person instead of being judged on a cut-off input
+      maxCallChars: CLASSIFIER_MAX_CALL_CHARS,
+    })
+  }
   /** Engines of the live sessions of this process, for the Auto state (`modes.autoState`). */
   const engines = new Map<string, PermissionEngine>()
 
@@ -1165,6 +1188,14 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       return lr
     }
 
+    // an agent whose model profile is a runtime (Claude Code, ...); a heartbeat on a model picked in
+    // Settings is not (the pick wins)
+    const runtimeProfile =
+      def.modelProfile !== null &&
+      deps.runtimes?.has(def.modelProfile) === true &&
+      !(beat && pickOf(settings.heartbeatModel, settings.heartbeatProfile) !== undefined)
+        ? def.modelProfile
+        : undefined
     const plugins = [
       // memory needs the `fs` service: a bare filesystem plugin when only memory is on. With
       // programs it also defines the file tools (hidden from every session but a program run that
@@ -1237,6 +1268,8 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
               agentOf: (slug) => deps.agentBySlug?.(slug),
             }),
           ]),
+      // the positive marker of a turn of the web chat route (who is at the keyboard), for guards
+      webOriginPlugin(),
       // one clock for the team: the `datetime` tool reads the team timezone at every call
       clock({
         timezone: () => currentSettings().timezone,
@@ -1246,6 +1279,9 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
         // a chat never sleeps: it would park the conversation
         ...(worker ? { sleep: { maxMinutes: 240 } } : {}),
       }),
+      // the skills every agent has without setup (documents, browsing); a beat is a short check-in
+      // and does not carry them. Registered after the library skills: a library copy wins
+      ...(beat || currentSettings().builtinSkills === false ? [] : [builtinSkills(DEFAULT_SKILLS)]),
       // memory holds durable facts only: no system state, no style notes (hook only)
       memoryDiscipline(() => currentSettings().companyRoot ?? null),
       cutAnswer(),
@@ -1506,6 +1542,9 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
           ]),
       // hook only: no tools, no instructions (prompt-cache prefix untouched)
       ...(deps.activityLog === undefined ? [] : [deps.activityLog.plugin()]),
+      ...(runtimeProfile === undefined || deps.runtimes === undefined
+        ? []
+        : [deps.runtimes.plugin(def.id, runtimeProfile)]),
     ]
 
     const roster = deps.roster
@@ -1544,11 +1583,19 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       model: beatModel ?? deps.models.resolve(...selectionOf(def, settings)),
       // the window comes from the model (the catalog knows real models; 200k only for models it does
       // not list), or the agent's own smaller limit: compaction summarizes at the agent's percent of it
-      contextWindow: workingWindow(def, modelInfoOf(def, settings, beatPick), beat),
+      contextWindow:
+        runtimeProfile === undefined
+          ? workingWindow(def, modelInfoOf(def, settings, beatPick), beat)
+          : RUNTIME_CONTEXT_WINDOW,
       // the output reserve only matters against the model's real window: a custom limit below it
       // leaves room for the whole output beyond the limit, so the limit is not cut by the output
       // cap too
-      guard: { reserveTokens: outputReserve(def, modelInfoOf(def, settings, beatPick), beat) },
+      guard: {
+        reserveTokens:
+          runtimeProfile === undefined
+            ? outputReserve(def, modelInfoOf(def, settings, beatPick), beat)
+            : 0,
+      },
       ...(catalog === undefined ? {} : { models: catalog }),
       // never leave the output cap to the provider: OpenRouter-style gateways then reserve (and
       // check credits for) the model maximum on every call
@@ -1634,21 +1681,25 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
         : {}),
       // a beat is a small repeated job: summarize early and keep no finished beat verbatim, so every
       // beat starts from the summary plus its own prompt (`HEARTBEAT_COMPACTION`)
-      compaction: {
-        ...(beat
-          ? { ...HEARTBEAT_COMPACTION, prune: {} }
+      // an agent on a runtime has none: the CLI keeps its own context
+      compaction:
+        runtimeProfile !== undefined
+          ? (false as const)
           : {
-              summarizeAt: compactRatio(def.compactAtPercent),
-              // an agent on the default window also stops at the absolute number (Settings): the
-              // percent alone would let an older agent (80 % stored) read 128K tokens before a summary
-              ...(def.contextWindow === null && currentSettings().summarizeAtTokens !== null
-                ? { summarizeAtTokens: currentSettings().summarizeAtTokens as number }
-                : {}),
-              prune: {},
-            }),
-        // the summarizer picked in Settings; unset = the model of the agent (the library default)
-        ...(compactionPick === undefined ? {} : { model: compactionModel }),
-      },
+              ...(beat
+                ? { ...HEARTBEAT_COMPACTION, prune: {} }
+                : {
+                    summarizeAt: compactRatio(def.compactAtPercent),
+                    // an agent on the default window also stops at the absolute number (Settings): the
+                    // percent alone would let an older agent (80 % stored) read 128K tokens before a summary
+                    ...(def.contextWindow === null && currentSettings().summarizeAtTokens !== null
+                      ? { summarizeAtTokens: currentSettings().summarizeAtTokens as number }
+                      : {}),
+                    prune: {},
+                  }),
+              // the summarizer picked in Settings; unset = the model of the agent (the library default)
+              ...(compactionPick === undefined ? {} : { model: compactionModel }),
+            },
       // screenshots (browser, phone and other MCP tools) pile up: the model sees the newest three
       toolOutput: { maxChars: 30_000, strategy: 'evict', keepImages: 3 },
       onWarning: (w: HarnessWarning) => {

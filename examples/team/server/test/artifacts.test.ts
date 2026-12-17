@@ -611,6 +611,102 @@ describe('agent tools', () => {
     expect(await call(tools.artifact_list, { query: 'broken' })).toContain('Broken page')
   })
 
+  test('attach_files: a web turn gets file cards; a chat turn sends, links or falls back; artifact_create guides a chat', async () => {
+    const server = boot()
+    const sent: Array<{ names: string[]; caption?: string }> = []
+    const chat = {
+      ...gateway('admin'),
+      uploadLimitsOf: () => ({ maxUploadBytes: 1000, maxPhotoBytes: undefined, platform: 'mock' }),
+      outputsScope: async () => undefined,
+      attachToAnswer: async (_s: string, files: Array<{ name: string }>, caption?: string) => {
+        sent.push({
+          names: files.map((f) => f.name),
+          ...(caption === undefined ? {} : { caption }),
+        })
+        return { via: 'reply', conversation: 'n1' }
+      },
+    }
+    const tools = ['artifact_create', 'attach_files']
+    const fs = libraryFs(server.conn.sqlite)
+    await fs.writeBytes?.('/library/out/report.pdf', PNG)
+    await fs.writeBytes?.('/library/out/huge.bin', new Uint8Array(5000))
+    const page = await create(server, {
+      kind: 'html',
+      title: 'Deck',
+      files: [
+        { path: 'index.html', content: '<html><body><img src="a.png"></body></html>' },
+        { path: 'a.png', base64: Buffer.from(PNG).toString('base64') },
+      ],
+    })
+
+    // the web: a card per file, no chat involved
+    const web = toolsOf(server, { sessionId: 'dm:writer', tools })
+    const card = await call(web.tools.attach_files, { paths: ['/library/out/report.pdf', page.id] })
+    expect(card).toContain('they show as cards')
+    expect(web.data.map((d) => d.name)).toEqual(['file', 'artifact'])
+    expect(web.data[0]?.data).toMatchObject({
+      url: 'library:///library/out/report.pdf',
+      filename: 'report.pdf',
+    })
+
+    // a chat: the file goes with the reply; the result is compact
+    const inChat = toolsOf(server, { sessionId: 'chat:writer:a', gateway: chat, tools })
+    expect(
+      await call(inChat.tools.attach_files, {
+        paths: ['/library/out/report.pdf'],
+        caption: 'Here',
+      }),
+    ).toBe('Attached 1 file: report.pdf (1 KB); they go out with your reply.')
+    expect(sent[0]).toEqual({ names: ['report.pdf'], caption: 'Here' })
+
+    // an interactive page, default: the zip goes and a read link comes with it
+    const auto = await call(inChat.tools.attach_files, { paths: [page.id] })
+    expect(auto).toContain('deck.zip')
+    expect(auto).toMatch(/\/s\/rl_[\w-]+ \(read-only, no sign-in, expires \d{4}-\d\d-\d\d\)/)
+
+    // as link: nothing is sent, only the link (a library file gets a signed download)
+    sent.length = 0
+    const asLink = await call(inChat.tools.attach_files, {
+      paths: ['/library/out/report.pdf', page.id],
+      as: 'link',
+    })
+    expect(sent).toHaveLength(0)
+    expect(asLink).toContain('/art/l/')
+    expect(asLink).toContain('/s/rl_')
+
+    // over the chat limit: the link replaces the file and the result says so
+    const big = await call(inChat.tools.attach_files, { paths: ['/library/out/huge.bin'] })
+    expect(sent).toHaveLength(0)
+    expect(big).toContain('is over the 1 KB chat limit')
+    expect(big).toContain('/art/l/')
+
+    // errors are strings
+    expect(await call(inChat.tools.attach_files, { paths: ['/library/nope.pdf'] })).toContain(
+      '/library/nope.pdf: no such file',
+    )
+    expect(await call(inChat.tools.attach_files, { paths: ['not-an-id'] })).toContain(
+      'no artifact with this id',
+    )
+
+    // artifact_create in a chat turn: guidance and a signed link, not the private app link
+    const created = await call(inChat.tools.artifact_create, {
+      kind: 'document',
+      title: 'Notes',
+      files: [{ path: 'document.md', content: '# hi' }],
+    })
+    expect(created).toContain('attach_files')
+    expect(created).toContain('/s/rl_')
+    expect(created).not.toContain('localhost:5173/artifacts/')
+    // the web turn keeps the app link
+    expect(
+      await call(web.tools.artifact_create, {
+        kind: 'document',
+        title: 'Notes 2',
+        files: [{ path: 'document.md', content: '# hi' }],
+      }),
+    ).toContain('http://localhost:5173/artifacts/')
+  })
+
   test('visibility authority: web owner and channel owner/admin may publish, member and guest may not', async () => {
     const server = boot()
     const page = await create(server, {
@@ -655,7 +751,14 @@ describe('agent tools', () => {
       )
       .all(page.id)
       .map((e) => e.action)
-    expect(events).toEqual(['create', 'version', 'visibility', 'visibility', 'visibility'])
+    expect(events).toEqual([
+      'create',
+      'version',
+      'visibility',
+      'link-revoke',
+      'visibility',
+      'visibility',
+    ])
   })
 
   test('a turn the owner started in the web app inside a chat session publishes; a chat member in it still may not', async () => {

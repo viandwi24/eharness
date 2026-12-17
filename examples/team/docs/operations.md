@@ -33,11 +33,32 @@ custom connectors fetch user-supplied URLs.
 
 ## Agent runtimes (Claude Code, Codex, Antigravity, OpenCode)
 
-An agent can hand a coding task to an official agent CLI that runs on this server: **Claude Code**,
+An agent can run on an official agent CLI that runs on this server: **Claude Code**,
 **Codex**, **Antigravity** or **OpenCode**. The CLI owns its own loop and tools; this app owns which version
-runs, how it logs in, what it may touch, the progress shown in the chat and the cost. Everything is
-in Settings > Agent runtimes (routes `/harness/*`); nothing exists until the owner adds it (no
-seeded profiles).
+runs, how it logs in, what it may touch, the progress shown in the chat and the cost. Runtimes are
+part of **Settings > Providers** (the "Agent runtimes" group on the same page as the model
+providers; routes `/harness/*`); nothing exists until the owner adds it (no seeded profiles). The
+old `Settings?section=runtimes` address opens the same page.
+
+**How to use Claude Code** (the same steps for the other runtimes):
+
+1. Settings > Providers > **New > Claude Code**. Pick a version (install it from the Versions
+   list first), a way to sign in (`cli-login` shows the URL and code, then **Log in**; or an API
+   key) and a permission mode; save, then press **Test**.
+2. Either
+   - **(a) as the model of an agent:** Agents > new agent (or edit one) > **Model** > Agent runtimes
+     > your profile. Every turn of that agent runs through Claude Code on this server, with the
+     CLI's own tools (shown as reasoning lines such as `▸ Read notes.md`), not this app's tools; it
+     keeps its CLI session between turns and does not compact (the CLI keeps its own context); or
+   - **(b) as a worker:** connect the **Agent runtimes** connector, list the profile and give an
+     agent access to it. The agent keeps its own model and gets a `delegate_to_<profile>` tool to
+     hand a task over.
+
+An agent whose model is a runtime profile with a **personal login** (`cli-login`, `oauth-token`,
+`system`) answers only the owner (the web app, or the owner's own 1:1 chat that is not forwarded);
+anyone else, and any child, worker or scheduled run of that agent, gets "This agent runs on a
+personal Claude Code login and only answers the owner." and nothing runs. A profile with an API
+key answers everyone. Runs are logged as `harness` calls (cost as the CLI reports it).
 
 - **Install and pin.** Claude Code and Codex are installed from npm, and OpenCode from its GitHub
   releases (the archive is checked against the release's sha256 digest, unpacked with the host's

@@ -135,7 +135,10 @@ export function createActivityLog(options: ActivityLogOptions): ActivityLog {
       const row: NewModelCall = {
         id: call.id,
         createdAt: at,
-        kind: (info.kind ?? 'other') as ModelCallKind,
+        // a step on a runtime (Claude Code, ...) is a run of an external agent CLI
+        kind: (info.kind === 'step' && /^harness(:|$)/.test(call.model.provider)
+          ? 'harness'
+          : (info.kind ?? 'other')) as ModelCallKind,
         agentId: info.agentId ?? null,
         sessionId,
         turnId: info.turnId ?? null,

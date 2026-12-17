@@ -82,7 +82,7 @@ export interface NewModelCall
 /**
  * Where a call came from, for the Logs charts: derived from the session id and the kind. `system`
  * rows are `compaction`, `flush`, `classifier` (the Auto mode classifier), `search` (the model of
- * the `web_search` tool) and `job` (memory reorganization) and `harness` (a run of an external agent CLI, Settings > Agent runtimes); `other` has no session.
+ * the `web_search` tool) and `job` (memory reorganization) and `harness` (a run of an external agent CLI, Settings > Providers > Agent runtimes); `other` has no session.
  */
 export const MODEL_CALL_SOURCES = [
   'chat',

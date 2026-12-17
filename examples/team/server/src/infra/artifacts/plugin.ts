@@ -25,17 +25,22 @@ import {
 } from 'eharness'
 import { z } from 'zod'
 import { ARTIFACT_KIND_IDS } from '../../../../shared/artifacts/kinds.ts'
+import { libraryUrl, MAX_UPLOAD_BYTES } from '../../domain/chat.ts'
 import { DomainError } from '../../domain/errors.ts'
 import { originOfSession } from '../../domain/run-profiles.ts'
 import type { PathAccess } from '../bigdata/plugin.ts'
 import type { ChannelGateway } from '../channels/index.ts'
+import { insideFolder, outputsFolder, outputsKey } from '../channels/outputs.ts'
+import { isStaff } from '../channels/roles.ts'
 import type { ArtifactService } from './service.ts'
 
 export const ARTIFACT_CREATE_TOOL = 'artifact_create'
 export const ARTIFACT_LIST_TOOL = 'artifact_list'
 export const ARTIFACT_VISIBILITY_TOOL = 'artifact_visibility'
+export const ATTACH_FILES_TOOL = 'attach_files'
 export const ARTIFACT_TOOLS = {
   create: [ARTIFACT_CREATE_TOOL],
+  attach: [ATTACH_FILES_TOOL],
   read: [ARTIFACT_LIST_TOOL],
   share: [ARTIFACT_VISIBILITY_TOOL],
 } as const
@@ -47,6 +52,18 @@ const artifactPart = defineDataPart({
     kind: z.string(),
     title: z.string(),
     version: z.number().int(),
+  }),
+  model: 'omit',
+})
+
+/** The data part the web renders as a file card (`data-artifacts.file`): a library file handed over. */
+const filePart = defineDataPart({
+  schema: z.object({
+    /** `library://<path>`: the web fetches it with the session, so the card never holds an expiring URL. */
+    url: z.string(),
+    filename: z.string(),
+    mediaType: z.string(),
+    size: z.number().int(),
   }),
   model: 'omit',
 })
@@ -123,6 +140,23 @@ const createSchema = z.object({
     .describe('The main file (default by kind: index.html, document.md, ...).'),
 })
 
+const attachSchema = z.object({
+  paths: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(10)
+    .describe(
+      'Library paths (for example /library/reports/q3.pdf written by run_python or html_to_pdf) or artifact ids. An artifact goes as its main file (a multi-file one as a zip).',
+    ),
+  as: z
+    .enum(['auto', 'file', 'link'])
+    .optional()
+    .describe(
+      'What the person asked for. file: "send me the file". link: "give me the link/URL" (a signed link that opens without signing in, expires). auto (default): a file, and for an html artifact (page, deck, app) a link too.',
+    ),
+  caption: z.string().max(1000).optional().describe('One short line sent with the files.'),
+})
+
 const listSchema = z.object({
   query: z.string().max(200).optional().describe('Words from the title or description.'),
   kind: z.string().optional(),
@@ -145,7 +179,8 @@ export const ARTIFACT_INSTRUCTIONS = [
   'Pick the kind: html for pages, prototypes, 3D (three.js from cdnjs/jsdelivr/unpkg), slide decks and interactive charts (Chart.js, Plotly, ECharts, D3); document for markdown reports and proposals; image for png/jpg/svg; mermaid for diagrams; data for csv/json tables; code for source files. An html page has no network: it may load scripts, styles, fonts and images only from cdnjs.cloudflare.com, cdn.jsdelivr.net, unpkg.com and Google Fonts, or from files in the artifact.',
   'To change an artifact later, read its file and then edit or write it with the ordinary file tools in the artifact folder (the path is in the result of artifact_create); a new version is saved when your turn ends. Do not create a second artifact for an edit.',
   'Charts and computed results: compute with run_python and save the output (chart.png, chart.svg, a .csv, an .html) into the library, then create the artifact from those files with `from` (or adopt the whole folder with `dir`). Never paste data or base64 images into a tool input or the chat. For a quick diagram write a ```mermaid fence in your reply; for a simple chart a ```svg fence or an html artifact.',
-  'Visibility: an artifact is private (only people signed in to the app) until artifact_visibility says otherwise. Make it public only when the person asked for a public link, and never claim a link is public unless artifact_visibility said so. In a chat channel reply with a one-line summary and the link.',
+  'Visibility: an artifact is private (only people signed in to the app) until artifact_visibility says otherwise. Make it public only when the person asked for a public link, and never claim a link is public unless artifact_visibility said so. In a chat channel the person cannot open the app: give them the file with attach_files (it is sent to that chat with your reply), and reply with a one-line summary.',
+  'To give the person a file you made (a PDF, a spreadsheet, a chart, an archive): save it in the library, then call attach_files with its path (or the artifact id). In a chat it is sent to that chat with your reply (quoting the asker in a group); in the web app it shows as a file card. Never paste a private app link into a chat.',
 ].join('\n')
 
 /** After a share URL in a tool result: models retype long tokens wrongly. */
@@ -162,7 +197,7 @@ export function artifacts(options: ArtifactsPluginOptions): HarnessPlugin<'artif
   const { service } = options
   return definePlugin({
     name: 'artifacts',
-    dataParts: { artifact: artifactPart },
+    dataParts: { artifact: artifactPart, file: filePart },
     session: (rawCtx) => {
       const ctx = rawCtx as HarnessContext & {
         stream: { data: (name: string, data: unknown, opts?: { id?: string }) => void }
@@ -236,10 +271,23 @@ export function artifacts(options: ArtifactsPluginOptions): HarnessPlugin<'artif
                 },
                 { id: artifact.id },
               )
+              const actor = await actorOf()
+              // a chat member cannot open the app: the private app link is no use to them
+              const inChat = actor?.kind === 'chat' || actor?.kind === 'unknown'
+              const link = inChat ? service.readLink(artifact.id) : undefined
               return [
                 `Created artifact ${artifact.id}: "${artifact.title}" (${artifact.kind}, version ${artifact.version}, ${artifact.files.length} file${artifact.files.length === 1 ? '' : 's'}, entry ${artifact.entry}).`,
-                `Open it in the app: ${service.appUrl(artifact.id)}`,
-                'It is private: only people signed in to the app can see it. Do not tell anyone it is public.',
+                ...(link === undefined
+                  ? [
+                      `Open it in the app: ${service.appUrl(artifact.id)}`,
+                      'It is private: only people signed in to the app can see it. Do not tell anyone it is public.',
+                    ]
+                  : [
+                      'This turn is a chat: the person cannot open the app, so the app link is private to them.',
+                      `To give them the file, call attach_files with paths ["${artifact.id}"] (as "file" for the file itself, "link" for a link).`,
+                      `Or share this read-only link, no sign-in, expires ${new Date(link.expiresAt).toISOString().slice(0, 10)}: ${link.url}`,
+                      SHARE_COPY_NOTE,
+                    ]),
                 `Its files are in ${artifact.dir}/ : change them with the file tools and a new version is saved when your turn ends.`,
                 ...(problems.length > 0
                   ? [`Problems to fix (it was created anyway):\n${problemsText(problems)}`]
@@ -247,6 +295,193 @@ export function artifacts(options: ArtifactsPluginOptions): HarnessPlugin<'artif
               ].join('\n')
             } catch (error) {
               return `ERROR: ${text(error)}`
+            }
+          },
+        })
+      }
+
+      if (options.tools.includes(ATTACH_FILES_TOOL)) {
+        tools[ATTACH_FILES_TOOL] = tool({
+          description:
+            'Give the person a file you made. To give the user a file in a chat, call attach_files: it is sent to this chat with your reply (quoting the asker in a group), as a document, or a photo for a small common image. Works for any type (pdf, docx, pptx, xlsx, csv, images, zip, html, audio). Pass library paths or artifact ids (up to 10). as="file" when they asked for the file, as="link" when they asked for a link/URL (a signed link that opens without signing in and expires); default: the file, plus a link for an html artifact. A file over the chat limit is replaced by a link automatically and the result says so. In the web app the files show as cards. Do not paste private app links into a chat. When the turn says "Files for this person" with an outputs folder, attach only files in that folder or artifacts you made in this chat.',
+          inputSchema: attachSchema,
+          metadata: { risk: 'write', idempotent: false },
+          execute: async (input): Promise<string> => {
+            if (origin === 'rehearsal') return 'ERROR: files are not attached in a rehearsal.'
+            try {
+              const actor = await actorOf()
+              const gw = options.channels()
+              const limits = gw?.uploadLimitsOf(sessionId)
+              const inChat =
+                actor?.kind === 'chat' ||
+                actor?.kind === 'unknown' ||
+                (actor === undefined && limits !== undefined)
+              const mode = input.as ?? 'auto'
+              const access = options.access(sessionId)
+              // a person who may ask for files but not write: only this chat's outputs folder and
+              // the artifacts made in this session
+              const scope = await gw?.outputsScope(sessionId)
+              // a non-staff requester gives files only from this chat's outputs folder, even when
+              // their role is not confined for writing (links of library files cannot be revoked);
+              // artifacts are the chat's own: made by this session or by a child of the same chat
+              const asker = await gw?.requesterOf(sessionId).catch(() => undefined)
+              const chatOf = (id: string): string => gw?.chatSessionOf(id) ?? id
+              const confine =
+                scope?.folder ??
+                (asker !== undefined && !isStaff(asker.role as never)
+                  ? outputsFolder(outputsKey(chatOf(sessionId)))
+                  : undefined)
+              const maxBytes = limits === undefined ? MAX_UPLOAD_BYTES : limits.maxUploadBytes
+              const sendable: Array<{ name: string; mediaType: string; bytes: Uint8Array }> = []
+              const lines: string[] = []
+              const links: string[] = []
+              const failures: string[] = []
+              const when = (at: number): string => new Date(at).toISOString().slice(0, 10)
+              const size = (n: number): string =>
+                n >= 1024 * 1024
+                  ? `${(n / 1024 / 1024).toFixed(1)} MB`
+                  : `${Math.max(1, Math.round(n / 1024))} KB`
+              for (const raw of input.paths) {
+                const row = raw.startsWith('/') ? undefined : service.row(raw)
+                let name: string
+                let found: { mediaType: string; bytes: Uint8Array } | undefined
+                let linkOf: () => Promise<string>
+                let note = ''
+                let wantsLink = mode === 'link'
+                if (row !== undefined) {
+                  if (
+                    confine !== undefined &&
+                    (row.session_id == null || chatOf(row.session_id) !== chatOf(sessionId))
+                  ) {
+                    failures.push(
+                      `${raw}: not allowed. You can attach only files in ${confine} and artifacts made in this chat`,
+                    )
+                    continue
+                  }
+                  const file = service.fileOf(row.id)
+                  if (file === undefined) {
+                    failures.push(`${raw}: the artifact has no content`)
+                    continue
+                  }
+                  name = file.name
+                  found = file
+                  const shared = service.get(row.id)?.shareUrl ?? null
+                  linkOf = async () => {
+                    if (shared !== null) return `${shared} (public, no expiry)`
+                    const l = service.readLink(row.id)
+                    return `${l.url} (read-only, no sign-in, expires ${when(l.expiresAt)})`
+                  }
+                  if (mode === 'auto' && row.kind === 'html') {
+                    wantsLink = true
+                    note = ' (an interactive page: link plus file)'
+                  }
+                } else {
+                  if (!raw.startsWith('/')) {
+                    failures.push(
+                      `${raw}: no artifact with this id; a library file needs its full path (/library/...)`,
+                    )
+                    continue
+                  }
+                  if (confine !== undefined && !insideFolder(raw, confine)) {
+                    failures.push(
+                      `${raw}: not allowed. You can attach only files in ${confine} and artifacts made in this chat`,
+                    )
+                    continue
+                  }
+                  if (access !== undefined && !access.canRead(raw)) {
+                    failures.push(`${raw}: not allowed to read this path`)
+                    continue
+                  }
+                  found = await service.contentOfLibrary(raw)
+                  if (found === undefined) {
+                    failures.push(`${raw}: no such file`)
+                    continue
+                  }
+                  name = raw.split('/').pop() ?? 'file'
+                  linkOf = async () => {
+                    const l = await service.libraryLink(raw)
+                    return `${l.url} (download, no sign-in, expires ${when(l.expiresAt)}; cannot be revoked)`
+                  }
+                }
+                const bytes = found.bytes.byteLength
+                const label = `${name} (${size(bytes)})`
+                if (
+                  !inChat &&
+                  actor?.kind !== 'web' &&
+                  limits === undefined &&
+                  actor === undefined
+                ) {
+                  failures.push(
+                    `${raw}: this run has no conversation to give files to; the file stays at ${raw}`,
+                  )
+                  continue
+                }
+                // web: a card, the app opens the file itself
+                if (actor?.kind === 'web' || !inChat) {
+                  if (row !== undefined) {
+                    ctx.stream.data(
+                      'artifact',
+                      { id: row.id, kind: row.kind, title: row.title, version: row.version },
+                      { id: row.id },
+                    )
+                  } else {
+                    ctx.stream.data(
+                      'file',
+                      {
+                        url: libraryUrl(raw),
+                        filename: name,
+                        mediaType: found.mediaType,
+                        size: bytes,
+                      },
+                      { id: raw },
+                    )
+                  }
+                  lines.push(label)
+                  continue
+                }
+                if (mode !== 'link' && maxBytes <= 0) {
+                  links.push(
+                    `${label}: this chat cannot receive files: here is a link instead: ${await linkOf()}`,
+                  )
+                  continue
+                }
+                if (mode !== 'link' && bytes > maxBytes) {
+                  links.push(
+                    `${label} is over the ${size(maxBytes)} chat limit: use this download link instead: ${await linkOf()}`,
+                  )
+                  continue
+                }
+                if (wantsLink) links.push(`${label}${note}: ${await linkOf()}`)
+                if (mode !== 'link') {
+                  sendable.push({ name, mediaType: found.mediaType, bytes: found.bytes })
+                  lines.push(label)
+                }
+              }
+              const out: string[] = []
+              if (sendable.length > 0 && gw !== undefined) {
+                const sent = await gw.attachToAnswer(sessionId, sendable, input.caption)
+                if (sent === undefined)
+                  return 'ERROR: this session has no conversation to send files to.'
+                out.push(
+                  sent.via === 'reply'
+                    ? `Attached ${lines.length} file${lines.length === 1 ? '' : 's'}: ${lines.join(', ')}; they go out with your reply.`
+                    : `Sent ${lines.length} file${lines.length === 1 ? '' : 's'} to the chat: ${lines.join(', ')}.`,
+                )
+              } else if (lines.length > 0) {
+                out.push(
+                  `Attached ${lines.length} file${lines.length === 1 ? '' : 's'}: ${lines.join(', ')}; they show as cards in the chat.`,
+                )
+              }
+              if (links.length > 0) {
+                out.push(
+                  `Links (put them in your reply, copy exactly):\n${links.map((l) => `- ${l}`).join('\n')}`,
+                )
+              }
+              if (failures.length > 0)
+                out.push(`Not attached:\n${failures.map((f) => `- ${f}`).join('\n')}`)
+              return out.length === 0 ? 'ERROR: nothing was attached.' : out.join('\n')
+            } catch (error) {
+              return `ERROR: ${error instanceof Error ? error.message : text(error)}`
             }
           },
         })
@@ -293,7 +528,10 @@ export function artifacts(options: ArtifactsPluginOptions): HarnessPlugin<'artif
               const agent = self()
               const by = `agent:${agent.id}`
               if (input.visibility === 'private') {
-                if (row.visibility === 'private') return `"${row.title}" is already private.`
+                if (row.visibility === 'private') {
+                  service.revokeLinks(row.id, by, sessionId)
+                  return `"${row.title}" is already private; the signed read links given to chats are revoked too.`
+                }
                 service.setVisibility(row.id, 'private', by, { sessionId })
                 return `"${row.title}" is private again. The old public link no longer works; making it public again gives a new link.`
               }

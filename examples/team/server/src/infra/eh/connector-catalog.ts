@@ -510,7 +510,16 @@ export function createConnectorDefinitions(options: CatalogOptions): AnyConnecto
         scopeLabels: { workspace: MEMORY_LABELS.workspace, agent: MEMORY_LABELS.agent },
       },
       planning: { description: 'Keep a todo list while working on multi-step tasks.' },
-      web: { description: 'Search the web and read web pages.' },
+      web: {
+        description: 'Search the web and read web pages.',
+        capabilities: {
+          search: {
+            description:
+              'Search the web. Needs an OpenRouter or AI Gateway provider (Settings > Providers); without one the tool answers that instead of searching.',
+          },
+          read: { description: 'Fetch and read web pages.' },
+        },
+      },
       ask: { description: 'Ask you a question when something is unclear, and wait.' },
       team: {
         name: 'Team',

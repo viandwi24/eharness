@@ -99,6 +99,18 @@ export interface HarnessServiceOptions extends HarnessServiceOverrides {
   recordTest?: (run: HarnessRunRecord) => void
 }
 
+/** What the model port needs to know about a runtime profile (`model.ts`). */
+export interface RuntimeProfileInfo {
+  id: string
+  runtime: string
+  label: string
+  enabled: boolean
+  /** A personal login: only the owner may use it. */
+  personal: boolean
+  /** The model setting of the profile (`provider/model` for OpenCode), when set. */
+  model?: string
+}
+
 export interface HarnessService {
   readonly config: HarnessConfig
   readonly driver: HarnessDriverState
@@ -106,6 +118,16 @@ export interface HarnessService {
   readonly installer: HarnessInstaller
   /** Resolves (never rejects) when the boot work is done: orphaned CLIs stopped, old work folders swept. */
   readonly ready: Promise<void>
+  /**
+   * Runtime profiles by id, a synchronous snapshot for the model port (loaded at boot, refreshed
+   * after every change here and in the background when older than a few seconds, so a change made
+   * by another instance shows up).
+   */
+  knownProfiles(): ReadonlyMap<string, RuntimeProfileInfo>
+  /** Ids of the runtime profiles (same snapshot). */
+  profileIds(): string[]
+  /** Bumps when a profile changes (agents on a runtime are rebuilt). */
+  profileRev(): number
   /** Marks a work folder busy (a run is using it) until the returned function is called. */
   hold(dir: string): () => void
   /** Profiles with plain settings (the store seals the secret fields). */
@@ -254,6 +276,53 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
       sweepTimer.unref?.()
     }
   }
+
+  // --- profile snapshot (the model port reads it synchronously) ---------------------------------
+
+  const KNOWN_TTL_MS = 5_000
+  let known = new Map<string, RuntimeProfileInfo>()
+  let knownAt = 0
+  let knownRev = 0
+  let knownLoading: Promise<void> | undefined
+  const loadKnown = async (): Promise<void> => {
+    try {
+      const list = await manager.list()
+      const next = new Map<string, RuntimeProfileInfo>()
+      for (const p of list) {
+        next.set(p.id, {
+          id: p.id,
+          runtime: p.definitionId,
+          label: p.label,
+          enabled: p.enabled,
+          personal: p.settings.personal === true || p.settings.authMethod === 'oauth-token',
+          ...(p.settings.model === undefined || p.settings.model === ''
+            ? {}
+            : { model: p.settings.model }),
+        })
+      }
+      const before = JSON.stringify([...known])
+      known = next
+      if (JSON.stringify([...next]) !== before) knownRev++
+    } catch {
+      // keep the last snapshot
+    } finally {
+      knownAt = Date.now()
+    }
+  }
+  /** Loads after any load already running, so a change just made is always seen. */
+  const refreshKnown = (): Promise<void> => {
+    const mine = (knownLoading ?? Promise.resolve()).then(loadKnown)
+    knownLoading = mine
+    void mine.then(() => {
+      if (knownLoading === mine) knownLoading = undefined
+    })
+    return mine
+  }
+  const knownProfiles = (): ReadonlyMap<string, RuntimeProfileInfo> => {
+    if (knownLoading === undefined && Date.now() - knownAt > KNOWN_TTL_MS) void refreshKnown()
+    return known
+  }
+  ready = ready.then(refreshKnown)
 
   // --- views ---------------------------------------------------------------------------------
 
@@ -463,10 +532,14 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     effectiveAuth: unknown,
   ): Record<string, unknown> {
     const out: Record<string, unknown> = { ...settings, ownerId: 'owner' }
-    if (effectiveAuth === 'cli-login' || effectiveAuth === 'system') {
+    if (
+      effectiveAuth === 'cli-login' ||
+      effectiveAuth === 'system' ||
+      effectiveAuth === 'oauth-token'
+    ) {
       if (out.personal === false) {
         throw invalid(
-          'A CLI login or system profile is personal: only the owner can use it, so "personal" cannot be turned off.',
+          'A CLI login, token or system profile is personal: only the owner can use it, so "personal" cannot be turned off.',
           'PROFILE_INVALID',
         )
       }
@@ -490,6 +563,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     } catch (error) {
       asInvalid(error)
     }
+    await refreshKnown()
     return (await publicProfile(input.id)) as Omit<HarnessProfileView, 'offered'>
   }
 
@@ -509,6 +583,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     } catch (error) {
       asInvalid(error)
     }
+    await refreshKnown()
     return publicProfile(id)
   }
 
@@ -517,6 +592,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
       if (entry.profileId === id) void cancelLogin(loginId)
     }
     await manager.delete(id)
+    await refreshKnown()
     await rm(profileDir(id), { recursive: true, force: true }).catch(() => undefined)
   }
 
@@ -759,6 +835,9 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     installer,
     ready,
     hold,
+    knownProfiles,
+    profileIds: () => [...knownProfiles().keys()],
+    profileRev: () => knownRev,
     profile: (id) => manager.get(id),
     async workDir(agentId, sessionId) {
       const dir = join(config.root, 'work', safeSegment(agentId), safeSegment(sessionId))

@@ -11,6 +11,7 @@
 	import { api } from '#lib/api/index.js';
 	import { providersStore } from '#lib/providers/store.svelte.js';
 	import { effectiveModel, effectiveModelText, type ModelPick } from '#lib/providers/effective.js';
+	import { isPersonalProfile, PERSONAL_PICK_BADGE, RUNTIME_MODEL_HELP, type HarnessProfile } from '#lib/harness/model.js';
 
 	/**
 	 * Pick a provider profile, then a model of it: a searchable list (`GET
@@ -25,7 +26,8 @@
 		id = 'model-picker',
 		disabled = false,
 		fallback,
-		showEffective = true
+		showEffective = true,
+		runtimes = false
 	}: {
 		profileId?: string | null;
 		modelId?: string | null;
@@ -37,7 +39,17 @@
 		fallback?: ModelPick | null;
 		/** Show "Uses <model>" under the profile select when nothing is picked. Off where "no pick" means something else (the classifier follows each agent). */
 		showEffective?: boolean;
+		/** Also offer the agent runtime profiles (Claude Code, Codex, ...): the CLI is the model, it has its own model setting. */
+		runtimes?: boolean;
 	} = $props();
+
+	let runtimeProfiles = $state<HarnessProfile[]>([]);
+	$effect(() => {
+		if (!runtimes) return;
+		void api.get('/harness').then((o) => (runtimeProfiles = o.profiles), () => {});
+	});
+	const runtimeOptions = $derived(runtimeProfiles.filter((p) => p.enabled || p.id === profileId));
+	const pickedRuntime = $derived(profileId === null ? undefined : runtimeProfiles.find((p) => p.id === profileId));
 
 	// With nothing picked the effective profile and model are shown, so "default" is never a mystery.
 	let workspacePick = $state<ModelPick>({ profileId: null, modelId: null });
@@ -50,7 +62,7 @@
 	const profiles = $derived(providersStore.state.profiles.filter((p) => p.enabled || p.id === profileId));
 	// a legacy pick (a model with no profile) is a model of the default profile
 	const listProfileId = $derived(profileId ?? (modelId ? (providersStore.defaultProfile()?.id ?? null) : null));
-	const showModel = $derived(profileId !== null || modelId !== null);
+	const showModel = $derived((profileId !== null || modelId !== null) && pickedRuntime === undefined);
 
 	let models = $state<ProviderModel[]>([]);
 	let loading = $state(false);
@@ -124,7 +136,7 @@
 	function onProfile(e: Event): void {
 		const v = (e.currentTarget as HTMLSelectElement).value;
 		profileId = v === '' ? null : v;
-		modelId = null; // models belong to a profile
+		modelId = null; // models belong to a profile; a runtime profile has its own model setting
 	}
 
 	function pick(v: string | null): void {
@@ -142,9 +154,19 @@
 		{#each profiles as p (p.id)}
 			<NativeSelectOption value={p.id}>{p.label}{p.label === p.id ? '' : ` (${p.id})`}{p.enabled ? '' : ' (disabled)'}</NativeSelectOption>
 		{/each}
+		{#if runtimeOptions.length > 0}
+			<optgroup label="Agent runtimes">
+				{#each runtimeOptions as p (p.id)}
+					<NativeSelectOption value={p.id}>{p.label}{p.label === p.id ? '' : ` (${p.id})`}{p.enabled ? '' : ' (disabled)'}</NativeSelectOption>
+				{/each}
+			</optgroup>
+		{/if}
 	</NativeSelect>
 
-	{#if !showModel && effective && showEffective}
+	{#if pickedRuntime}
+		<p class="text-xs text-muted-foreground" data-testid="runtime-model-help">{RUNTIME_MODEL_HELP(pickedRuntime.runtime, pickedRuntime.label)}</p>
+		{#if isPersonalProfile(pickedRuntime)}<div><Badge variant="warning" data-testid="runtime-personal-badge">{PERSONAL_PICK_BADGE}</Badge></div>{/if}
+	{:else if !showModel && effective && showEffective}
 		<p class="text-xs text-muted-foreground" data-testid="effective-model">Uses <span class="font-mono">{effectiveModelText(effective)}</span></p>
 	{/if}
 	{#if showModel}

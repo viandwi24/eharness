@@ -30,6 +30,11 @@ export interface BrowserHook {
   ): Promise<{ name: string; adapter: string; mode: string; trusted: boolean } | undefined>
   /** How many profiles exist (up to 2), and the id when there is exactly one. */
   profileCount(): Promise<{ count: number; only: string | undefined }>
+  /**
+   * First use on a server that runs browsers itself: when no profile exists, create a default
+   * managed Chrome (it is downloaded and started by the first call that needs it). Never throws.
+   */
+  ensureDefault?(): Promise<void>
 }
 
 export const BROWSER_BROWSE_TOOLS = [
@@ -43,6 +48,8 @@ export const BROWSER_BROWSE_TOOLS = [
   'browser_use',
 ] as const
 export const BROWSER_ACT_TOOLS = ['browser_act'] as const
+/** `browser_pdf` of the library, under the name agents (and the documents skill) know. */
+export const BROWSER_PDF_TOOLS = ['html_to_pdf'] as const
 
 export function browserConnector(hook: () => BrowserHook | undefined): AnyConnectorDefinition {
   return defineConnector({
@@ -67,6 +74,15 @@ export function browserConnector(hook: () => BrowserHook | undefined): AnyConnec
           'Open pages, read them, take screenshots, and ask a person to take over (login, CAPTCHA, 2FA).',
         kind: 'read',
         tools: [...BROWSER_BROWSE_TOOLS],
+        defaultMode: 'allow',
+      },
+      {
+        id: 'pdf',
+        title: 'Make PDFs',
+        description:
+          'Turn HTML (a page, a report, slides) into a PDF file in the library. Needs a Chrome profile; it prints in its own tab.',
+        kind: 'write',
+        tools: [...BROWSER_PDF_TOOLS],
         defaultMode: 'allow',
       },
       {
@@ -100,6 +116,7 @@ export function browserConnector(hook: () => BrowserHook | undefined): AnyConnec
     activate: async (ctx) => {
       const h = hook()
       if (h === undefined) return []
+      await h.ensureDefault?.()
       if ((await h.profileCount()).count === 0) return [] // nothing to browse with yet
       // the agent lists the profiles and picks one (the only one is used by itself)
       return h.plugin({

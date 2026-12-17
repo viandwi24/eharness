@@ -221,6 +221,9 @@ export function createBrowserService(options: BrowserServiceOptions): BrowserSer
     registry,
     profiles,
     limits: { maxLeases: config.max },
+    // the first lease of a managed Chrome downloads it (progress in the tool answer); a profile
+    // that runs on the Remote sandbox has nothing to download here
+    autoInstall: (p) => local && p.metadata?.runtime !== 'remote',
     systemMemory,
     ...(options.log === undefined ? {} : { log: options.log as never }),
   })

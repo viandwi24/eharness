@@ -24,8 +24,6 @@
 	import StorageSettings from '#lib/components/app/StorageSettings.svelte';
 	import PauseSettings from '#lib/components/app/PauseSettings.svelte';
 	import ProvidersSettings from '#lib/components/app/ProvidersSettings.svelte';
-	import AgentRuntimesSettings from '#lib/components/app/harness/AgentRuntimesSettings.svelte';
-	import RobotIcon from 'phosphor-svelte/lib/Robot';
 	import { NativeSelect, NativeSelectOption } from '#lib/components/ui/native-select/index.js';
 	import { Skeleton } from '#lib/components/ui/skeleton/index.js';
 	import { toast } from '#lib/components/ui/sonner/index.js';
@@ -36,6 +34,9 @@
 	import { monthText, percentOf, sinceText, sourceLabel } from '#lib/settings/usage.js';
 	import { validateGeneral } from '#lib/settings/validate.js';
 	import { ALL_KNOBS, GENERAL_KNOBS, KNOB_GROUPS, knobPatch, knobText } from '#lib/settings/knobs.js';
+	import BuiltinSkillsSettings from '#lib/components/app/BuiltinSkillsSettings.svelte';
+	import ChatFilesSettings from '#lib/components/app/ChatFilesSettings.svelte';
+	import RuntimeAgentsSettings from '#lib/components/app/RuntimeAgentsSettings.svelte';
 	import ScriptsSettings from '#lib/components/app/ScriptsSettings.svelte';
 	import WarningIcon from 'phosphor-svelte/lib/Warning';
 	import TimerIcon from 'phosphor-svelte/lib/Timer';
@@ -55,7 +56,6 @@
 	const sections = [
 		{ id: 'general', label: 'General', icon: SlidersIcon },
 		{ id: 'providers', label: 'Providers', icon: CubeIcon },
-		{ id: 'runtimes', label: 'Agent runtimes', icon: RobotIcon },
 		{ id: 'models', label: 'Models', icon: BrainIcon },
 		{ id: 'limits', label: 'Limits', icon: TimerIcon },
 		{ id: 'data', label: 'Data retention', icon: DatabaseIcon },
@@ -67,7 +67,9 @@
 	] as const;
 	type SectionId = (typeof sections)[number]['id'];
 
-	const section = $derived<SectionId>(sections.find((s) => s.id === page.url.searchParams.get('section'))?.id ?? 'general');
+	// the old `?section=runtimes` URL is the Agent runtimes group of Providers
+	const requestedSection = $derived(page.url.searchParams.get('section') === 'runtimes' ? 'providers' : page.url.searchParams.get('section'));
+	const section = $derived<SectionId>(sections.find((s) => s.id === requestedSection)?.id ?? 'general');
 
 	// --- general ---------------------------------------------------------------------------
 	let settings = $state<Settings | null>(null);
@@ -336,11 +338,9 @@
 			{/each}
 		</nav>
 
-		<PageBody size={section === 'providers' || section === 'runtimes' ? 'wide' : 'narrow'}>
+		<PageBody size={section === 'providers' ? 'wide' : 'narrow'}>
 				{#if section === 'providers'}
 					<ProvidersSettings />
-				{:else if section === 'runtimes'}
-					<AgentRuntimesSettings />
 				{:else if section === 'general' || section === 'models' || section === 'limits' || section === 'data'}
 					{#if section === 'general'}<div class="mb-4"><PauseSettings /></div>{/if}
 					<form id="general" onsubmit={save} class="flex flex-col gap-4">
@@ -546,6 +546,9 @@
 						{/if}
 
 						{#if section === 'limits'}<ScriptsSettings />{/if}
+						{#if section === 'limits'}<BuiltinSkillsSettings />{/if}
+						{#if section === 'limits'}<ChatFilesSettings />{/if}
+						{#if section === 'limits'}<RuntimeAgentsSettings />{/if}
 						{#each KNOB_GROUPS.filter((g) => (section === 'limits' && g.id !== 'retention') || (section === 'data' && g.id === 'retention')) as g (g.id)}
 							<Card.Root>
 								<Card.Header>

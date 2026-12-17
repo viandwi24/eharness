@@ -10,7 +10,7 @@ import {
 } from '../domain/agents.ts'
 import {
   builtinId,
-  DEFAULT_LEGACY_TOOLS,
+  defaultNewAgentConnectors,
   enablementFromTools,
   normalizeConnectors,
 } from '../domain/connectors.ts'
@@ -106,6 +106,12 @@ function pick(
   model: string | null | undefined,
 ): { model: string | null; modelProfile: string | null } {
   const known = deps.providers.profileIds()
+  // a runtime profile (Claude Code, ...) is a valid model profile; it has its own model setting,
+  // so a model id given with it is ignored
+  const runtimes = deps.harness?.profileIds() ?? []
+  if (profile !== null && profile !== undefined && runtimes.includes(profile)) {
+    return { model: null, modelProfile: profile }
+  }
   const sel = normalizeSelection(profile, model, known)
   if (sel.profileId !== null && !known.includes(sel.profileId)) {
     throw invalid(`unknown provider profile: ${sel.profileId}`, 'UNKNOWN_PROFILE')
@@ -162,11 +168,9 @@ export function createAgent(deps: Deps, draft: AgentDraft): AgentDef {
     permissionMode: draft.permissionMode ?? 'default',
     connectors:
       draft.connectors === undefined
-        ? enablementFromTools(
-            draft.toolset ?? DEFAULT_LEGACY_TOOLS,
-            { id, role },
-            { workspaceMemoryWrite: true },
-          )
+        ? draft.toolset === undefined
+          ? defaultNewAgentConnectors({ id, role }, { workspaceMemoryWrite: true })
+          : enablementFromTools(draft.toolset, { id, role }, { workspaceMemoryWrite: true })
         : normalizeConnectors(draft.connectors),
     rules: { allow: [], ask: [], deny: [], ...draft.rules },
     version: 1,

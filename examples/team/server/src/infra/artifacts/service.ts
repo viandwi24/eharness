@@ -33,7 +33,7 @@ import {
 import { conflict, invalid, notFound } from '../../domain/errors.ts'
 import { type LibraryChange, libraryFs } from '../eh/library-fs.ts'
 import { markdownToHtml } from './markdown.ts'
-import { createSigner, randomToken, type Signer } from './signing.ts'
+import { createReadLinkSigner, createSigner, randomToken, type Signer } from './signing.ts'
 import { zip } from './zip.ts'
 
 export interface ArtifactRow {
@@ -210,6 +210,17 @@ export interface ArtifactService extends ArtifactsPort {
   contentOfVersion(id: string, version: number, path: string): ContentResult
   /** Content of the shared version, by share token. */
   contentOfShare(token: string, path: string): ContentResult
+  /**
+   * A signed, expiring, read-only link for people who are not signed in (a chat member): the same
+   * page as a public share. Switching the artifact to private (`revokeLinks`) kills every earlier one.
+   */
+  readLink(id: string, ttlMs?: number): { url: string; expiresAt: number }
+  /** A signed, expiring download link of a library file (no sign-in; it dies with its expiry). */
+  libraryLink(path: string, ttlMs?: number): Promise<{ url: string; expiresAt: number }>
+  /** Invalidate the signed read links issued so far. */
+  revokeLinks(id: string, actor: string, sessionId?: string | null): void
+  /** The one file to hand a person for an artifact (the entry, or a zip of a multi-file one). */
+  fileOf(id: string): { name: string; mediaType: string; bytes: Uint8Array } | undefined
   /** Verify a signed token of the content routes. */
   verifyView(id: string, version: number, token: string): Promise<boolean>
   verifyLibrary(path: string, token: string): Promise<boolean>
@@ -235,6 +246,7 @@ export type ContentResult = { bytes: Uint8Array; mediaType: string; path: string
 export function createArtifactService(options: ArtifactServiceOptions): ArtifactService {
   const { sqlite } = options
   const signer: Signer = createSigner(options.secret)
+  const linkSigner = createReadLinkSigner(options.secret)
   const web = options.webUrl.replace(/\/$/, '')
   const content = options.contentUrl.replace(/\/$/, '')
   const dirty = new Map<string, { agentId: string | null }>()
@@ -480,14 +492,34 @@ export function createArtifactService(options: ArtifactServiceOptions): Artifact
     return { bytes: blob.bytes, mediaType: mediaTypeOf(rel), path: rel }
   }
 
+  /** The artifact behind a share token: a public one, or a valid signed read link. */
+  function shareRowOf(token: string): ArtifactRow | undefined {
+    const claims = linkSigner.parse(token)
+    if (claims !== undefined) {
+      if (claims.exp < options.now()) return undefined
+      const row = rowOf(claims.artifactId)
+      if (row === undefined) return undefined
+      const revoked = sqlite
+        .query<{ n: number }, [string, number]>(
+          "SELECT COUNT(*) AS n FROM artifact_events WHERE artifact_id = ? AND action = 'link-revoke' AND at >= ?",
+        )
+        .get(row.id, claims.iat)
+      return (revoked?.n ?? 0) > 0 ? undefined : row
+    }
+    return (
+      sqlite
+        .query<ArtifactRow, [string]>(
+          "SELECT * FROM artifacts WHERE share_token = ? AND visibility = 'public' AND deleted_at IS NULL",
+        )
+        .get(token) ?? undefined
+    )
+  }
+
   function contentOfShare(token: string, path: string): ContentResult {
-    const row = sqlite
-      .query<ArtifactRow, [string]>(
-        "SELECT * FROM artifacts WHERE share_token = ? AND visibility = 'public' AND deleted_at IS NULL",
-      )
-      .get(token)
-    if (row === null) return undefined
-    return contentOfVersion(row.id, row.share_version ?? row.version, path)
+    const row = shareRowOf(token)
+    if (row === undefined) return undefined
+    const pinned = linkSigner.parse(token) === undefined ? row.share_version : null
+    return contentOfVersion(row.id, pinned ?? row.version, path)
   }
 
   // --- create --------------------------------------------------------------------------------
@@ -659,6 +691,8 @@ export function createArtifactService(options: ArtifactServiceOptions): Artifact
           "UPDATE artifacts SET visibility = 'private', share_token = NULL, share_version = NULL, updated_at = ? WHERE id = ?",
         )
         .run(options.now(), id)
+      // the signed read links of the chat go dead with the public one
+      event(id, 'link-revoke', actor, {}, opts.sessionId)
     }
     if (
       row.visibility !== visibility ||
@@ -976,13 +1010,10 @@ export function createArtifactService(options: ArtifactServiceOptions): Artifact
       event(id, 'delete', 'web', {})
     },
     share(token) {
-      const row = sqlite
-        .query<ArtifactRow, [string]>(
-          "SELECT * FROM artifacts WHERE share_token = ? AND visibility = 'public' AND deleted_at IS NULL",
-        )
-        .get(token)
-      if (row === null) return undefined
-      const version = row.share_version ?? row.version
+      const row = shareRowOf(token)
+      if (row === undefined) return undefined
+      const version =
+        (linkSigner.parse(token) === undefined ? row.share_version : null) ?? row.version
       const v = versionRow(row.id, version)
       if (v === undefined) return undefined
       const base = `${content}/art/s/${token}/`
@@ -1057,6 +1088,52 @@ export function createArtifactService(options: ArtifactServiceOptions): Artifact
         .map((r) => ({ token: r.share_token, artifactId: r.id, title: r.title })),
     contentOfVersion,
     contentOfShare,
+    readLink(id, ttlMs = ARTIFACT_LIMITS.readLinkTtlMs) {
+      need(id)
+      // after the last revocation, so a link minted right after one is not killed by it
+      const last = sqlite
+        .query<{ at: number | null }, [string]>(
+          "SELECT MAX(at) AS at FROM artifact_events WHERE artifact_id = ? AND action = 'link-revoke'",
+        )
+        .get(id)
+      const iat = Math.max(options.now(), (last?.at ?? -1) + 1)
+      const expiresAt = iat + ttlMs
+      return { url: `${web}/s/${linkSigner.mint(id, iat, expiresAt)}`, expiresAt }
+    },
+    async libraryLink(path, ttlMs = ARTIFACT_LIMITS.readLinkTtlMs) {
+      const expiresAt = options.now() + ttlMs
+      const token = await signer.sign(`l|${path}`, expiresAt)
+      return {
+        url: `${content}/art/l/${token}${path.split('/').map(encodeURIComponent).join('/')}?download=1`,
+        expiresAt,
+      }
+    },
+    revokeLinks(id, actor, sessionId) {
+      if (rowOf(id) === undefined) return
+      event(id, 'link-revoke', actor, {}, sessionId)
+    },
+    fileOf(id) {
+      const row = rowOf(id)
+      if (row === undefined) return undefined
+      const v = versionRow(id, row.version)
+      if (v === undefined) return undefined
+      const names = Object.keys(JSON.parse(v.files) as FileMap)
+      if (names.length === 1) {
+        const c = contentOfVersion(id, row.version, '')
+        if (c === undefined) return undefined
+        const ext = extOf(c.path)
+        return { name: `${slugOf(row.title)}${ext}`, mediaType: c.mediaType, bytes: c.bytes }
+      }
+      const files = names.flatMap((rel) => {
+        const c = contentOfVersion(id, row.version, rel)
+        return c === undefined ? [] : [{ path: rel, bytes: c.bytes }]
+      })
+      return {
+        name: `${slugOf(row.title)}.zip`,
+        mediaType: 'application/zip',
+        bytes: zip(files, row.updated_at),
+      }
+    },
     verifyView: (id, version, token) => signer.verify(`v|${id}|${version}`, token, options.now()),
     verifyLibrary: (path, token) => signer.verify(`l|${path}`, token, options.now()),
     async contentOfLibrary(path) {

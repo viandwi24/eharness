@@ -103,6 +103,16 @@ export async function updateHarnessProfile(
 export async function deleteHarnessProfile(deps: Deps, id: string): Promise<void> {
   const h = need(deps)
   if ((await h.getProfile(id)) === undefined) throw notFound('runtime profile', id)
+  const users = deps.agents.list().filter((a) => a.modelProfile === id)
+  if (users.length > 0) {
+    throw inUse(
+      'runtime profile',
+      id,
+      users.map((a) => `agent ${a.slug}`),
+      'PROFILE_IN_USE',
+      { agents: users.map((a) => a.slug) },
+    )
+  }
   if ((await offeredProfileIds(deps)).includes(id)) {
     throw inUse('runtime profile', id, ['the Agent runtimes connector'], 'PROFILE_IN_USE', {
       connector: HARNESS_CONNECTOR_ID,

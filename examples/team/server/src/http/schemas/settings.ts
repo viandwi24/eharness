@@ -1,6 +1,10 @@
 import { z } from '@hono/zod-openapi'
 import { PERMISSION_MODES, SETTINGS_MODES, TOOL_ACCESS } from '../../app/catalog.ts'
 
+// the same values as domain/settings.ts (http imports app and http only)
+const CHAT_FILES_FOR = ['staff', 'members', 'everyone'] as const
+const RUNTIME_AGENTS_FOR = ['owner', 'staff', 'everyone'] as const
+
 export const SettingsSchema = z
   .object({
     defaultPermissionMode: z.enum(SETTINGS_MODES).openapi({
@@ -195,6 +199,18 @@ export const SettingsSchema = z
       description:
         'A script an agent writes while an owner or admin asks for it in a chat runs at once (the request is the approval). Off: it waits for approval on the Scripts page. Default on.',
     }),
+    builtinSkills: z.boolean().openapi({
+      description:
+        'Every agent has the built-in skills (documents, browsing) without setup. Off: only skills of the library and of connectors. Default on.',
+    }),
+    chatFilesFor: z.enum(CHAT_FILES_FOR).openapi({
+      description:
+        'Who may ask an agent for files in a chat (PDF, spreadsheet, slides): `staff` = owners and admins only, `members` = plus members, `everyone` = plus guests. Members and guests get files made and sent from one outputs folder of the chat only. Default `members`.',
+    }),
+    runtimeAgentsFor: z.enum(RUNTIME_AGENTS_FOR).openapi({
+      description:
+        'Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. Personal CLI logins stay owner-only whatever this says. Default `staff`.',
+    }),
     tasksRetentionDays: z.number().int().min(0).openapi({
       description: 'Finished tasks kept this many days; 0 = keep. Default 90.',
     }),
@@ -281,6 +297,9 @@ export const SettingsPatchSchema = z
     scriptConcurrency: z.number().int().min(1).max(32).optional(),
     scriptRunsPerScript: z.number().int().min(10).max(100000).optional(),
     scriptsChatApproval: z.boolean().optional(),
+    builtinSkills: z.boolean().optional(),
+    chatFilesFor: z.enum(CHAT_FILES_FOR).optional(),
+    runtimeAgentsFor: z.enum(RUNTIME_AGENTS_FOR).optional(),
     tasksRetentionDays: z.number().int().min(0).max(36500).optional(),
     libraryHistoryRetentionDays: z.number().int().min(0).max(36500).optional(),
     backupEnabled: z.boolean().optional(),

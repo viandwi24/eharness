@@ -88,6 +88,9 @@ export const USER_CAPABILITIES: ChannelCapabilities = {
   members: true,
   membersScope: 'partial',
   upload: true,
+  // kept at the Bot API size: the same files go out whichever account carries them
+  maxUploadBytes: 50 * 1024 * 1024,
+  maxPhotoBytes: 10 * 1024 * 1024,
   deletions: 'ids',
   // mention tokens are rendered as @handle or a mention by id (`renderMentions`)
   mentions: 'id',

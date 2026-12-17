@@ -22,7 +22,7 @@ import { fakeHarnessDriver, scriptedModel } from 'eharness/testing'
 import { createFakeCli, type FakeCli } from '../../../../src/harness/node/fake-cli.ts'
 import { scriptedModelConfig } from '../src/infra/eh/provider.ts'
 import { harnessConnector } from '../src/infra/harness/connector.ts'
-import { bookRun, ownerSession } from '../src/infra/harness/hook.ts'
+import { bookRun, ownerSession, setWebTurn } from '../src/infra/harness/hook.ts'
 import { createHarnessService } from '../src/infra/harness/index.ts'
 import { compose, type Server } from '../src/main.ts'
 
@@ -545,9 +545,35 @@ describe('personal logins are for the owner, directly', () => {
       unresolvedChatTurn: () => false,
     }) as never
 
-  test('the owner in the web app (no chat bound)', async () => {
-    expect(await ownerSession(gateway({ web: true }), 'chat:a:t')).toBe(true)
-    expect(await ownerSession(gateway({ web: true }), 'dm:a')).toBe(true)
+  const webIn = (sessionId: string, on = true) => setWebTurn(sessionId, on)
+  afterEach(() => {
+    for (const id of ['chat:a:t', 'dm:a', 'chat:a:t:agent:x', 'api:a:r', 'channel:c:n'])
+      webIn(id, false)
+  })
+
+  test('the owner in the web app (a turn the web chat route marked, no chat bound)', async () => {
+    webIn('chat:a:t')
+    webIn('dm:a')
+    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(true)
+    expect(await ownerSession(gateway({}), 'dm:a')).toBe(true)
+    expect(await ownerSession(undefined, 'chat:a:t')).toBe(true)
+  })
+
+  test('a programmatic send (script, API, reminder) into a web thread is not the owner', async () => {
+    // no marker: the "send without keys" shape alone proves nothing
+    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(false)
+    expect(await ownerSession(undefined, 'dm:a')).toBe(false)
+    // and the marker is per turn: cleared, the same thread woken again is refused
+    webIn('chat:a:t')
+    webIn('chat:a:t', false)
+    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(false)
+    // never for child sessions, chat-bound sessions or other session kinds, marker or not
+    webIn('chat:a:t:agent:x')
+    webIn('chat:a:t')
+    webIn('api:a:r')
+    expect(await ownerSession(gateway({}), 'chat:a:t:agent:x')).toBe(false)
+    expect(await ownerSession(gateway({ node: 'group' }), 'chat:a:t')).toBe(false)
+    expect(await ownerSession(gateway({}), 'api:a:r')).toBe(false)
   })
 
   test('the owner in a 1:1 chat DM, not forwarded', async () => {
@@ -572,6 +598,7 @@ describe('personal logins are for the owner, directly', () => {
   })
 
   test('a web flag does not count in a chat-bound session (I1)', async () => {
+    webIn('channel:c:n')
     expect(await ownerSession(gateway({ web: true, node: 'group' }), 'channel:c:n')).toBe(false)
     expect(await ownerSession(gateway({ web: true, node: 'direct' }), 'channel:c:n')).toBe(false)
     // the owner rule still applies there
@@ -595,6 +622,7 @@ describe('personal logins are for the owner, directly', () => {
 
   test('children, workers and sub-agents are refused, an owner turn included (C2)', async () => {
     const owner = gateway({ web: true, role: 'owner', node: 'direct' })
+    webIn('chat:a:t:agent:call1')
     for (const id of [
       'dm:a:agent:call1',
       'chat:a:t:agent:call1',
@@ -756,7 +784,8 @@ describe('run booking (I8)', () => {
       channels: () => ({ webTurn: () => true, conversationOf: () => undefined }) as never,
       record: ((_call: unknown, info: unknown) => rows.push({ info: info as Json })) as never,
     })
-    const plugin = hook.plugin({ agentId: 'agent-1', connectionId: 'c1', profiles: ['work'] })
+    const plugins = hook.plugin({ agentId: 'agent-1', connectionId: 'c1', profiles: ['work'] })
+    const plugin = (Array.isArray(plugins) ? plugins.at(-1) : plugins) as never
     const ctx = fakeHarnessContext('harness', {
       turn: { addUsage() {} } as never,
       sessionId: 'dm:agent-1',

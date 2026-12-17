@@ -293,12 +293,19 @@ import { sqliteUploadStore } from './infra/eh/upload-store.ts'
 import { createDedupedWarningLog } from './infra/eh/warning-log.ts'
 import type { WorkQueueIntake } from './infra/eh/work-queue-plugin.ts'
 import { createEventStream } from './infra/events/stream.ts'
-import { bookRun, createHarnessHook } from './infra/harness/hook.ts'
+import {
+  bookRun,
+  createHarnessHook,
+  isDelegatedSession,
+  isWebTurn,
+  parentSessionOf,
+} from './infra/harness/hook.ts'
 import {
   createHarnessService,
   type HarnessServiceOverrides,
   harnessConfigFromEnv,
 } from './infra/harness/index.ts'
+import { createRuntimeModels, withRuntimeModels } from './infra/harness/model.ts'
 import { installJsonSchemaValidator } from './infra/json-schema.ts'
 import { croneSchedule } from './infra/schedule.ts'
 import {
@@ -353,6 +360,8 @@ export interface ServerConfig {
   changePollMs?: number
   /** Builds the browser runtime of a connected Remote sandbox (default: the sandbox-server client; tests inject a fake). */
   browserRemoteRuntime?: BrowserServiceOptions['remoteRuntime']
+  /** Create a default managed Chrome profile when an agent with the Browser connection starts and none exists (default true; needs the local driver). Tests that count profiles turn it off. */
+  browserDefaultProfile?: boolean
   /** Replaces the installer, drivers and login calls of the agent runtimes (tests inject fakes). */
   harness?: HarnessServiceOverrides
   /** Lists the tools of a remote MCP server when a connection is tested (tests inject a fake). */
@@ -831,7 +840,10 @@ export function compose(config: ServerConfig): Server {
     ...codeConfigFromEnv(config.env ?? process.env, config.dbFile),
     ...config.code,
   }
-  const codeRuntime = createCodeRuntime(codeConfig, { programs: () => programStore })
+  const codeRuntime = createCodeRuntime(codeConfig, {
+    programs: () => programStore,
+    outputs: async (sessionId) => channelGateway?.outputsScope(sessionId),
+  })
   void codeRuntime.start()
   // the browser (plan P48): one manager over profiles sealed with the same vault; engines it starts
   // are killed by `close()`
@@ -867,6 +879,13 @@ export function compose(config: ServerConfig): Server {
         'test',
       ),
   })
+  // runtime profiles as the model of an agent (plan P69): picks on them resolve to the CLI
+  const runtimeModels = createRuntimeModels({
+    service: harnessService,
+    channels: () => channelGateway,
+    runtimeAgentsFor: () => settings.get().runtimeAgentsFor,
+  })
+  const agentModels = withRuntimeModels(models, runtimeModels)
   const toolUsageStore = sqliteToolUsage(conn.sqlite)
   const connectors = createConnectors({
     warm: warmTools({ store: toolUsageStore, days: () => settings.get().toolWarmDays }),
@@ -939,7 +958,8 @@ export function compose(config: ServerConfig): Server {
   const logWarning = createDedupedWarningLog({})
   const factory = createAgentFactory({
     sqlite: conn.sqlite,
-    models,
+    models: agentModels,
+    runtimes: runtimeModels,
     connectors,
     ...(config.catalog === undefined ? {} : { catalog: config.catalog }),
     workspaceId: WORKSPACE_ID,
@@ -1431,6 +1451,16 @@ export function compose(config: ServerConfig): Server {
   // link; the live page's "Give back" (a manager event) or a card answer settles it
   connectors.hooks.browser = createBrowserHook({
     service: browserService,
+    defaultProfile:
+      config.browserDefaultProfile !== false && browserService.config.driver === 'local',
+    liveLink: (profileId) => `${webUrl}/browser/${profileId}`,
+    // only staff (the web app, owners and admins in chats) start the first-use download
+    mayInstall: async (sessionId) => {
+      const root = isDelegatedSession(sessionId) ? parentSessionOf(sessionId) : sessionId
+      if (isWebTurn(root) && channelGateway?.conversationOf(root) === undefined) return true
+      const r = await channelGateway?.requesterOf(sessionId).catch(() => undefined)
+      return r !== undefined && (r.role === 'owner' || r.role === 'admin')
+    },
     takeover: ({ agentId, sessionId, waitId, profileId, profileName, reason }) => {
       const who = agents.get(agentId)?.name ?? 'An agent'
       const d = createEscalation(deps, {
@@ -1618,6 +1648,7 @@ export function compose(config: ServerConfig): Server {
   )
   channelSharesTimer.unref?.()
   channelGateway = createChannelGateway({
+    chatFilesFor: () => settings.get().chatFilesFor,
     sharedWith: (agentId, connectionId) => channelShares.get(connectionId)?.has(agentId) === true,
     // Pause all with the channel hold: messages are kept, no agent is woken
     held: () => {

@@ -87,8 +87,33 @@ export const LEGACY_TOOLS = [
   'data_work',
 ] as const
 
-/** What a new agent gets when nothing else is said: the old default checklist. */
+/** The old default checklist (kept for the migration of old agent rows). */
 export const DEFAULT_LEGACY_TOOLS: readonly string[] = ['library_read', 'memory', 'todos']
+
+/** The checklist of a new agent when nothing else is said: files (read and write), memory, todos. */
+export const DEFAULT_NEW_AGENT_TOOLS: readonly string[] = [
+  'library_read',
+  'library_write',
+  'memory',
+  'todos',
+]
+
+/**
+ * What a new agent gets when nothing else is said (P68): Files (read and write, with Run Python
+ * where the server has a sandbox) and Artifacts through the checklist above, plus Web and Browser
+ * as the workspace has them: `inherit` follows the connection the owner set up on the Connectors
+ * page (its default, its modes, or no connection at all), so turning one off there turns it off
+ * for new agents too. Existing agents are never touched.
+ */
+export function defaultNewAgentConnectors(
+  agent: { id: string; role: string },
+  options: { workspaceMemoryWrite?: boolean } = {},
+): AgentConnectors {
+  return {
+    ...enablementFromTools(DEFAULT_NEW_AGENT_TOOLS, agent, options),
+    [builtinId('web')]: { enabled: 'inherit' },
+  }
+}
 
 /**
  * The enablement that reproduces a legacy tool checklist exactly (same tools, same rules):

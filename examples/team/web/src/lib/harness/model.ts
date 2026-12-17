@@ -1,4 +1,4 @@
-// Pure helpers of Settings -> Agent runtimes: states, versions, personal logins, permission help.
+// Pure helpers of Settings -> Providers -> Agent runtimes: states, versions, personal logins, permission help.
 // No Svelte, no DOM: tested in model.test.ts.
 import type { components } from '../api/schema';
 
@@ -21,15 +21,22 @@ export const SYSTEM_ONLY_TEXT = 'Installed by its official installer; the app us
 export const PERSONAL_NOTE =
 	'Uses your own login. Only you (web, or chats where you are the owner) can use it; vendor terms do not allow serving other people through a personal plan. Use an API key for shared agents.';
 
-/** A profile that runs on a person's own login (CLI login or the host's login). */
+/** A profile that runs on a person's own login (CLI login, the host's login or a token of their plan). */
 export function isPersonalAuth(authMethod: unknown): boolean {
 	return authMethod === 'cli-login' || authMethod === 'system';
 }
 
 /** Personal by auth method, or flagged `personal` in its settings. */
 export function isPersonalProfile(p: Pick<HarnessProfile, 'settings'>): boolean {
-	return isPersonalAuth(p.settings.authMethod) || p.settings.personal === true;
+	return isPersonalAuth(p.settings.authMethod) || p.settings.authMethod === 'oauth-token' || p.settings.personal === true;
 }
+
+/** Help line of a runtime profile picked as the model of an agent. */
+export const RUNTIME_MODEL_HELP = (_runtime: string, label: string): string =>
+	`Runs every turn through ${label} on this server; its own tools, not this app's tools.`;
+
+/** Badge of a personal-login runtime profile in the agent's model picker. */
+export const PERSONAL_PICK_BADGE = 'Answers only you (personal login)';
 
 /** Profiles that can start a login flow. */
 export const canLogin = (p: Pick<HarnessProfile, 'settings'>): boolean => isPersonalAuth(p.settings.authMethod);

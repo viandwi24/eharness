@@ -146,6 +146,9 @@ export function createTeamHttp(options: TeamHttpOptions): HarnessHttp {
         ...(principal.name === undefined ? {} : { name: principal.name }),
       }),
       maxTextBytes: 1024 * 1024,
+      // the positive web-origin marker of every turn of this route (guards of personal logins and
+      // runtime agents read it; never taken from a request body)
+      sendOptions: () => ({ runtime: { origin: 'web' } }),
       // attachments are `library:///uploads/...` references checked by `checkChatBody`; nothing else
       // than `data:` and these references may reach the model (no client-chosen http URLs)
       allowFileUrls: (url) => url.protocol === 'library:',

@@ -13,6 +13,8 @@ export const ARTIFACT_LIMITS = {
   maxVersions: 100,
   /** How long a signed view URL works (ms). */
   viewUrlTtlMs: 10 * 60 * 1000,
+  /** How long a signed read link for a chat works (ms). */
+  readLinkTtlMs: 7 * 24 * 60 * 60 * 1000,
 } as const
 
 export interface ArtifactFileView {

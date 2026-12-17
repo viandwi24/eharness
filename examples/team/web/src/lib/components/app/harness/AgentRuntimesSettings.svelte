@@ -42,7 +42,11 @@
 		type HarnessTest
 	} from '#lib/harness/model.js';
 
-	/** Settings -> Agent runtimes: external agent CLIs (Claude Code, Codex, Antigravity, OpenCode) and the profiles that run them. */
+	/**
+	 * The "Agent runtimes" group of Settings -> Providers: external agent CLIs (Claude Code, Codex,
+	 * Antigravity, OpenCode), their installed versions and the profiles that run them. A profile is
+	 * picked as the model of an agent, or offered through the Agent runtimes connector.
+	 */
 	let overview = $state<HarnessOverview | null>(null);
 	let loadError = $state('');
 
@@ -125,10 +129,11 @@
 
 	const fields = $derived(overview?.form.fields ?? []);
 
-	function startAdd(): void {
+	/** Open the "new runtime profile" dialog (the Providers page calls it from its "Add" menu). */
+	export function startAdd(runtime?: string): void {
 		mode = 'create';
 		editing = undefined;
-		runtimeId = overview?.runtimes[0]?.id ?? '';
+		runtimeId = overview?.runtimes.find((r) => r.id === runtime)?.id ?? overview?.runtimes[0]?.id ?? '';
 		profileId = '';
 		idTouched = false;
 		label = '';
@@ -176,6 +181,12 @@
 			errors = built.errors;
 			return;
 		}
+		// a CLI login, token or system profile is always personal (the server refuses `personal: false`):
+		// the switch may still show its blank default, so the method decides
+		const method = built.settings['authMethod'];
+		if (method === 'cli-login' || method === 'system' || method === 'oauth-token') {
+			built.settings = { ...built.settings, personal: true };
+		}
 		errors = {};
 		saving = true;
 		try {
@@ -214,11 +225,11 @@
 	}
 </script>
 
-<div class="flex flex-col gap-6">
+<div id="runtimes" class="flex scroll-mt-4 flex-col gap-6 border-t border-border pt-6">
 	<div class="max-w-xl">
 		<h2 class="text-base font-semibold">Agent runtimes</h2>
 		<p class="mt-1 text-sm text-muted-foreground">
-			Run external agent CLIs (Claude Code, Codex, Antigravity, OpenCode) as workers for your agents. Install a version here, then add a profile that says how to sign in and what the CLI may do. Agents use profiles through the Agent runtimes connector.
+			External agent CLIs (Claude Code, Codex, Antigravity, OpenCode) run on this server. Add a profile that says how to sign in, what the CLI may do and which version it uses, then either pick it as the model of an agent (Agents, Model), or give an agent the Agent runtimes connector so it can delegate tasks to it.
 		</p>
 	</div>
 
@@ -235,7 +246,7 @@
 		{/if}
 
 		<section class="flex flex-col gap-3" aria-labelledby="rt-runtimes">
-			<h3 id="rt-runtimes" class="text-sm font-medium">Runtimes</h3>
+			<h3 id="rt-runtimes" class="text-sm font-medium">Versions</h3>
 			{#each overview.runtimes as r (r.id)}
 				<RuntimeCard runtime={r} {driverOn} onChange={load} />
 			{/each}
@@ -243,8 +254,8 @@
 
 		<section class="flex flex-col gap-3" aria-labelledby="rt-profiles">
 			<div class="flex items-center justify-between gap-3">
-				<h3 id="rt-profiles" class="text-sm font-medium">Profiles</h3>
-				<Button size="sm" onclick={startAdd} disabled={!driverOn}><PlusIcon class="size-3.5" />New profile</Button>
+				<h3 id="rt-profiles" class="text-sm font-medium">Runtime profiles</h3>
+				<Button size="sm" onclick={() => startAdd()} disabled={!driverOn}><PlusIcon class="size-3.5" />New runtime profile</Button>
 			</div>
 			{#if overview.profiles.length === 0}
 				<Empty.Root class="border p-8">
@@ -263,7 +274,7 @@
 						<span class="text-sm font-medium">{p.label}</span>
 						<span class="font-mono text-xs text-muted-foreground">{p.id}</span>
 						{#if isPersonalProfile(p)}<Badge variant="warning">Personal</Badge>{/if}
-						{#if p.offered}<Badge variant="brand" title="Agents with the Agent runtimes connector can use it">Used by Agent runtimes connector</Badge>{/if}
+						{#if p.offered}<Badge variant="brand" title="Agents with the Agent runtimes connector can delegate to it">Offered through the connector</Badge>{/if}
 						<div class="ml-auto flex items-center gap-2">
 							<Switch checked={p.enabled} onCheckedChange={(v: boolean) => void toggle(p, v)} aria-label="Enabled" />
 						</div>

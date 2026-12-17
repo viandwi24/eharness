@@ -23586,6 +23586,18 @@ export interface components {
             scriptRunsPerScript: number;
             /** @description A script an agent writes while an owner or admin asks for it in a chat runs at once (the request is the approval). Off: it waits for approval on the Scripts page. Default on. */
             scriptsChatApproval: boolean;
+            /** @description Every agent has the built-in skills (documents, browsing) without setup. Off: only skills of the library and of connectors. Default on. */
+            builtinSkills: boolean;
+            /**
+             * @description Who may ask an agent for files in a chat (PDF, spreadsheet, slides): `staff` = owners and admins only, `members` = plus members, `everyone` = plus guests. Members and guests get files made and sent from one outputs folder of the chat only. Default `members`.
+             * @enum {string}
+             */
+            chatFilesFor: "staff" | "members" | "everyone";
+            /**
+             * @description Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. Personal CLI logins stay owner-only whatever this says. Default `staff`.
+             * @enum {string}
+             */
+            runtimeAgentsFor: "owner" | "staff" | "everyone";
             /** @description Finished tasks kept this many days; 0 = keep. Default 90. */
             tasksRetentionDays: number;
             /** @description Library history kept this many days; 0 = keep. Default 180. */
@@ -23760,6 +23772,11 @@ export interface components {
             scriptConcurrency?: number;
             scriptRunsPerScript?: number;
             scriptsChatApproval?: boolean;
+            builtinSkills?: boolean;
+            /** @enum {string} */
+            chatFilesFor?: "staff" | "members" | "everyone";
+            /** @enum {string} */
+            runtimeAgentsFor?: "owner" | "staff" | "everyone";
             tasksRetentionDays?: number;
             libraryHistoryRetentionDays?: number;
             backupEnabled?: boolean;

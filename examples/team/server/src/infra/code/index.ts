@@ -20,6 +20,7 @@ import {
 import type { ProgramStore } from '../../app/ports.ts'
 import type { CodeDriver, CodeInstall, CodeSandboxInfo } from '../../domain/code-sandbox.ts'
 import { programPathAccess } from '../bigdata/authority.ts'
+import { insideFolder } from '../channels/outputs.ts'
 
 export type { CodeDriver, CodeInstall, CodeSandboxInfo }
 
@@ -130,10 +131,15 @@ export const CODE_LIST_PATH = '/library/.eharness/requirements.txt'
 export function codeAccess(
   programs: () => Pick<ProgramStore, 'get'> | undefined,
   tools: readonly string[],
+  /**
+   * The outputs folder of a requester who may ask for files but not write (a chat member): such a
+   * run reads and writes only inside that folder. Undefined = not confined.
+   */
+  outputs?: (sessionId: string) => Promise<{ folder: string } | undefined>,
 ): NonNullable<Parameters<typeof code>[0]['access']> {
   let access: ReturnType<typeof programPathAccess> | undefined
   const may = (tool: string): boolean => tools.includes(tool)
-  return (path, op, ctx) => {
+  const base: NonNullable<Parameters<typeof code>[0]['access']> = (path, op, ctx) => {
     access ??= programPathAccess(programs() ?? { get: () => undefined })
     // a program run (or its rehearsal) works under the program's authority
     const authority = access(ctx.session.id)
@@ -144,6 +150,11 @@ export function codeAccess(
     if (op === 'read') return may('read_file')
     if (op === 'write') return may('write_file') || may('edit_file')
     return may('delete_file')
+  }
+  return async (path, op, ctx) => {
+    const scope = await outputs?.(ctx.session.id)
+    if (scope !== undefined && !insideFolder(path, scope.folder)) return false
+    return base(path, op, ctx)
   }
 }
 
@@ -157,6 +168,7 @@ export function remoteCodePlugin(input: {
   pythonCommand: string
   tools: readonly string[]
   programs: () => Pick<ProgramStore, 'get'> | undefined
+  outputs?: (sessionId: string) => Promise<{ folder: string } | undefined>
 }): HarnessPlugin {
   return code({
     sandbox: () => input.sandbox(),
@@ -164,7 +176,7 @@ export function remoteCodePlugin(input: {
     python: { command: input.pythonCommand },
     packages: { install: 'off', listPath: CODE_LIST_PATH },
     requireIsolation: true,
-    access: codeAccess(input.programs, input.tools),
+    access: codeAccess(input.programs, input.tools, input.outputs),
   })
 }
 
@@ -184,6 +196,8 @@ export function createCodeRuntime(
   config: CodeConfig,
   deps: {
     programs: () => Pick<ProgramStore, 'get'> | undefined
+    /** The outputs folder of a chat requester without write rights (late-bound gateway). */
+    outputs?: (sessionId: string) => Promise<{ folder: string } | undefined>
     warn?: (message: string) => void
     /** The OS sandbox check (default `probeOsSandbox`); tests inject a result. */
     probe?: () => Promise<OsSandboxProbe>
@@ -253,7 +267,12 @@ export function createCodeRuntime(
 
   return {
     config,
-    remotePlugin: (input) => remoteCodePlugin({ ...input, programs: deps.programs }),
+    remotePlugin: (input) =>
+      remoteCodePlugin({
+        ...input,
+        programs: deps.programs,
+        ...(deps.outputs === undefined ? {} : { outputs: deps.outputs }),
+      }),
     filesOption: on ? { install: config.install !== 'off' } : undefined,
     plugin(input) {
       return code({
@@ -274,7 +293,7 @@ export function createCodeRuntime(
                 listPath: CODE_LIST_PATH,
               },
             }),
-        access: codeAccess(deps.programs, input.tools),
+        access: codeAccess(deps.programs, input.tools, deps.outputs),
       })
     },
     async info() {

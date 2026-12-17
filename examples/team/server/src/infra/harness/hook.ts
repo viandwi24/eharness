@@ -2,7 +2,7 @@
  * The activation side of the Agent runtimes connector: the `harnessWorker()` plugin of one agent,
  * the owner check of personal logins, and the model-call row of every run.
  */
-import { type HarnessPlugin, uuidv7 } from 'eharness'
+import { definePlugin, type HarnessContext, type HarnessPlugin, uuidv7 } from 'eharness'
 import {
   type HarnessManager,
   type HarnessRun,
@@ -29,11 +29,68 @@ export function isDelegatedSession(sessionId: string): boolean {
 }
 
 /**
+ * Positive web-origin marker: the web chat HTTP route passes `runtime: { origin: 'web' }` in the
+ * send options of its turns (never read from a request body), and `webOriginHooks` records the
+ * session while that turn runs. A send from a script, an API run or a wake has no marker, so it is
+ * never taken for the owner at the keyboard. Cleared at the end of the turn.
+ */
+export const WEB_ORIGIN = 'web'
+const webSessions = new Set<string>()
+
+/** Is the running turn of this session a turn of the web chat route? */
+export const isWebTurn = (sessionId: string): boolean => webSessions.has(sessionId)
+
+/** Test seam and manual marker: the session is (not) running a web turn. */
+export function setWebTurn(sessionId: string, web: boolean): void {
+  if (web) webSessions.add(sessionId)
+  else webSessions.delete(sessionId)
+}
+
+/** The parent session of a delegated child (`<parent>:agent:<id>` or `:worker:<id>`), else itself. */
+export function parentSessionOf(sessionId: string): string {
+  const i = Math.min(
+    ...[':agent:', ':worker:'].map((m) => {
+      const at = sessionId.indexOf(m)
+      return at < 0 ? sessionId.length : at
+    }),
+  )
+  return sessionId.slice(0, i)
+}
+
+/** Turn hooks that record and clear the web-origin marker (add to every plugin that guards by it). */
+export function webOriginHooks(): {
+  'turn.start': (ctx: HarnessContext) => void
+  'turn.end': (ctx: HarnessContext) => void
+} {
+  return {
+    'turn.start': (ctx) => {
+      const kind = ctx.turn?.kind
+      if (kind === 'respond') return // a continuation keeps what its turn had
+      const web =
+        ctx.runtime?.origin === WEB_ORIGIN &&
+        (kind === 'send' || kind === 'edit' || kind === 'regenerate')
+      setWebTurn(ctx.session.id, web)
+    },
+    'turn.end': (ctx) => {
+      setWebTurn(ctx.session.id, false)
+    },
+  }
+}
+
+/** The plugin of every agent that records the web-origin marker (guards of personal logins, runtime agents and the browser download read it). */
+export function webOriginPlugin(): HarnessPlugin {
+  return definePlugin({
+    name: 'web-origin',
+    setup: () => ({ hooks: webOriginHooks() }),
+  }) as unknown as HarnessPlugin
+}
+
+/**
  * Who may use a personal login: the owner, directly, and nobody else. Deny by default; allowed
  * only for
- *  - a web turn of the owner (the web app is owner-only by design) in a session that has no chat
- *    conversation bound (in a chat-bound session the last web flag is not trusted: the owner rule
- *    below applies instead), or
+ *  - a web turn of the owner (the web chat route marked it; the web app is owner-only by design)
+ *    in a session that has no chat conversation bound (in a chat-bound session the marker is not
+ *    trusted: the owner rule below applies instead), or
  *  - a chat turn whose requester has the `owner` role, is not forwarded and sits in a 1:1 DM.
  * Refused: members, admins, guests, group chats, forwarded messages, `api:` runs, scripts and wakes
  * (no requester, no web turn), reminders, routines, tasks, heartbeats, programs, rehearsals, and
@@ -43,10 +100,19 @@ export async function ownerSession(
   gw: ChannelGateway | undefined,
   sessionId: string,
 ): Promise<boolean> {
-  if (gw === undefined) return false
   if (isDelegatedSession(sessionId)) return false
-  const conversation = gw.conversationOf(sessionId)
-  if (conversation === undefined && gw.webTurn(sessionId)) return true
+  const conversation = gw?.conversationOf(sessionId)
+  // a turn of the web chat route (positive marker, see `webOriginHooks`) of a web thread of an
+  // agent bound to no chat conversation: only the owner uses the web app. A script, an API run or
+  // a reminder waking the same thread carries no marker.
+  if (
+    conversation === undefined &&
+    isWebTurn(sessionId) &&
+    parseChatSession(sessionId) !== undefined
+  ) {
+    return true
+  }
+  if (gw === undefined) return false
   const r = await gw.requesterOf(sessionId).catch(() => undefined)
   if (r === undefined || r.role !== 'owner' || r.forwarded === true) return false
   return conversation?.node.kind === 'direct'

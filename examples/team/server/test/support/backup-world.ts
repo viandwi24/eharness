@@ -64,6 +64,8 @@ export function instance(options: InstanceOptions = {}): Instance {
   const server = compose({
     dbFile,
     instanceId: 'backup-world',
+    // the tests count browser profiles: nothing may appear by itself
+    browserDefaultProfile: false,
     models: scriptedModelConfig(scriptedModel([]) as never),
     env: {
       TEAM_SECRET_KEY: options.secretKey ?? newSecretKey(),

@@ -32,8 +32,11 @@
 	import { providersStore } from '#lib/providers/store.svelte.js';
 	import type { ProviderDefinition, ProviderProfile } from '#lib/providers/store-core.js';
 	import { live } from '#lib/stores/live.svelte.js';
+	import AgentRuntimesSettings from '#lib/components/app/harness/AgentRuntimesSettings.svelte';
+	import RobotIcon from 'phosphor-svelte/lib/Robot';
 
 	const store = providersStore.state;
+	let runtimesPanel = $state<ReturnType<typeof AgentRuntimesSettings> | undefined>(undefined);
 
 
 	// Initial load, and a refresh when another tab or instance changes a profile.
@@ -235,6 +238,14 @@
 		return def ? envVariables(def.envMap, p.settings) : [];
 	};
 
+	/** Agent runtimes the "New" menu offers (the dialog lists what the server has). */
+	const RUNTIME_CHOICES = [
+		{ id: 'claude-code', label: 'Claude Code' },
+		{ id: 'codex', label: 'Codex' },
+		{ id: 'antigravity', label: 'Antigravity' },
+		{ id: 'opencode', label: 'OpenCode' }
+	];
+
 	/** One line under each provider in the picker. */
 	const PROVIDER_BLURB: Record<string, string> = {
 		openrouter: 'One key for hundreds of models from many labs.',
@@ -252,10 +263,23 @@
 		<div class="max-w-xl">
 			<h2 class="text-base font-semibold">Providers</h2>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Where models come from. Add several profiles of one provider, such as two OpenRouter keys, then pick a profile and a model per agent. Keys are stored encrypted and never shown again.
+				Where agents get their model: model providers (API keys) and agent runtimes such as Claude Code. Add several profiles of one provider, such as two OpenRouter keys, then pick a profile and a model per agent. Keys are stored encrypted and never shown again.
 			</p>
 		</div>
-		<Button size="sm" onclick={startAdd}><PlusIcon class="size-3.5" />Add provider</Button>
+		<DropdownMenu.Root>
+			<DropdownMenu.Trigger>
+				{#snippet child({ props })}
+					<Button {...props} size="sm" data-testid="providers-new"><PlusIcon class="size-3.5" />New</Button>
+				{/snippet}
+			</DropdownMenu.Trigger>
+			<DropdownMenu.Content align="end">
+				<DropdownMenu.Item onSelect={startAdd}><CubeIcon class="size-4" />Model provider…</DropdownMenu.Item>
+				<DropdownMenu.Separator />
+				{#each RUNTIME_CHOICES as r (r.id)}
+					<DropdownMenu.Item onSelect={() => runtimesPanel?.startAdd(r.id)}><RobotIcon class="size-4" />{r.label}</DropdownMenu.Item>
+				{/each}
+			</DropdownMenu.Content>
+		</DropdownMenu.Root>
 	</div>
 
 	{#if store.error && !store.loaded}
@@ -388,6 +412,8 @@
 			{/if}
 		</div>
 	{/if}
+
+	<AgentRuntimesSettings bind:this={runtimesPanel} />
 </div>
 
 <Dialog.Root bind:open>

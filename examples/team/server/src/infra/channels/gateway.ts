@@ -114,6 +114,14 @@ import { attachmentsLabel, type LogMessage, logAttachmentOf, sqliteChannelLog } 
 import type { IdentityRow, MessageEntity, NodeRow } from './model.ts'
 import { channelNodeOf, type NodeStore, sqliteNodeStore } from './nodes.ts'
 import { createOutbound, type Outbound, type OutboundTarget } from './outbound.ts'
+import {
+  CHAT_FILES_FOR_DEFAULT,
+  type OutputsScope,
+  outputsFolder,
+  outputsKey,
+  outputsNote,
+  rolesMayAskFiles,
+} from './outputs.ts'
 import { type PeopleStore, type PersonEntry, sqlitePeopleStore } from './people.ts'
 import { type PeopleNotes, sqlitePeopleNotes } from './people-notes.ts'
 import { type Person, PersonError, type PersonStore, sqlitePersonStore } from './persons.ts'
@@ -152,7 +160,14 @@ import {
   WEB_REMINDER_CONNECTION,
   webReminderNode,
 } from './reminders.ts'
-import { isStaff, type Role, type RoleResolution, resolveRole, roleRank } from './roles.ts'
+import {
+  decideTool,
+  isStaff,
+  type Role,
+  type RoleResolution,
+  resolveRole,
+  roleRank,
+} from './roles.ts'
 import { channelSessionId, type NodeSessionRow, sqliteSessionStore } from './sessions.ts'
 import { type ConfigStore, sqliteConfigStore } from './store.ts'
 import { inQuietHours, isZone } from './time.ts'
@@ -5503,6 +5518,131 @@ export function createChannelGateway(deps: GatewayDeps): ChannelGateway {
     return true
   }
 
+  /** Files an agent attached to the answer it is still writing, by chat session (sent after the reply). */
+  const stagedFiles = new Map<string, { files: OutboundFile[]; caption: string[] }>()
+
+  /** The chat session a session answers for: itself, or the chat session a delegated child belongs to. */
+  function chatSessionOf(sessionId: string): string | undefined {
+    let current = sessionId
+    for (let i = 0; i < 6; i++) {
+      if (sessions.bySession(current) !== undefined) return current
+      const parent = loadChild(current)?.parent
+      if (parent === undefined) return undefined
+      current = parent
+    }
+    return undefined
+  }
+
+  /** Who the outputs folder confines (see `ChannelGateway.outputsScope`). */
+  async function outputsScope(
+    sessionId: string,
+    given?: Requester,
+  ): Promise<OutputsScope | undefined> {
+    const requester = given ?? (await requesterOf(sessionId).catch(() => undefined))
+    if (requester === undefined || isStaff(requester.role)) return undefined
+    if (!rolesMayAskFiles(deps.chatFilesFor?.() ?? CHAT_FILES_FOR_DEFAULT, requester.role))
+      return undefined
+    // a role the connection's policy already lets write (a deliberate override) is not confined
+    const overrides = cache.get(requester.connectionId)?.people.policy
+    if (decideTool(requester.role, 'write_file', 'write', overrides).allowed) return undefined
+    const chat = chatSessionOf(sessionId)
+    if (chat === undefined) return undefined
+    const key = outputsKey(chat)
+    return { key, folder: outputsFolder(key) }
+  }
+
+  async function outputsNoteOf(
+    sessionId: string,
+    keys?: readonly string[],
+  ): Promise<string | undefined> {
+    // the reminder is built before the turn's requester is registered: resolve it from the keys
+    let requester = await requesterOf(sessionId).catch(() => undefined)
+    const row = sessions.bySession(sessionId)
+    if (requester === undefined && row !== undefined && keys !== undefined) {
+      const ev = keys.flatMap((k) => triggerOfKey(k) ?? [])
+      if (ev.length > 0) requester = await requesterFromKeys(row, ev).catch(() => undefined)
+    }
+    const scope = await outputsScope(sessionId, requester)
+    return scope === undefined ? undefined : outputsNote(scope)
+  }
+
+  /** What the platform takes from the node a chat session answers in; undefined outside a chat. */
+  function uploadLimitsOf(
+    sessionId: string,
+  ): { maxUploadBytes: number; maxPhotoBytes: number | undefined; platform: string } | undefined {
+    const chat = chatSessionOf(sessionId)
+    const row = chat === undefined ? undefined : sessions.bySession(chat)
+    if (row === undefined) return undefined
+    const node = nodes.get(row.nodeId)
+    const adapter = adapters.get(row.connectionId)
+    if (node === undefined || adapter === undefined) return undefined
+    const caps = capsOf(adapter, node)
+    return {
+      maxUploadBytes: caps.upload ? (caps.maxUploadBytes ?? MAX_UPLOAD_BYTES) : 0,
+      maxPhotoBytes: caps.maxPhotoBytes,
+      platform: adapter.platform,
+    }
+  }
+
+  /** A common image small enough for a photo goes as one; anything else as a document. */
+  function withMediaKind(files: OutboundFile[], maxPhotoBytes: number | undefined): OutboundFile[] {
+    return files.map((f) => {
+      if (f.media !== undefined || !f.mediaType.startsWith('image/') || f.mediaType === 'image/gif')
+        return f
+      const common = ['image/jpeg', 'image/png', 'image/webp'].includes(f.mediaType)
+      const small = maxPhotoBytes === undefined || (f.bytes?.byteLength ?? 0) <= maxPhotoBytes
+      return { ...f, media: common && small ? 'photo' : 'document' }
+    })
+  }
+
+  /**
+   * An agent hands files to the person it is answering. In a running chat turn they are held and sent
+   * right after the reply (a reply to the asker in a group). From a delegated child or a later turn
+   * with no running parent turn (background work) they go to the originating conversation at once.
+   */
+  async function attachToAnswer(
+    sessionId: string,
+    files: OutboundFile[],
+    caption?: string,
+  ): Promise<{ via: 'reply' | 'now'; conversation: string } | undefined> {
+    const chat = chatSessionOf(sessionId)
+    if (chat === undefined) return undefined
+    const row = sessions.bySession(chat)
+    if (row === undefined) return undefined
+    files = withMediaKind(files, uploadLimitsOf(sessionId)?.maxPhotoBytes)
+    const running = chat === sessionId || requesters.has(chat) || turnTriggers.has(chat)
+    if (running) {
+      const held = stagedFiles.get(chat) ?? { files: [], caption: [] }
+      held.files.push(...files)
+      if (caption !== undefined && caption.trim() !== '') held.caption.push(caption.trim())
+      stagedFiles.set(chat, held)
+      if (stagedFiles.size > 200) stagedFiles.delete(stagedFiles.keys().next().value as string)
+      return { via: 'reply', conversation: row.nodeId }
+    }
+    // background: the originating conversation and the message that asked for the work
+    const key = loadChild(sessionId)?.trigger ?? delegations.get(chat) ?? undefined
+    const trigger = key === undefined ? undefined : await triggerMessage(row, key)
+    const input: TargetInput = trigger === undefined ? {} : { conversation: trigger.nodeId }
+    const target = resolveTarget(row.agentId, chat, input, { trusted: true })
+    if ((await requesterOf(sessionId).catch(() => undefined)) === undefined) {
+      const refusal = await proactiveApi.check({
+        connectionId: target.config.connectionId,
+        nodeId: target.node.id,
+      })
+      if (refusal !== undefined) throw new ChannelUserError(refusal)
+    }
+    const caps = capsOf(target.adapter, target.node)
+    await post(target, {
+      sessionId,
+      text: caption ?? '',
+      files,
+      ...(trigger !== undefined && caps.quote && target.scope.quote === 'first'
+        ? { replyTo: trigger.nativeId }
+        : {}),
+    })
+    return { via: 'now', conversation: target.node.id }
+  }
+
   async function turnEnded(end: {
     sessionId: string
     stop: string
@@ -5573,120 +5713,220 @@ export function createChannelGateway(deps: GatewayDeps): ChannelGateway {
     }
     // the turn is over: its announcements no longer belong to a running turn
     if (parked !== undefined) approvals.consume(end.sessionId)
-    // the model provider refused for money (credits, quota, billing): say that plainly, ring the bell
-    const outOfCredit =
-      end.stop === 'error' &&
-      /credit|quota|insufficient|billing|payment required|\b402\b/i.test(end.error?.message ?? '')
-    if (outOfCredit) {
-      deps.notify?.({
-        key: `model-credit:${new Date(now()).toISOString().slice(0, 13)}`,
-        title: 'The AI model provider ran out of credit',
-        body: 'Chats cannot be answered until credit is added at the model provider (Settings → Providers).',
-        agentId: row.agentId,
-        link: '/settings',
-      })
-    }
-    const failure = outOfCredit ? CREDIT_NOTICE : FAILURE_NOTICE[end.stop]
-    // a chat turn that still ended at its step cap: the same session is woken once to hand the
-    // rest of the job to the background worker (one hand-over per trigger message)
-    if (end.stop === 'max-steps' && trigger !== undefined && wakeKey === undefined) {
-      const owner = nodes.get(trigger.nodeId)
-      const ownerScope = owner === undefined ? undefined : scopeOf(owner)
-      if (ownerScope?.delivery === 'final_text' && !handedOver.has(trigger.id)) {
-        handedOver.add(trigger.id)
-        if (handedOver.size > 1000) handedOver.delete(handedOver.values().next().value as string)
+    const staged = stagedFiles.get(end.sessionId)
+    stagedFiles.delete(end.sessionId)
+    // staged files are delivered once: `stagedDone` flips before any send, and a turn that returns
+    // early (no target, a failed enqueue, an unanswered stop) still hands them over in the end
+    let stagedDone = staged === undefined || staged.files.length === 0
+    const settleStaged = async (): Promise<void> => {
+      if (stagedDone || staged === undefined) return
+      stagedDone = true
+      const at = trigger === undefined ? undefined : nodes.get(trigger.nodeId)
+      const atScope = at === undefined ? undefined : scopeOf(at)
+      if (
+        trigger !== undefined &&
+        at !== undefined &&
+        atScope?.allowed === true &&
+        adapter !== undefined &&
+        config !== undefined
+      ) {
         try {
-          await deps.sessions.enqueue(
+          const target = resolveTarget(
             row.agentId,
-            row.sessionId,
-            { text: HAND_OVER_REMINDER },
-            { mode: 'collect', id: `${HANDOVER_PREFIX}${trigger.id}`, collect },
+            end.sessionId,
+            { conversation: at.id },
+            { trusted: true },
           )
+          const caps = capsOf(adapter, at)
+          await post(target, {
+            sessionId: end.sessionId,
+            text: staged.caption.join('\n'),
+            files: staged.files,
+            ...(caps.quote && atScope.quote === 'first' ? { replyTo: trigger.nativeId } : {}),
+          })
           return
         } catch (error) {
-          warn(`channels: the hand-over of ${row.sessionId} failed: ${errorText(error)}`)
+          warn(`channels: the files of ${end.sessionId} were not sent: ${errorText(error)}`)
         }
       }
-    }
-    if (end.stop !== 'complete' && failure === undefined) return
-    if (trigger === undefined) return // not a turn the channel started (a person in the web app)
-    if (config === undefined) return
-    // a report wake is a second reply to the same message: its own idempotency key
-    const outboxTrigger = wakeKey ?? trigger.id
-    const node = nodes.get(trigger.nodeId)
-    if (node === undefined) return
-    const scope = scopeOf(node)
-    if (scope === undefined || scope.delivery !== 'final_text') return
-    // a failed turn must not leave the person waiting in silence: one short, generic notice
-    // (never the provider error text, which can carry platform or account details)
-    // a turn that ran out of steps (or stopped repeating itself) ends with a summary of what was
-    // done and what is left (the library's wrap-up step): that goes to the chat, not a notice
-    const said = SAY_WHAT_WAS_DONE.has(end.stop) ? finalAssistantText(end.messages) : ''
-    const modelText = end.stop === 'complete' || said !== ''
-    const rawText =
-      end.stop === 'complete'
-        ? finalAssistantText(end.messages)
-        : said !== ''
-          ? said
-          : (failure as string)
-    if (rawText === '') return
-    // a model cannot ping anybody by typing a handle: only the mention parameter of a tool can
-    // and a share link it typed wrongly is repaired, or marked when that artifact is not public any more
-    const text = modelText
-      ? neutralizeHandles(fixLinks(rawText, `the reply of ${end.sessionId}`))
-      : rawText
-    if (!modelText && scope.wake === 'always') return // never noise in an always-on room
-    if (scope.wake === 'always' && rawText === NO_REPLY) return
-    try {
-      // persist before sending: a crash after this point loses nothing (the outbox is flushed on boot)
-      // a connection that is not connected right now still queues the reply (it goes out on reconnect)
-      const caps = adapter === undefined ? undefined : capsOf(adapter, node)
-      const chunks = splitText(text, caps?.maxTextLength ?? FALLBACK_TEXT_LENGTH)
-      await outbox.enqueue(
-        chunks.map((chunk, i) => ({
-          connectionId: row.connectionId,
-          conversationId: node.id,
-          sessionId: row.sessionId,
-          kind: 'reply' as const,
-          triggerId: outboxTrigger,
-          chunkIndex: i,
-          chunkCount: chunks.length,
-          text: chunk,
-          ...(i === 0 && scope.quote === 'first' && (caps?.quote ?? true)
-            ? { replyTo: trigger.nativeId }
-            : {}),
-        })),
-        now(),
-      )
-      activity({
-        connectionId: row.connectionId,
-        type: 'reply-queued',
-        conversationId: node.id,
-        platformId: trigger.nativeId,
-        detail: { kind: 'reply', chunks: chunks.length },
+      deps.notify?.({
+        key: `staged-files:${end.sessionId}:${triggerKey ?? ''}`,
+        title: 'Files could not be sent to a chat',
+        body: `An agent attached ${staged.files.length} file(s) to an answer, but there was no chat to send them to.`,
+        agentId: row.agentId,
+        link: '/inbox',
       })
-      await flush(row.connectionId)
-      // a long answer (a report, an audit) is kept in the library as well, findable later
-      if (modelText && text.length >= 800 && deps.library !== undefined) {
-        const room = roomOf(node)
-        const place = `${room.title ?? room.nativeId}${node.id === room.id ? '' : ` / ${node.title ?? node.nativeId}`}`
-        const slug = place
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 50)
-        const path = `/library/reports/chat/${new Date(now()).toISOString().slice(0, 10)}-${slug || 'chat'}-${trigger.nativeId}.md`
-        await deps.library
-          .write(
-            path,
-            `# Answer in ${place}\n\n_${new Date(now()).toISOString()} · reply to message ${trigger.nativeId}_\n\n${plainMentions(text)}\n`,
-          )
-          .catch((error) =>
-            warn(`channels: the answer of ${row.sessionId} was not saved: ${errorText(error)}`),
-          )
+    }
+    const finishTurn = async (): Promise<void> => {
+      // the model provider refused for money (credits, quota, billing): say that plainly, ring the bell
+      const outOfCredit =
+        end.stop === 'error' &&
+        /credit|quota|insufficient|billing|payment required|\b402\b/i.test(end.error?.message ?? '')
+      if (outOfCredit) {
+        deps.notify?.({
+          key: `model-credit:${new Date(now()).toISOString().slice(0, 13)}`,
+          title: 'The AI model provider ran out of credit',
+          body: 'Chats cannot be answered until credit is added at the model provider (Settings → Providers).',
+          agentId: row.agentId,
+          link: '/settings',
+        })
       }
-    } catch (error) {
-      warn(`channels: the reply to ${row.sessionId} was not queued: ${errorText(error)}`)
+      const failure = outOfCredit ? CREDIT_NOTICE : FAILURE_NOTICE[end.stop]
+      // a chat turn that still ended at its step cap: the same session is woken once to hand the
+      // rest of the job to the background worker (one hand-over per trigger message)
+      if (end.stop === 'max-steps' && trigger !== undefined && wakeKey === undefined) {
+        const owner = nodes.get(trigger.nodeId)
+        const ownerScope = owner === undefined ? undefined : scopeOf(owner)
+        if (ownerScope?.delivery === 'final_text' && !handedOver.has(trigger.id)) {
+          handedOver.add(trigger.id)
+          if (handedOver.size > 1000) handedOver.delete(handedOver.values().next().value as string)
+          try {
+            await deps.sessions.enqueue(
+              row.agentId,
+              row.sessionId,
+              { text: HAND_OVER_REMINDER },
+              { mode: 'collect', id: `${HANDOVER_PREFIX}${trigger.id}`, collect },
+            )
+            // the files wait for the hand-over turn only once it is really queued (merged with what
+            // that turn may already have attached)
+            if (staged !== undefined && !stagedDone) {
+              stagedDone = true
+              const held = stagedFiles.get(end.sessionId)
+              if (held === undefined) stagedFiles.set(end.sessionId, staged)
+              else {
+                held.files.unshift(...staged.files)
+                held.caption.unshift(...staged.caption)
+              }
+            }
+            return
+          } catch (error) {
+            warn(`channels: the hand-over of ${row.sessionId} failed: ${errorText(error)}`)
+          }
+        }
+      }
+      if (end.stop !== 'complete' && failure === undefined) return
+      if (trigger === undefined) return // not a turn the channel started (a person in the web app)
+      if (config === undefined) return
+      // a report wake is a second reply to the same message: its own idempotency key
+      const outboxTrigger = wakeKey ?? trigger.id
+      const node = nodes.get(trigger.nodeId)
+      if (node === undefined) return
+      const scope = scopeOf(node)
+      const caption = staged?.caption.join('\n') ?? ''
+      // the files go right after the reply, quoting the asker where the chat quotes
+      const deliverStaged = async (): Promise<void> => {
+        if (stagedDone || staged === undefined || adapter === undefined) return
+        stagedDone = true
+        try {
+          const target = resolveTarget(
+            row.agentId,
+            end.sessionId,
+            { conversation: node.id },
+            { trusted: true },
+          )
+          const caps = capsOf(adapter, node)
+          await post(target, {
+            sessionId: end.sessionId,
+            text: caption,
+            files: staged.files,
+            ...(caps.quote && scope?.quote === 'first' ? { replyTo: trigger.nativeId } : {}),
+          })
+        } catch (error) {
+          warn(`channels: the files of ${end.sessionId} were not sent: ${errorText(error)}`)
+          await post(
+            resolveTarget(row.agentId, end.sessionId, { conversation: node.id }, { trusted: true }),
+            { sessionId: end.sessionId, text: 'I could not send the file here.' },
+          ).catch(() => undefined)
+        }
+      }
+      if (scope === undefined) return
+      if (scope.delivery !== 'final_text') {
+        await deliverStaged()
+        return
+      }
+      // a failed turn must not leave the person waiting in silence: one short, generic notice
+      // (never the provider error text, which can carry platform or account details)
+      // a turn that ran out of steps (or stopped repeating itself) ends with a summary of what was
+      // done and what is left (the library's wrap-up step): that goes to the chat, not a notice
+      const said = SAY_WHAT_WAS_DONE.has(end.stop) ? finalAssistantText(end.messages) : ''
+      const modelText = end.stop === 'complete' || said !== ''
+      const rawText =
+        end.stop === 'complete'
+          ? finalAssistantText(end.messages)
+          : said !== ''
+            ? said
+            : (failure as string)
+      if (rawText === '') {
+        await deliverStaged()
+        return
+      }
+      // a model cannot ping anybody by typing a handle: only the mention parameter of a tool can
+      // and a share link it typed wrongly is repaired, or marked when that artifact is not public any more
+      const text = modelText
+        ? neutralizeHandles(fixLinks(rawText, `the reply of ${end.sessionId}`))
+        : rawText
+      if (!modelText && scope.wake === 'always') return // never noise in an always-on room
+      if (scope.wake === 'always' && rawText === NO_REPLY) {
+        await deliverStaged()
+        return
+      }
+      try {
+        // persist before sending: a crash after this point loses nothing (the outbox is flushed on boot)
+        // a connection that is not connected right now still queues the reply (it goes out on reconnect)
+        const caps = adapter === undefined ? undefined : capsOf(adapter, node)
+        const chunks = splitText(text, caps?.maxTextLength ?? FALLBACK_TEXT_LENGTH)
+        await outbox.enqueue(
+          chunks.map((chunk, i) => ({
+            connectionId: row.connectionId,
+            conversationId: node.id,
+            sessionId: row.sessionId,
+            kind: 'reply' as const,
+            triggerId: outboxTrigger,
+            chunkIndex: i,
+            chunkCount: chunks.length,
+            text: chunk,
+            ...(i === 0 && scope.quote === 'first' && (caps?.quote ?? true)
+              ? { replyTo: trigger.nativeId }
+              : {}),
+          })),
+          now(),
+        )
+        activity({
+          connectionId: row.connectionId,
+          type: 'reply-queued',
+          conversationId: node.id,
+          platformId: trigger.nativeId,
+          detail: { kind: 'reply', chunks: chunks.length },
+        })
+        await flush(row.connectionId)
+        await deliverStaged()
+        // a long answer (a report, an audit) is kept in the library as well, findable later
+        if (modelText && text.length >= 800 && deps.library !== undefined) {
+          const room = roomOf(node)
+          const place = `${room.title ?? room.nativeId}${node.id === room.id ? '' : ` / ${node.title ?? node.nativeId}`}`
+          const slug = place
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 50)
+          const path = `/library/reports/chat/${new Date(now()).toISOString().slice(0, 10)}-${slug || 'chat'}-${trigger.nativeId}.md`
+          await deps.library
+            .write(
+              path,
+              `# Answer in ${place}\n\n_${new Date(now()).toISOString()} · reply to message ${trigger.nativeId}_\n\n${plainMentions(text)}\n`,
+            )
+            .catch((error) =>
+              warn(`channels: the answer of ${row.sessionId} was not saved: ${errorText(error)}`),
+            )
+        }
+      } catch (error) {
+        warn(`channels: the reply to ${row.sessionId} was not queued: ${errorText(error)}`)
+      }
+    }
+    try {
+      await finishTurn()
+    } finally {
+      await settleStaged()
     }
   }
 
@@ -6483,6 +6723,11 @@ export function createChannelGateway(deps: GatewayDeps): ChannelGateway {
     },
     resolveTarget,
     post,
+    attachToAnswer,
+    uploadLimitsOf,
+    outputsScope,
+    chatSessionOf,
+    outputsNote: outputsNoteOf,
     copy,
     copies,
     feedOf,
