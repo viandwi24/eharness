@@ -4071,10 +4071,10 @@ export function createChannelGateway(deps: GatewayDeps): ChannelGateway {
     // a foreground delegation blocks the turn: the person who asked (or an admin) writing again
     // stops the agent so this message is read now, not when the agent is done
     if (event.type === 'message.created') await interruptForeground(session, sender, config)
-    // ack (a group message that addressed the agent), best effort and off the hot path
+    // ack (a message that addressed the agent, in a group or a DM): the sender sees at once that
+    // it was received, before the reply or even the typing indicator; best effort, off the hot path
     const caps = capsOf(adapter, node)
     if (
-      !isDm &&
       scope.ack !== false &&
       caps.reactions &&
       adapter.react !== undefined &&

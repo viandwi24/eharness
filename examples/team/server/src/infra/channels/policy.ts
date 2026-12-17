@@ -61,7 +61,7 @@ export const ScopePolicySchema = z.object({
   delivery: delivery.optional(),
   /** `final_text` quotes the trigger: `first` (default in groups) or `off` (default in DMs). */
   quote: z.enum(['first', 'off']).optional(),
-  /** Ack reaction on an addressed group message; `false` = none. */
+  /** Ack reaction on an addressed message (group or DM); `false` = none. */
   ack: z.union([z.string().min(1), z.literal(false)]).optional(),
   /** Days the message store keeps the messages of this scope. */
   retentionDays: z.number().int().min(1).max(3650).optional(),

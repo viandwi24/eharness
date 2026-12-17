@@ -765,7 +765,8 @@ describe('DMs: only linked employees; strangers get silence', () => {
     await until('the DM reply', () => mock.sent.length === 1)
     expect(mock.sent[0]?.message.text).toBe('Hello Ana, how can I help?')
     expect(mock.sent[0]?.message.replyTo).toBeUndefined() // no quote in a DM
-    expect(mock.reactions).toEqual([]) // no ack in a DM
+    // the DM is acked like an addressed group message: the sender sees it was received
+    expect(mock.reactions).toMatchObject([{ messageId: 'd5', emoji: '👀' }])
     expect(wire(i.models.lead as ScriptedModel)).toContain('(team member)')
     // a different DM peer never shares the session
     expect(i.gw.sessions.list('c1').map((c) => c.sessionId)).toEqual([sid(i, 'u-ana')])
