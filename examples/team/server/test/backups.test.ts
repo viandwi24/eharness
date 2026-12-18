@@ -98,7 +98,7 @@ describe('snapshot', () => {
   test('is consistent and verified while another process writes', async () => {
     const { server, dir } = instance()
     const db = join(dir, 'team.db')
-    // a writer process: each transaction inserts a pair of files, so a consistent copy has equal
+    // a writer process (2.5 s, hence the longer test limit): each transaction inserts a pair of files, so a consistent copy has equal
     // numbers of `a-` and `b-` files
     const script = join(dir, 'writer.ts')
     writeFileSync(
@@ -138,7 +138,7 @@ console.log('done', i)
       copy.close()
       expect(a).toBe(b ?? -1)
     }
-  })
+  }, 30_000)
 
   test('verification catches a corrupt copy', async () => {
     const { server, dir } = instance()

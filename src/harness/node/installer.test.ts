@@ -576,15 +576,17 @@ describe('nodeHarnessInstaller: github releases', () => {
 
   test('an x64 binary that dies with SIGILL is replaced once by the baseline build', async () => {
     const root = await temp()
+    // plain shell scripts: a Bun process that kills itself with SIGILL runs Bun's crash handler,
+    // which can take seconds on Linux x64
     const mk = async (name: string, body: string): Promise<Uint8Array> => {
       const src = join(root, `src-${name}`)
       await mkdir(src, { recursive: true })
-      await writeFile(join(src, 'opencode'), `#!${process.execPath}\n${body}\n`, { mode: 0o755 })
+      await writeFile(join(src, 'opencode'), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
       await run(src, 'tar', '-czf', join(root, `${name}.tar.gz`), 'opencode')
       return new Uint8Array(await readFile(join(root, `${name}.tar.gz`)))
     }
-    const bad = await mk('bad', 'process.kill(process.pid, "SIGILL")')
-    const base = await mk('base', 'console.log("opencode v2.6.0")')
+    const bad = await mk('bad', 'kill -ILL $$')
+    const base = await mk('base', 'echo "opencode v2.6.0"')
     const requested: string[] = []
     const installer = nodeHarnessInstaller({
       root: join(root, 'data'),

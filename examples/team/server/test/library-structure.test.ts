@@ -338,6 +338,7 @@ const BASE = {
 describe('program brief from the library', () => {
   test('preview then move writes brief.md and notes.md and switches to file mode, keeping the fallback', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const agent = deps.agents.getBySlug('researcher')?.id as string
     const p = createProgram(deps, { agentId: agent, ...BASE })
     const other = createProgram(deps, { agentId: agent, ...BASE, name: 'Other' })
@@ -421,6 +422,7 @@ describe('program brief from the library', () => {
 
   test('a file cannot grant authority: the record decides, the prompt says so', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const agent = deps.agents.getBySlug('researcher')?.id as string
     const p = createProgram(deps, { agentId: agent, ...BASE })
     await applyProgramFiles(deps, [p.id])
@@ -456,6 +458,7 @@ describe('program brief from the library', () => {
 
   test('editing the brief text of a file-mode program is refused; program_note edits the file', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const agent = deps.agents.getBySlug('researcher')?.id as string
     const p = createProgram(deps, { agentId: agent, ...BASE })
     await applyProgramFiles(deps, [p.id])
@@ -592,6 +595,7 @@ describe('memory reorganization', () => {
 
   test('apply moves everything: every original byte is somewhere, nothing is deleted', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     const rows = ROWS
@@ -654,6 +658,7 @@ describe('memory reorganization', () => {
 
   test('the backup is taken first, and a failing backup aborts with nothing changed', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     const backups = deps.backups
@@ -678,6 +683,7 @@ describe('memory reorganization', () => {
 
   test('a failed backup stops everything: memory and library stay as they were', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     const backups = deps.backups
@@ -694,6 +700,7 @@ describe('memory reorganization', () => {
 
   test('a plan with errors is refused before anything happens', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     const rows = [
@@ -715,6 +722,7 @@ describe('memory reorganization', () => {
 
   test('undo puts the memory back and removes what the reorganization added', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     const memoryBefore = await memoryNames(server, lead)
@@ -744,6 +752,7 @@ describe('memory reorganization', () => {
 
   test('a library file that exists is not overwritten: the memory text goes to a suffixed path', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const lead = deps.agents.getBySlug('lead')?.id as string
     await seedMemory(server, lead)
     await libraryFs(server.conn.sqlite).write('/library/company/profile.md', 'THE REAL PROFILE')
@@ -760,6 +769,7 @@ describe('memory reorganization', () => {
 describe('text changes of a file-mode program', () => {
   test('an approved change writes a new version of brief.md and keeps authority in the record', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const agent = deps.agents.getBySlug('researcher')?.id as string
     const p = createProgram(deps, { agentId: agent, ...BASE })
     await applyProgramFiles(deps, [p.id])
@@ -795,6 +805,7 @@ describe('text changes of a file-mode program', () => {
 describe('workspace round trip keeps file mode', () => {
   test('a backup carries the paths; importing it into a workspace without the program restores file mode', async () => {
     const { server, deps } = instance()
+    await server.connectorsReady
     const agent = deps.agents.getBySlug('researcher')?.id as string
     const p = createProgram(deps, { agentId: agent, ...BASE })
     await applyProgramFiles(deps, [p.id])
