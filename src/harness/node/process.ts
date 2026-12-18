@@ -12,7 +12,7 @@ import { basename, delimiter, dirname, isAbsolute, join, normalize, sep } from '
 import { StringDecoder } from 'node:string_decoder'
 import { HarnessError } from '../../index.ts'
 // `wrapCommand` is not part of the `eharness/shell` entry (ADR-0075), so this is the deep import
-import { detectOsSandbox, wrapCommand } from '../../shell/os-sandbox.ts'
+import { type OsSandboxProbe, probeOsSandbox, wrapCommand } from '../../shell/os-sandbox.ts'
 import type { HarnessAuthMethod, HarnessConfigFile } from '../types.ts'
 
 /** Size of the stderr tail kept for error messages. */
@@ -266,6 +266,13 @@ function failedProcess(message: string): HarnessProcess {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+let sandboxProbe: Promise<OsSandboxProbe> | undefined
+/** The OS sandbox probe, once per process (the host does not change while it runs). */
+function osSandbox(): Promise<OsSandboxProbe> {
+  sandboxProbe ??= probeOsSandbox()
+  return sandboxProbe
+}
+
 /**
  * Spawn a CLI. Never rejects: a failure before or at the spawn (config files, sandbox, missing
  * binary) is a process whose `exited` resolves with `spawnError`.
@@ -293,8 +300,14 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
   }
   let argv = [binaryPath, ...options.args]
   if (options.sandbox === 'os') {
-    const detected = detectOsSandbox()
-    if (detected.kind === 'none') return failedProcess('OS sandbox not available on this host.')
+    // a working sandbox, not only an installed tool: bubblewrap inside most containers cannot
+    // create user namespaces and would fail every run with its own cryptic message
+    const detected = await osSandbox()
+    if (!detected.ok || detected.kind === 'none') {
+      return failedProcess(
+        `The OS sandbox does not work on this host (${detected.reason ?? 'not available'}). Set the profile's sandbox to none, or run the server where the sandbox works.`,
+      )
+    }
     argv = wrapCommand(argv.map(shQuote).join(' '), {
       root: options.cwd,
       allowWrite: [profileDir],
