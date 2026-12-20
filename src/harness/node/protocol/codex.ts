@@ -4,7 +4,7 @@
  */
 
 import { CODEX_RESERVED } from '../../runtimes.ts'
-import type { HarnessEvent, HarnessPermissionMode } from '../../types.ts'
+import type { HarnessEvent, HarnessMcpEndpoint, HarnessPermissionMode } from '../../types.ts'
 import {
   buildUsage,
   checkExtraArgs,
@@ -199,9 +199,14 @@ function createCodexParser(): HarnessLineParser {
 export function codexProtocol(): HarnessProtocol {
   return {
     runtime: 'codex',
-    args(input) {
+    args(input, mcp?: HarnessMcpEndpoint) {
       const s = input.settings
-      const sandbox = SANDBOX[s.permissionMode]
+      // Codex's shell tool cannot be removed: a run that is not meant to use the CLI's own tools
+      // (`cliTools` other than `all`) is at least confined to a read-only sandbox
+      const sandbox =
+        mcp !== undefined && s.cliTools !== undefined && s.cliTools !== 'all'
+          ? SANDBOX['read-only']
+          : SANDBOX[s.permissionMode]
       const resume = input.resumeId !== undefined && input.resumeId !== ''
       const args = ['exec']
       if (resume) args.push('resume')
@@ -211,6 +216,23 @@ export function codexProtocol(): HarnessProtocol {
       else args.push('-s', sandbox)
       // `-a` is not an `exec` flag; never ask a person (nobody is there)
       args.push('-c', 'approval_policy="never"')
+      if (mcp !== undefined) {
+        // the bridge: a Streamable HTTP server; the token is read from the environment by name
+        const key = `mcp_servers.${mcp.name}`
+        args.push(
+          '-c',
+          `${key}.url=${JSON.stringify(mcp.url)}`,
+          '-c',
+          `${key}.bearer_token_env_var=${JSON.stringify(mcp.tokenEnv)}`,
+          '-c',
+          `${key}.startup_timeout_sec=30`,
+          // an approval of the app can take hours
+          '-c',
+          `${key}.tool_timeout_sec=86400`,
+          '-c',
+          `${key}.default_tools_approval_mode="approve"`,
+        )
+      }
       // without a model Codex uses its configured default, which a ChatGPT login may reject
       if (s.model !== undefined && s.model !== '') args.push('-m', s.model)
       args.push(...checkExtraArgs(s.extraArgs, CODEX_RESERVED))

@@ -665,6 +665,16 @@ disabled.
 Stops decided outside a step: `'aborted'` (user/abort signal), `'timeout'`, `'blocked'`
 (`input.submit`), `'interrupted'` (set on a recovered message, §9). Full list: spec 10 §4.
 
+### 3.2.1 Tool failure recovery (normative)
+
+`loop.toolErrorRecovery` (default `true`): after a step whose tool results include a failure (the
+*failed result* of §3.2), the next step gets a short built-in step reminder (volatile, never in
+`instructions`, never stored). It names the failed tool and the first non-empty line of its error
+(clipped to 300 characters), tells the model to find the cause and change the input, and never to
+repeat an identical failing call. When the same tool with the same input failed twice, it says to
+try a different approach or to explain the blocker to the user. A success of that tool and input
+clears the count. Independent of the progress guard; not given to the wrap-up step.
+
 ### 3.3 Structured output
 
 `SendOptions.output` asks a turn for a typed final answer (ADR-0023). It applies to the turn it is

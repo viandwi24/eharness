@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
-import { tmpdir, userInfo } from 'node:os'
+import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { HarnessError } from '../../index.ts'
@@ -45,6 +45,11 @@ export interface HarnessProcessOptions {
   keepStdinOpen?: boolean
   /** Written (relative to `profileDir`, mode 0600) before the spawn. */
   configFiles?: HarnessConfigFile[]
+  /**
+   * Folders under the home directory the sandboxed CLI may also write (created when missing): the
+   * session store of a CLI that uses the host's own login. Ignored without the OS sandbox.
+   */
+  homeWritable?: string[]
   /** `'os'` wraps the CLI in the OS sandbox; fails the start when none is available. */
   sandbox?: 'none' | 'os'
   /** SIGINT to SIGTERM. Default 5000. */
@@ -266,6 +271,17 @@ function failedProcess(message: string): HarnessProcess {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+/** Absolute folders of `homeWritable` (relative to the home directory; anything else is dropped). */
+function homeDirs(relative: string[] | undefined): string[] {
+  const home = homedir()
+  const out: string[] = []
+  for (const rel of relative ?? []) {
+    if (rel === '' || isAbsolute(rel) || normalize(rel).split(sep).includes('..')) continue
+    out.push(join(home, rel))
+  }
+  return out
+}
+
 let sandboxProbe: Promise<OsSandboxProbe> | undefined
 /** The OS sandbox probe, once per process (the host does not change while it runs). */
 function osSandbox(): Promise<OsSandboxProbe> {
@@ -300,6 +316,14 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
   }
   let argv = [binaryPath, ...options.args]
   if (options.sandbox === 'os') {
+    // the session store of a host login (see `homeWritable`): made when missing, as the CLI would
+    for (const dir of homeDirs(options.homeWritable)) {
+      try {
+        await mkdir(dir, { recursive: true })
+      } catch {
+        // the CLI then runs without session storage, as before
+      }
+    }
     // a working sandbox, not only an installed tool: bubblewrap inside most containers cannot
     // create user namespaces and would fail every run with its own cryptic message
     const detected = await osSandbox()
@@ -310,7 +334,7 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
     }
     argv = wrapCommand(argv.map(shQuote).join(' '), {
       root: options.cwd,
-      allowWrite: [profileDir],
+      allowWrite: [profileDir, ...homeDirs(options.homeWritable)],
       network: true,
       kind: detected.kind,
       ...(detected.path === undefined ? {} : { toolPath: detected.path }),

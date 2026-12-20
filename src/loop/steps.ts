@@ -42,6 +42,8 @@ function createStepsCtx(input: StepLoopInput): StepsCtx {
     maxNudges: input.progress === false ? 0 : (input.progress?.nudges ?? DEFAULT_PROGRESS.nudges),
     nudges: 0,
     nudge: undefined,
+    recovery: undefined,
+    failures: new Map<string, number>(),
     wrapping: false,
     wrapped: false,
     budgetWarned: new Set<string>(),

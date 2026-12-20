@@ -33,6 +33,41 @@ function setup(
 const finishOf = async (manager: HarnessManager, id: string) =>
   (await manager.run(id, { prompt: 'hi', cwd: '/tmp/w' }).result).finish
 
+describe('harness manager: per-run model', () => {
+  test('input.model overrides the profile model for that run only; describe lists the models', async () => {
+    const { manager, driver } = setup()
+    await manager.put(put({ settings: { ...API, model: 'haiku' } }))
+    await manager.run('work', { prompt: 'a', cwd: '/tmp/w' }).result
+    await manager.run('work', { prompt: 'b', cwd: '/tmp/w', model: 'sonnet' }).result
+    expect(driver.inputs.map((i) => i.settings.model)).toEqual(['haiku', 'sonnet'])
+    const claude = (await manager.describe()).runtimes.find((r) => r.id === 'claude-code')
+    expect(claude?.models.map((m) => m.id)).toContain('sonnet')
+    const opencode = (await manager.describe()).runtimes.find((r) => r.id === 'opencode')
+    expect(opencode?.defaultModel).toBe('opencode/big-pickle')
+  })
+})
+
+describe('harness manager: sessions of a host login', () => {
+  test('a system login may write its session store (resume in the sandbox); an own config dir needs no extra', async () => {
+    const { manager, driver } = setup({
+      'claude-code': { '2.1.339': '/bin/claude', system: '/bin/claude' },
+    })
+    await manager.put(put({ id: 'host', settings: { version: 'system', authMethod: 'system' } }))
+    await manager.put(put({ id: 'own' }))
+    await manager.run('host', { prompt: 'a', cwd: '/tmp/w' }).result
+    await manager.run('own', { prompt: 'a', cwd: '/tmp/w' }).result
+    expect(driver.inputs[0]?.homeWritable).toEqual(['.claude/projects'])
+    expect(driver.inputs[1]?.homeWritable).toEqual([])
+  })
+
+  test('instructions reach only runtimes that take a system prompt', async () => {
+    const { manager, driver } = setup()
+    await manager.put(put())
+    await manager.run('work', { prompt: 'a', cwd: '/tmp/w', instructions: 'Be Nova.' }).result
+    expect(driver.inputs[0]?.instructions).toBe('Be Nova.')
+  })
+})
+
 describe('harness manager: profiles', () => {
   test('put stores validated settings with defaults; list and get return them', async () => {
     const { manager } = setup()

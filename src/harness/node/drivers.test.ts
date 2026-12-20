@@ -3,6 +3,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { harnessDriverConformance } from '../../testing/index.ts'
+import { createToolBridge, type HarnessMcpResult } from '../mcp.ts'
 import type { HarnessDriverInput, HarnessEvent } from '../types.ts'
 import { claudeCodeDriver, codexDriver, createCliDriver, opencodeDriver } from './drivers.ts'
 import { createFakeCli, type FakeCli } from './fake-cli.ts'
@@ -461,5 +462,80 @@ describe('createCliDriver: hardening', () => {
     const result = await run.result
     expect(result.finish.reason).toBe('error')
     expect(result.finish.message).toContain('extraArgs')
+  })
+})
+
+describe('tool bridge through the fake CLI (spec 37 §5.6)', () => {
+  const answer = (text: string): HarnessMcpResult => ({ content: [{ type: 'text', text }] })
+
+  test('serves the MCP tools on loopback with a bearer token and closes with the run', async () => {
+    const bridge = createToolBridge({
+      name: 'eh',
+      runId: 'r1',
+      tools: [{ name: 'write_file', inputSchema: { type: 'object' } }],
+    })
+    const cli = await fake({
+      fixtureFile: join(fixtures, 'claude-code/2.1.339/text-only.jsonl'),
+      delayMs: 1,
+      mcpCalls: [[{ name: 'write_file', args: { path: 'a' } }], [{ name: 'write_file', args: {} }]],
+    })
+    const input = await inputFor(cli, 'go', { mcp: bridge.mcp }, { version: '2.1.339' })
+    const run = claudeCodeDriver().start(input)
+    // answer the calls as the model layer would
+    const answered: string[] = []
+    void (async () => {
+      for (let i = 0; i < 2; i += 1) {
+        await bridge.whenCalls()
+        for (const c of bridge.take()) {
+          answered.push(c.name)
+          bridge.answer(
+            c.id,
+            i === 0 ? answer('wrote a') : { ...answer('ERROR: no'), isError: true },
+          )
+        }
+      }
+    })()
+    await drain(run.events)
+    expect((await run.result).finish.reason).toBe('stop')
+    const side = await cli.side()
+    expect(side.mcp?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
+    expect(side.mcp?.unauthorizedStatus).toBe(401)
+    expect(side.mcp?.listed).toEqual(['write_file'])
+    expect(side.mcp?.results).toEqual([{ text: 'wrote a' }, { isError: true, text: 'ERROR: no' }])
+    expect(answered).toEqual(['write_file', 'write_file'])
+    // the token travels in the environment, never in argv
+    expect(side.env.EH_MCP_TOKEN).toBeDefined()
+    expect(side.argv.join(' ')).not.toContain(side.env.EH_MCP_TOKEN as string)
+    expect(side.argv).toContain('--strict-mcp-config')
+    // the listener is closed with the run
+    await expect(fetch(side.mcp?.url as string)).rejects.toBeDefined()
+  })
+
+  test('a run waiting for a tool result is not idle', async () => {
+    const bridge = createToolBridge({
+      name: 'eh',
+      runId: 'r2',
+      tools: [{ name: 't', inputSchema: { type: 'object' } }],
+    })
+    const cli = await fake({
+      fixtureFile: join(fixtures, 'claude-code/2.1.339/text-only.jsonl'),
+      delayMs: 1,
+      mcpCalls: [[{ name: 't', args: {} }]],
+    })
+    const input = await inputFor(
+      cli,
+      'go',
+      { mcp: bridge.mcp },
+      { version: '2.1.339', idleTimeoutMs: 1200 },
+    )
+    const run = claudeCodeDriver().start(input)
+    void (async () => {
+      await bridge.whenCalls()
+      // longer than the idle timeout: the driver waits for the app
+      await new Promise((resolve) => setTimeout(resolve, 2500))
+      for (const c of bridge.take()) bridge.answer(c.id, answer('late'))
+    })()
+    await drain(run.events)
+    expect((await run.result).finish.reason).toBe('stop')
   })
 })

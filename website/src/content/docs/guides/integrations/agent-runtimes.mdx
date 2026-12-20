@@ -206,11 +206,18 @@ export const agent = defineHarnessAgent({
 })
 ```
 
-- The CLI runs with its own tools in `cwd`. Your agent's `tools` are ignored. Its tool use shows
-  as reasoning lines in the stream.
+- Your agent's `tools` reach the CLI as an MCP server (the tool bridge, below), so the agent uses
+  the same tools, approvals and permissions as with any other model. Pass `tools: 'ignore'` to let
+  the CLI use only its own tools in `cwd` instead; its tool use then shows as reasoning lines.
+- Pass `sessionKey` (usually the session id). It identifies the live CLI run that waits for tool
+  results between steps.
 - Give `session` a place to keep the resume handle. With a handle only the new user content is
   sent. Without one the prompt is the instructions plus a compact transcript, capped by
   `maxTranscriptChars` (default 60 000).
+- Pick the CLI model per agent with `cliModel` (`harnessLanguageModel({ …, cliModel: 'sonnet' })`);
+  it overrides the profile's `model` setting. A runtime lists the models its CLI documents in
+  `models` (`describe()` returns them for a picker; any other value the CLI accepts also works),
+  and `manager.run(id, { model })` does the same for one run.
 - Turn compaction off. The CLI keeps its own context, so eharness has nothing to summarise.
 - The stream finishes with the summed usage and `providerMetadata.eharness.cost`, so the turn is
   priced with the number the CLI reports.
@@ -280,3 +287,24 @@ disable the `os` option in your settings UI.
 - Guides: [Providers and profiles](/guides/integrations/providers-and-profiles/),
   [Shell](/guides/integrations/shell/).
 - Spec: [37 External agent runtimes](https://github.com/viandwi24/eharness/blob/main/docs/specs/37-harness.md).
+
+### Tool bridge
+
+With `tools: 'bridge'` (the default) the tools of each call are served to the CLI as a loopback MCP
+server named `eh`. When the CLI calls one, the model emits a normal tool-call part and the step ends
+while the CLI process waits. Your loop runs the tool (with approvals, permissions and hooks) and the
+next step hands the result back to the same process, which keeps going. A turn that does not
+continue the tool loop (regenerate, edit, a new message) or a run that waited longer than
+`liveTtlMs` (default 10 minutes) is killed and the next run starts from a transcript.
+
+The profile setting `cliTools` decides what the CLI may use besides your tools: `none` (default
+when bridged), `read` or `all`.
+
+| Runtime | Bridge | `cliTools` control |
+|---|---|---|
+| Claude Code | yes | yes |
+| Codex | yes | no (a bridged run is pinned to the read-only sandbox) |
+| OpenCode | yes | yes |
+| Antigravity | no (tools are ignored with a warning) | no |
+
+Limits: one live run per session key, and a parked run does not survive a restart.

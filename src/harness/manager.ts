@@ -202,6 +202,18 @@ export function createHarnessManager(options: HarnessManagerOptions): HarnessMan
     } catch (error) {
       return failed(scrubHarnessSecrets(errorText(error), profile.settings))
     }
+    if (input.model !== undefined && input.model !== '')
+      settings = { ...settings, model: input.model }
+    // the CLI's own tools: none when the app's tools are bridged in (they replace them)
+    const bridged = input.mcp !== undefined && def.capabilities.bridge === true
+    const asked = settings.cliTools
+    settings = { ...settings, cliTools: asked ?? (bridged ? 'none' : 'all') }
+    if (asked !== undefined && asked !== 'all' && def.capabilities.cliTools !== true) {
+      options.onWarning?.(
+        `${def.label} cannot restrict its own tools: cliTools "${asked}" is only approximated.`,
+        { profileId: id },
+      )
+    }
     const problems = runtimeProblems(def, settings)
     if (problems.length > 0) return failed(`Invalid settings: ${problems.join('; ')}.`)
     const scrub = (text: string): string => scrubHarnessSecrets(text, settings)
@@ -224,7 +236,14 @@ export function createHarnessManager(options: HarnessManagerOptions): HarnessMan
         env,
         profileDir,
         runsDir: options.runsDir?.(id) ?? defaultRunsDir(profileDir),
+        ...(bridged && input.mcp !== undefined ? { mcp: input.mcp } : {}),
+        ...(input.instructions !== undefined &&
+        input.instructions !== '' &&
+        def.capabilities.systemPrompt === true
+          ? { instructions: input.instructions }
+          : {}),
         configFiles: def.configFiles(settings),
+        ...(def.homeWritable === undefined ? {} : { homeWritable: def.homeWritable(settings) }),
         settings,
         ...(input.signal === undefined ? {} : { signal: input.signal }),
       }
@@ -285,6 +304,8 @@ export function createHarnessManager(options: HarnessManagerOptions): HarnessMan
           package: r.package,
           authMethods: r.authMethods,
           capabilities: r.capabilities,
+          models: r.models ?? [],
+          ...(r.defaultModel === undefined ? {} : { defaultModel: r.defaultModel }),
         })),
         profiles: (await list()).map(publicHarnessProfile),
         form: formSpec(harnessProfileSchema),

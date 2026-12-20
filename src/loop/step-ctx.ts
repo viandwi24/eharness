@@ -44,6 +44,8 @@ export interface StepLoopInput {
   wrapUp: boolean
   /** Stuck detection; `false` disables it (progress is still measured for continuations). */
   progress: ProgressConfig | false | undefined
+  /** Remind the model of failed tool results at the next step (spec 05 §3.2.1). Default true. */
+  toolErrorRecovery?: boolean
   /** Model limits and prices (spec 12). */
   models?: ModelCatalog | undefined
   /** USD budgets (spec 12 §4). */
@@ -127,6 +129,10 @@ export interface StepsCtx {
   nudges: number
   /** Reminder of the next step after a nudge. */
   nudge?: string | undefined
+  /** Reminder of the next step after failed tool results (`loop.toolErrorRecovery`). */
+  recovery?: string | undefined
+  /** Failures per tool and input in this turn (`loop.toolErrorRecovery`). */
+  failures: Map<string, number>
   /** The next step is the wrap-up step (tools off) after the step budget ran out. */
   wrapping: boolean
   wrapped: boolean

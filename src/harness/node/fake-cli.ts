@@ -4,6 +4,11 @@
  * hang, ignore signals, leave a grandchild behind, and records argv, env and stdin in a side file.
  * Not part of the public entry; used by the tests of this directory (spec 37 §10).
  *
+ * With `mcpCalls` it is a CLI with a bridge: it finds the loopback MCP URL in its arguments or
+ * environment, sends `initialize`, `tools/list` and the `mcpCalls` (groups run in parallel, one
+ * after another) with the run's bearer token, records the answers (`side.mcp`) and then replays
+ * its lines.
+ *
  * Behaviour is chosen by words in the arguments (the prompt): `slow` prints `slowLine` forever,
  * `hang` prints nothing, `chatter` prints only to stderr, `stubborn` ignores SIGINT and SIGTERM, `grandchild` starts a child that
  * outlives it, `fail` writes to stderr and exits 3, `fail-secret` writes the API key to stderr and
@@ -29,6 +34,8 @@ export interface FakeCliOptions {
   exitCode?: number
   /** Flag whose next argument is the resume id. Default `--resume`. */
   resumeFlag?: string
+  /** Tool calls of a CLI with a bridge: groups in order, the calls of a group in parallel. */
+  mcpCalls?: Array<Array<{ name: string; args: Record<string, unknown> }>>
 }
 
 /** What the fake CLI recorded about its last run. */
@@ -39,6 +46,13 @@ export interface FakeCliSide {
   /** Everything read from stdin (set when stdin ended). */
   stdin?: string
   grandchildPid?: number
+  /** What a CLI with a bridge saw: the tools listed, the status without a token, the call answers. */
+  mcp?: {
+    url?: string
+    listed?: string[]
+    unauthorizedStatus?: number
+    results?: Array<{ isError?: boolean; text: string }>
+  }
 }
 
 /** A fake CLI on disk. */
@@ -85,6 +99,37 @@ if (word('stubborn')) {
   stay()
 } else if (word('slow')) {
   setInterval(() => console.log(cfg.slowLine), 50)
+} else if (cfg.mcpCalls.length > 0) {
+  const found = /http:\/\/127\.0\.0\.1:\d+\/mcp/.exec(text + ' ' + Object.values(process.env).join(' '))
+  const url = found ? found[0] : undefined
+  side.mcp = { url }
+  save()
+  const rpc = (id, method, params, auth = true) => fetch(url, {
+    method: 'POST',
+    headers: Object.assign({ 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      auth ? { authorization: 'Bearer ' + process.env.EH_MCP_TOKEN } : {}),
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+  })
+  ;(async () => {
+    side.mcp.unauthorizedStatus = (await rpc(0, 'ping', {}, false)).status
+    await rpc(1, 'initialize', { protocolVersion: '2025-11-25' })
+    const listed = await (await rpc(2, 'tools/list', {})).json()
+    side.mcp.listed = listed.result.tools.map((t) => t.name)
+    side.mcp.results = []
+    save()
+    let id = 3
+    for (const group of cfg.mcpCalls) {
+      const answers = await Promise.all(group.map(async (c) => {
+        const r = await (await rpc(id++, 'tools/call', { name: c.name, arguments: c.args })).json()
+        return { isError: r.result.isError, text: r.result.content.map((b) => b.text || '').join('') }
+      }))
+      side.mcp.results.push(...answers)
+      save()
+    }
+    const lines = cfg.lines.map((l) => l.split('$RESUME').join(resume))
+    for (const l of lines) { console.log(l); await new Promise((r) => setTimeout(r, cfg.delayMs)) }
+    process.exit(cfg.exitCode)
+  })()
 } else if (word('fail-secret')) {
   console.error('auth failed with key ' + (process.env.ANTHROPIC_API_KEY || ''))
   process.exit(1)
@@ -122,6 +167,7 @@ export async function createFakeCli(options: FakeCliOptions = {}): Promise<FakeC
     envLine: options.envLine ?? '{"type":"env","text":"$ENV"}',
     resumeFlag: options.resumeFlag ?? '--resume',
     exitCode: options.exitCode ?? 0,
+    mcpCalls: options.mcpCalls ?? [],
   }
   const script = SCRIPT.replace('__CONFIG__', () => JSON.stringify(config))
   await writeFile(binary, `#!${process.execPath}\n${script}`)

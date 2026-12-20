@@ -224,6 +224,7 @@ export async function body(t: TurnCtx): Promise<void> {
       maxOutputTokens: t.config.loop?.maxTurnOutputTokens ?? Number.POSITIVE_INFINITY,
       wrapUp: t.config.loop?.wrapUp ?? true,
       progress: t.config.loop?.progress,
+      toolErrorRecovery: t.config.loop?.toolErrorRecovery ?? true,
       models: t.config.models,
       budget: t.config.budget,
       sessionCostBefore: t.rt.state.core().usage?.costUsd ?? 0,

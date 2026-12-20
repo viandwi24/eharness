@@ -3,13 +3,15 @@
  * argument list, the stdin payload, a stateful line parser and the auth/login/version helpers.
  * Nothing here spawns a process or touches the file system.
  */
-import type { HarnessDriverInput, HarnessEvent } from '../../types.ts'
+import type { HarnessDriverInput, HarnessEvent, HarnessMcpEndpoint } from '../../types.ts'
 
 /** What a driver needs to know about one CLI. */
 export interface HarnessProtocol {
   runtime: string
   /** argv (without the binary) for a run. Secrets never in argv. Throws for a reserved `extraArgs` flag. */
-  args(input: HarnessDriverInput): string[]
+  args(input: HarnessDriverInput, mcp?: HarnessMcpEndpoint): string[]
+  /** Extra environment of a run that bridges tools (OpenCode takes its MCP config from it). */
+  mcpEnv?(input: HarnessDriverInput, mcp: HarnessMcpEndpoint): Record<string, string>
   /** Optional stdin to write then close (undefined = close stdin immediately). */
   stdin?(input: HarnessDriverInput): string | undefined
   /** Stateful parser for one run. */

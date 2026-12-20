@@ -128,6 +128,7 @@ export interface HarnessAgentConfig<DP extends DataPartMap = DataPartMap> {
 
 export interface LoopConfig {
   maxSteps?: number              // default 500 — per turn (stop: 'max-steps'; extensible by turn.beforeEnd)
+  toolErrorRecovery?: boolean    // default true — a step reminder after failed tool results (spec 05 §3.2.1)
   wrapUp?: boolean               // default true — one tool-less summary step when maxSteps runs out (spec 05 §3.1)
   maxTurnOutputTokens?: number   // default none — output-token cap incl. nested usage (stop: 'cost-cap')
   turnTimeoutMs?: number         // default none — wall clock per turn (stop: 'timeout')

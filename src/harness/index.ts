@@ -25,9 +25,11 @@ export {
 } from './events.ts'
 export { createHarnessManager } from './manager.ts'
 export {
+  createHarnessLiveRuns,
   describeHarnessToolCall,
   type HarnessLanguageModel,
   type HarnessLanguageModelOptions,
+  type HarnessLiveRuns,
   type HarnessModelSession,
   type HarnessSessionHandle,
   harnessLanguageModel,
@@ -62,6 +64,9 @@ export type {
   HarnessInstallRegistry,
   HarnessManager,
   HarnessManagerOptions,
+  HarnessMcpBridge,
+  HarnessMcpEndpoint,
+  HarnessModelOption,
   HarnessPermissionMode,
   HarnessPlatform,
   HarnessProfile,

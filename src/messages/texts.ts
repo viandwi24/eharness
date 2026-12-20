@@ -38,6 +38,14 @@ export const NOT_EXECUTED_NEW_INPUT: string = 'Not executed: the user sent a new
 export const PROGRESS_NUDGE: string =
   'You are not making progress: {what}. Do not repeat it. Try a different approach, or stop and explain what blocks you.'
 
+/** Step reminder after failed tool results (`loop.toolErrorRecovery`, spec 05 §3.2.1). */
+export const TOOL_FAILED_REMINDER: string =
+  'A tool call failed in the last step:\n{failed}\nFind the cause first: read the error, check the input, or take the missing step (for example look something up or create it first). Change the input before you call the tool again; never repeat an identical failing call.'
+
+/** Added to {@link TOOL_FAILED_REMINDER} when the same tool failed twice with the same input. */
+export const TOOL_FAILED_AGAIN: string =
+  'The same call has failed more than once: try a different approach, or tell the user what blocks you.'
+
 /** Step reminder of the wrap-up step after the step budget ran out (spec 05 §3.1, `loop.wrapUp`). */
 export const MAX_STEPS_WRAP_UP: string =
   'The step limit of this turn is reached and tools are disabled. Summarize what you did, what is left, and how to continue.'

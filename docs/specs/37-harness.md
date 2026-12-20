@@ -50,7 +50,11 @@ interface HarnessRuntimeDefinition {
 interface HarnessGithubSource { repo: string; asset(platform: HarnessPlatform): string | undefined; tagPrefix?: string }
 interface HarnessPlatform { os: 'darwin' | 'linux' | 'win32'; arch: 'x64' | 'arm64'; libc?: 'glibc' | 'musl' }
   authMethods: HarnessAuthMethod[]
-  capabilities: { resume: boolean; costUsd: boolean; maxTurns: boolean; budgetFlag: boolean }
+  /** Models the CLI documents for its model flag, for a picker; a custom value is always allowed. */
+  models?: Array<{ id: string; label: string }>
+  /** The model a new profile gets when the CLI has no usable default (OpenCode: `opencode/big-pickle`). */
+  defaultModel?: string
+  capabilities: { resume: boolean; costUsd: boolean; maxTurns: boolean; budgetFlag: boolean; bridge?: boolean; cliTools?: boolean; systemPrompt?: boolean }  // bridge: takes a per-run MCP server (§5.6); cliTools: `cliTools` setting can restrict the CLI's own tools; systemPrompt: takes `HarnessRunInput.instructions` in its system prompt (§5.5)
   /** Flags `extraArgs` may not contain (any spelling, see below); the driver sets them. */
   reservedFlags?: string[]
   /** Environment for a run: config dir isolation, auth, auto-update and telemetry off. Pure. */
@@ -91,6 +95,12 @@ One eharness name per level, mapped by each driver to the CLI's own flags (§7):
 v1 has no mid-run approval bridge: a CLI that would ask a person is run in a mode that never asks
 (`read-only`/`edit` refuse instead). Approval bridging is a later phase.
 
+`describe()` returns each runtime with `models` (empty when the CLI decides) and `defaultModel`.
+`HarnessRunInput.model` overrides the profile's `model` for one run and is validated like it.
+Documented models (checked against each CLI's docs or `models` command): Claude Code `opus`,
+`sonnet`, `haiku`, `opusplan`, `sonnet[1m]`; Codex `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`,
+`gpt-5.3-codex`, `gpt-5.2`; Antigravity the ids `agy models` lists; OpenCode `provider/model` ids.
+
 ## 3. Profiles
 
 ```ts
@@ -105,6 +115,7 @@ interface HarnessProfileSettings {
   sandbox?: 'none' | 'os'            // 'os' wraps the CLI in the OS sandbox when available
   allowUnsandboxedFull?: boolean
   workdir?: { mode: 'per-session' | 'per-run' | 'fixed'; path?: string }
+  cliTools?: 'none' | 'read' | 'all'  // the CLI's own tools (§5.6); default 'none' when bridged, else 'all'
   maxTurns?: number
   maxUsdPerRun?: number
   timeoutMs?: number                 // wall clock, default 30 min
@@ -167,7 +178,10 @@ interface HarnessDriverInput {
   profileDir: string                // the isolated config dir of the profile (the CLI may write here)
   runsDir?: string                  // where the pid file of the run goes; never inside profileDir
   configFiles: Array<{ path: string; content: string }>  // written into profileDir before the spawn
+  instructions?: string             // standing instructions for the CLI's system prompt (§5.5); only when the runtime has `systemPrompt`
+  homeWritable?: string[]           // folders under the home directory a sandboxed CLI may write: the session store of a host login (§6.2)
   settings: HarnessProfileSettings
+  mcp?: HarnessMcpBridge            // §5.6: the app's tools as an MCP server of this run; only when the runtime has `bridge`
   signal?: AbortSignal
 }
 interface HarnessRun {
@@ -298,19 +312,28 @@ harnessLanguageModel({
   onRun?: (record: HarnessRunRecord) => void | Promise<void>,
   runtime?: string,   // provider is `harness:<runtime>` (default `harness`)
   modelId?: string,   // default profileId
+  cliModel?: string,  // the CLI's model flag for every call; overrides the profile's `model`
   maxTranscriptChars?: number, // default 60 000
 }): LanguageModelV4
 ```
 
-- **The CLI is the agent.** It runs with its own tools in `cwd`; the `tools` of a call are ignored
-  with an `unsupported` warning (`feature: 'tools'`) and the model never emits tool-call parts.
-  Its tool use is shown as reasoning lines (`▸ Read notes.md`, `  ✗ Bash failed`).
-- **Prompt.** `system` messages and the conversation are rendered into the CLI's single prompt. With
-  a resume handle (`session.get()`, same `cwd`, same version pin) only the user content after the
-  last assistant message is sent; without one the prompt is the instructions plus a compact
+- **Tools.** `tools: 'bridge'` (default) hands the call's tools to the CLI as an MCP server (§5.6)
+  and the model emits their calls as ordinary tool-call parts. `tools: 'ignore'`, a runtime
+  without `capabilities.bridge` and a model without `sessionKey` ignore the tools with an
+  `unsupported` warning (`feature: 'tools'`, once) and the CLI runs with its own tools in `cwd`.
+  The CLI's own tool use is shown as reasoning lines (`▸ Read notes.md`, `  ✗ Bash failed`).
+- **Prompt.** `system` messages and the conversation are rendered into the CLI's single prompt. A
+  runtime with `capabilities.systemPrompt` (Claude Code: `--append-system-prompt`) takes the
+  instructions and the bridge note in its system prompt instead (`HarnessRunInput.instructions`),
+  so the persona outweighs the CLI's own defaults and holds for the whole run; the others get
+  `<instructions>` in the message. With a resume handle (`session.get()`, same `cwd`, same version
+  pin, same instructions: the handle keeps a fingerprint `sys`, a resumed CLI session would keep
+  its old persona) only the user content after the last assistant message is sent; without one the prompt is the instructions plus a compact
   transcript, cut from the oldest end to `maxTranscriptChars` (the last request is never cut). The
   handle is stored with `session.set` when the CLI reports its session, and dropped (`set(undefined)`)
-  after a failed resumed run. A handle of another folder or version pin is not resumed.
+  after a failed resumed run. A handle of another folder, version pin or instructions is not
+  resumed. A host that rewrites history (regenerate, edit) clears the handle itself: the CLI session
+  still holds the old answer.
 - **Stream.** `text` events become text parts, `reasoning` events reasoning parts. `finish`
   carries the summed usage (input, output, cache read and write) and
   `providerMetadata.eharness = { cost?, harness: { costUsd?, runtime, version, sessionId? } }`;
@@ -331,6 +354,50 @@ harnessLanguageModel({
 
 Compaction is the application's call: the CLI keeps its own context, so an agent on this model
 should run with `compaction: false`.
+
+### 5.6 Tool bridge
+
+With `tools: 'bridge'` (the default of `harnessLanguageModel`) the app's tools behave as for any
+model: same schemas, approvals, permissions, hooks, activity and data parts. Added options:
+`tools?: 'bridge' | 'ignore'`, `sessionKey?: string` (identifies the live run; required to bridge),
+`liveRuns?: HarnessLiveRuns` (default: one module registry; `createHarnessLiveRuns()` makes a
+private one; `closeAll()` kills what is parked) and `liveTtlMs?: number` (default 10 min).
+
+1. **Server.** The call's tools become an MCP server named `eh` (Streamable HTTP, JSON-RPC 2.0:
+   `initialize`, `ping`, `tools/list`, `tools/call`; notifications get `202`, `GET` gets `405`).
+   The runtime-neutral endpoint is `createMcpEndpoint` in `src/harness/mcp.ts`; the Node listener
+   (`src/harness/node/mcp-server.ts`) binds `127.0.0.1` on a random port, requires a per-run bearer
+   token (passed in the environment `EH_MCP_TOKEN`, never in argv), refuses any request with an
+   `Origin` header (DNS rebinding) and closes with the run. Tool names are sanitised and de-duplicated.
+2. **Suspend and resume.** A CLI call of a bridged tool becomes a `tool-call` part; calls arriving
+   within 50 ms form one step. The stream ends with finish reason `tool-calls` while the CLI process
+   stays alive, parked in the live-run registry under `profileId + sessionKey`. The next `doStream`
+   of that key finds the tool results in its messages by `toolCallId` and answers the pending
+   requests: text as text, images as MCP image content, a failed result (`error-*` outputs or text
+   starting `ERROR:`) as `isError`. The same process keeps streaming.
+3. **Starting over.** When the messages carry no result for the waiting calls (regenerate, edit,
+   a new turn), when the process died, when the TTL ran out or the call was aborted, the live run is
+   killed and the resume handle cleared; the next run starts from a transcript that renders the tool
+   calls and results as text. The timers of the driver (idle, wall) pause while a call waits (an
+   approval can take hours); only the TTL bounds a parked run. Limits: one live run per session key;
+   a parked run is lost with the process (the next turn starts from the transcript).
+4. **The CLI's own tools** (`cliTools`, profile setting): `'none'` (default when bridged), `'read'`
+   (read-only built-ins), `'all'` (default when not bridged). A bridged run replaces
+   Claude Code's `--safe-mode` (it also disables `--mcp-config`) by `--setting-sources ""`,
+   `--disable-slash-commands` and `--strict-mcp-config`. A warning is raised only when the profile
+   asked for a restriction the runtime cannot enforce.
+5. **Instructions** reach the CLI as before; a bridge note tells it that the app's tools are the MCP
+   server `eh` and that files live in the app, not on disk.
+
+| Runtime | Bridge | `cliTools` control | How |
+|---|---|---|---|
+| Claude Code | yes | yes | `--mcp-config` (type `http`, `Authorization: Bearer ${EH_MCP_TOKEN}`), `--strict-mcp-config`, `--tools=` / read-only list, `--allowedTools mcp__eh` ([MCP docs](https://code.claude.com/docs/en/mcp), [CLI reference](https://code.claude.com/docs/en/cli-reference)) |
+| Codex | yes | no | `-c mcp_servers.eh.url=…`, `bearer_token_env_var`, `default_tools_approval_mode="approve"` ([MCP docs](https://learn.chatgpt.com/docs/extend/mcp)); no flag removes the shell tool, so a bridged run is pinned to the read-only sandbox |
+| OpenCode | yes | yes | config `mcp.servers.eh` (remote, header `Bearer {env:EH_MCP_TOKEN}`) and a `permission` map through `OPENCODE_CONFIG_CONTENT` ([config schema](https://opencode.ai/config.json)) |
+| Antigravity | no | no | `agy mcp add` writes a persistent config; no per-run server is documented, so tools are ignored with the warning |
+
+Rejected: replaying the CLI's own tool calls as AI SDK tool calls (the CLI already executed them),
+one CLI process per step with the transcript as prompt (loses the CLI's session and cache).
 
 ## 6. Node module (`eharness/harness/node`)
 
@@ -428,7 +495,11 @@ binary (its first token, or the second after an interpreter such as `node`; neve
 (2) when the system reports it (`ps -o etime=`), it started within 10 s of `startedAt`. A sandbox
 wrapper is the recorded binary when it is an absolute path. `PATH` also holds the binary's dir and the dir of the
 running Node/Bun (for `#!/usr/bin/env node` shims). `sandbox: 'os'` reuses the wrapper of
-`eharness/shell` and fails the run when no OS sandbox exists. Stdout is read line by line (JSONL; a line over 16 MB is dropped); stderr is kept (last 8 KB,
+`eharness/shell` and fails the run when no OS sandbox exists; it may write the profile dir, the work
+folder and `homeWritable` (relative folders under the user's home, created when missing: for a host
+login, whose config dir is not redirected, the CLI's session store, e.g. `~/.claude/projects`;
+without it the CLI cannot save its session and every `--resume` fails with "No conversation found").
+Stdout is read line by line (JSONL; a line over 16 MB is dropped); stderr is kept (last 8 KB,
 redacted) for error messages. Config files are written without following symlinks: every path
 component below the profile dir is `lstat`-checked (a symlink fails the run), a file goes to a temp
 name and is renamed over the target, and an existing profile dir is restricted to 0700.

@@ -15,9 +15,11 @@ import type {
   HarnessDriver,
   HarnessDriverInput,
   HarnessEvent,
+  HarnessMcpEndpoint,
   HarnessRun,
   HarnessRunResult,
 } from '../types.ts'
+import { type HarnessMcpListener, startMcpListener } from './mcp-server.ts'
 import { spawnHarnessProcess, withHostHome } from './process.ts'
 import {
   antigravityProtocol,
@@ -42,6 +44,9 @@ export interface CliDriverOptions {
    */
   maxQueuedEvents?: number
 }
+
+/** Environment variable that carries the bearer token of a run's MCP bridge. */
+export const HARNESS_MCP_TOKEN_ENV = `EH_MCP_TOKEN`
 
 type FinishEvent = Extract<HarnessEvent, { type: 'finish' }>
 
@@ -72,7 +77,8 @@ export function createCliDriver(
   return {
     runtime: protocol.runtime,
     start(input: HarnessDriverInput): HarnessRun {
-      const env = withHostHome(input.env, input.settings.authMethod)
+      let env = withHostHome(input.env, input.settings.authMethod)
+      let listener: HarnessMcpListener | undefined
       const secretEnv: Record<string, string> = { ...env }
       if (input.settings.apiKey !== undefined) secretEnv.SETTINGS_API_KEY = input.settings.apiKey
       if (input.settings.oauthToken !== undefined) {
@@ -157,6 +163,13 @@ export function createCliDriver(
       let idleTimer: ReturnType<typeof setTimeout> | undefined
       const expire = (kind: 'wall' | 'idle'): void => {
         if (finished || timedOut !== undefined) return
+        // the CLI waits for a tool result of the app (an approval can take hours): not idle
+        if ((input.mcp?.pending() ?? 0) > 0) {
+          const again = setTimeout(() => expire(kind), 1000)
+          if (kind === 'wall') wallTimer = again
+          else idleTimer = again
+          return
+        }
         timedOut = kind
         void proc?.kill()
       }
@@ -215,7 +228,23 @@ export function createCliDriver(
             let args: string[]
             let stdin: string | undefined
             try {
-              args = protocol.args(input)
+              let endpoint: HarnessMcpEndpoint | undefined
+              if (input.mcp !== undefined) {
+                listener = await startMcpListener(input.mcp.handle)
+                endpoint = {
+                  name: input.mcp.name,
+                  url: listener.url,
+                  tokenEnv: HARNESS_MCP_TOKEN_ENV,
+                  tools: input.mcp.tools,
+                }
+                env = {
+                  ...env,
+                  [HARNESS_MCP_TOKEN_ENV]: listener.token,
+                  ...(protocol.mcpEnv?.(input, endpoint) ?? {}),
+                }
+                secretEnv[HARNESS_MCP_TOKEN_ENV] = listener.token
+              }
+              args = protocol.args(input, endpoint)
               stdin = protocol.stdin?.(input)
             } catch (error) {
               spawnError = `Invalid run options: ${errorText(error)}`
@@ -232,6 +261,9 @@ export function createCliDriver(
                   ? {}
                   : { runsDir: input.runsDir, runId: randomUUID() }),
                 configFiles: input.configFiles,
+                ...(input.homeWritable === undefined || input.homeWritable.length === 0
+                  ? {}
+                  : { homeWritable: input.homeWritable }),
                 sandbox: input.settings.sandbox,
                 ...(stdin === undefined ? {} : { stdin }),
                 ...(options.graceMs === undefined ? {} : { graceMs: options.graceMs }),
@@ -273,6 +305,7 @@ export function createCliDriver(
         } finally {
           if (wallTimer !== undefined) clearTimeout(wallTimer)
           if (idleTimer !== undefined) clearTimeout(idleTimer)
+          await listener?.close().catch(() => undefined)
         }
         let endFinish: FinishEvent | undefined
         try {

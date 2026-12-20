@@ -52,6 +52,13 @@ export type HarnessProfileSettings = {
   personal?: boolean
   /** Principal that owns a personal profile. */
   ownerId?: string
+  /**
+   * Which of the CLI's own tools a run may use: `none` (only the bridged app tools), `read`
+   * (file reading and search) or `all`. Default `none` for a run that bridges the app's tools and
+   * `all` otherwise (spec 37 §5.6). Runtimes that cannot restrict their tools report
+   * `capabilities.cliTools: false`.
+   */
+  cliTools?: 'none' | 'read' | 'all'
   /** Validated: never overrides flags the driver sets (`reservedFlags` of the runtime). */
   extraArgs?: string[]
 }
@@ -102,8 +109,26 @@ export interface HarnessRuntimeDefinition {
   }
   /** Authentication methods the CLI supports. */
   authMethods: HarnessAuthMethod[]
+  /**
+   * Models the CLI documents for its model flag, for a picker. Not exhaustive: a custom value is
+   * always allowed. Empty or absent: the CLI decides.
+   */
+  models?: Array<{ id: string; label: string }>
+  /** The model a new profile gets when the CLI has no usable default (OpenCode). */
+  defaultModel?: string
   /** What the CLI can do: resume a session, report cost, limit turns or budget. */
-  capabilities: { resume: boolean; costUsd: boolean; maxTurns: boolean; budgetFlag: boolean }
+  capabilities: {
+    resume: boolean
+    costUsd: boolean
+    maxTurns: boolean
+    budgetFlag: boolean
+    /** The CLI can take a per-run MCP server: the app's tools can be bridged to it (§5.6). */
+    bridge?: boolean
+    /** The CLI's own tools can be switched off or reduced to read-only (`cliTools`, §5.6). */
+    cliTools?: boolean
+    /** The CLI takes standing instructions in its system prompt (`HarnessRunInput.instructions`). */
+    systemPrompt?: boolean
+  }
   /**
    * Flags `extraArgs` may not contain (`--flag` and `--flag=value` both match). The drivers set
    * these from the profile; an extra argument must not widen what the profile allows.
@@ -116,6 +141,12 @@ export interface HarnessRuntimeDefinition {
   ): Record<string, string>
   /** Files written into the profile dir before a run (settings.json, config.toml). Pure. */
   configFiles(settings: HarnessProfileSettings): HarnessConfigFile[]
+  /**
+   * Folders under the user's home the CLI must write when it uses the host's own login (no
+   * isolated config dir): its session store, so `resume` works inside the OS sandbox. Relative
+   * to the home directory, narrow on purpose (never the whole config dir). Pure.
+   */
+  homeWritable?(settings: HarnessProfileSettings): string[]
   /**
    * Problems of the settings that only this runtime knows (for example a required `model`), one
    * sentence each without a trailing period. Checked when a profile is stored. Pure.
@@ -140,6 +171,12 @@ export interface PutHarnessProfile {
   settings: Record<string, unknown>
 }
 
+/** A model a runtime documents for its model flag. */
+export interface HarnessModelOption {
+  id: string
+  label: string
+}
+
 /** One runtime as `describe()` reports it. */
 export interface HarnessRuntimeInfo {
   id: HarnessRuntimeId
@@ -147,6 +184,8 @@ export interface HarnessRuntimeInfo {
   package: HarnessRuntimeDefinition['package']
   authMethods: HarnessAuthMethod[]
   capabilities: HarnessRuntimeDefinition['capabilities']
+  models: HarnessModelOption[]
+  defaultModel?: string
 }
 
 /**
@@ -173,9 +212,45 @@ export interface HarnessInstallRegistry {
   binary(runtime: string, version: string): Promise<string | undefined>
 }
 
+/**
+ * App tools offered to a run as an MCP server named `name` (spec 37 §5.6). The model layer builds
+ * it (runtime-neutral); the Node driver serves `handle` on a loopback listener for the run.
+ */
+export interface HarnessMcpBridge {
+  /** Server name; tools are seen by the CLI as `<name>` tools (`mcp__eh__write_file`). */
+  name: string
+  /** MCP tool names the server lists. */
+  tools: string[]
+  /** The MCP endpoint (Streamable HTTP, POST only): a request in, the response out. */
+  handle(request: Request): Promise<Response>
+  /** Tool calls the CLI is waiting on; the run's idle and wall timers wait while it is above 0. */
+  pending(): number
+}
+
+/** What a protocol needs to point a CLI at the bridge of a run (built by the Node driver). */
+export interface HarnessMcpEndpoint {
+  name: string
+  /** `http://127.0.0.1:<port>/mcp` */
+  url: string
+  /** Name of the environment variable that carries the run's bearer token (never in argv). */
+  tokenEnv: string
+  /** MCP tool names the server lists. */
+  tools: string[]
+}
+
 /** Input of {@link HarnessManager.run}. */
 export interface HarnessRunInput {
   prompt: string
+  /**
+   * Standing instructions (persona, rules) for runtimes with `capabilities.systemPrompt`: they go
+   * in the CLI's system prompt instead of the first message, so they outweigh the CLI's own
+   * defaults and hold for the whole run. Ignored by other runtimes (put them in `prompt`).
+   */
+  instructions?: string
+  /** App tools offered to the CLI as an MCP server (needs `capabilities.bridge`). */
+  mcp?: HarnessMcpBridge
+  /** Model for this run; overrides the profile's `model` (validated like it). */
+  model?: string
   resumeId?: string
   cwd: string
   signal?: AbortSignal
@@ -236,8 +311,14 @@ export interface HarnessDriverInput {
    * Without it no pid file is written.
    */
   runsDir?: string
+  /** App tools offered to the CLI as an MCP server; the driver serves it for the run. */
+  mcp?: HarnessMcpBridge
+  /** Standing instructions for the CLI's system prompt (`HarnessRunInput.instructions`). */
+  instructions?: string
   /** Written into `profileDir` by the driver before it spawns. */
   configFiles: HarnessConfigFile[]
+  /** Folders under the home directory the sandboxed CLI may write (`homeWritable` of the runtime). */
+  homeWritable?: string[]
   settings: HarnessProfileSettings
   signal?: AbortSignal
 }

@@ -258,11 +258,14 @@ agent's `model`.
 | `onRun?` | After each run. A throw is ignored. |
 | `runtime?` | The provider is `harness:<runtime>`. Default `harness`. |
 | `modelId?` | Default `profileId`. |
+| `tools?` | `'bridge'` (default) serves the call's tools to the CLI as an MCP server; `'ignore'` leaves the CLI with its own tools. |
+| `sessionKey?` | Identifies the live run that waits for tool results. Required to bridge. |
+| `liveRuns?`, `liveTtlMs?` | The registry of parked runs (`createHarnessLiveRuns()`) and how long one may wait. Default 10 minutes. |
 | `maxTranscriptChars?` | Largest transcript sent to a new CLI session. Default 60 000. |
 
 How it behaves:
 
-- **The CLI is the agent.** It runs with its own tools in `cwd`. The `tools` of a call are ignored with an `unsupported` warning, and the model never emits tool-call parts. Its tool use shows as reasoning lines such as `▸ Read notes.md`.
+- **Tools.** With `tools: 'bridge'` the call's tools become an MCP server of the run and the model emits their calls as tool-call parts; the CLI process waits between steps. With `'ignore'`, or on a runtime without a bridge, the tools are ignored with an `unsupported` warning and the CLI runs with its own tools, shown as reasoning lines such as `▸ Read notes.md`. See the tool bridge in the agent runtimes guide.
 - **Prompt.** With a resume handle, only the user content after the last assistant message is sent. Without one, the prompt is the instructions plus a compact transcript, cut from the oldest end.
 - **Stream.** `text` events become text parts and `reasoning` events become reasoning parts. `finish` carries the summed usage and `providerMetadata.eharness.cost`, so the turn is priced with the CLI's own number.
 - **Errors.** A failed run, a disabled or missing profile, or a CLI that cannot start ends the stream with an `error` part and a `finish`. It never hangs.

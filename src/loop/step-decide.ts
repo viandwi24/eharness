@@ -10,7 +10,7 @@ import { checkNative, missingToolError, type OutputCheck, outputRetryText } from
 import { armExternals } from '../registry/external.ts'
 import { toolTraits } from '../registry/risk.ts'
 import { describeErrorWithCode } from '../stream/describe-error.ts'
-import { describeStuck, type StuckReason } from './progress.ts'
+import { describeStuck, recoveryReminder, type StuckReason } from './progress.ts'
 import type { LoopResult, StepRun, StepsCtx } from './step-ctx.ts'
 import { responseText } from './step-events.ts'
 import {
@@ -71,6 +71,9 @@ export async function decideNext(
   if (response !== undefined) {
     const found = st.progress.observe(response)
     if (found !== undefined && st.input.progress !== false) stuck = found
+  }
+  if (response !== undefined && st.input.toolErrorRecovery !== false && !st.wrapping) {
+    st.recovery = recoveryReminder(response, st.failures)
   }
   const decide = (): StopReason | undefined =>
     decideStop({

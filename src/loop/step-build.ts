@@ -30,6 +30,8 @@ export async function buildStep(st: StepsCtx): Promise<StepRequest | LoopResult>
   const reminders: string[] = []
   if (st.nudge !== undefined) reminders.push(st.nudge)
   st.nudge = undefined
+  if (st.recovery !== undefined) reminders.push(st.recovery)
+  st.recovery = undefined
   if (st.wrapping) {
     reminders.push(MAX_STEPS_WRAP_UP)
     toolChoice = 'none'

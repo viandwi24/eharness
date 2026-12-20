@@ -113,6 +113,19 @@ export const harnessProfileSchema: z.ZodObject = z
           optionLabels: { 'read-only': 'Read only', edit: 'Edit files', full: 'Full access' },
         }),
       }),
+    cliTools: z
+      .enum(['none', 'read', 'all'])
+      .optional()
+      .meta({
+        title: "The CLI's own tools",
+        description:
+          "Which built-in tools of the CLI a run may use. Default: none when the app's tools are bridged in (they replace them), all otherwise.",
+        ...ehMeta({
+          group: 'advanced',
+          widget: 'radio',
+          optionLabels: { none: 'None', read: 'Read only', all: 'All' },
+        }),
+      }),
     sandbox: z
       .enum(['none', 'os'])
       .default('none')

@@ -104,6 +104,12 @@ export interface LoopConfig {
   maxIdleContinues?: number
   /** Stuck detection (spec 05 §3.2). `false` disables it. */
   progress?: ProgressConfig | false
+  /**
+   * Default true — after a step with a failed tool result, the next step gets a short reminder
+   * that names the failed tool and its error and asks the model to change the input or take the
+   * missing step before it calls the tool again (spec 05 §3.2.1).
+   */
+  toolErrorRecovery?: boolean
   /** Default true — upsert the assistant message after every step. */
   persistEachStep?: boolean
 }

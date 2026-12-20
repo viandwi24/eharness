@@ -5,7 +5,7 @@
  */
 
 import { HarnessError } from '../../../index.ts'
-import { OPENCODE_RESERVED } from '../../runtimes.ts'
+import { OPENCODE_RESERVED, opencodeCliToolsPermission } from '../../runtimes.ts'
 import type { HarnessEvent } from '../../types.ts'
 import {
   buildUsage,
@@ -181,6 +181,24 @@ function authNames(stdout: string): string[] {
 export function opencodeProtocol(): HarnessProtocol {
   return {
     runtime: 'opencode',
+    mcpEnv(input, mcp) {
+      const config = {
+        mcp: {
+          servers: {
+            [mcp.name]: {
+              type: 'remote',
+              url: mcp.url,
+              headers: { Authorization: `Bearer {env:${mcp.tokenEnv}}` },
+              oauth: false,
+              // an approval of the app can take hours
+              timeout: { execution: 86_400_000 },
+            },
+          },
+        },
+        permission: opencodeCliToolsPermission(input.settings.cliTools, mcp.name),
+      }
+      return { OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }
+    },
     args(input) {
       const s = input.settings
       if (s.model === undefined || s.model === '') {

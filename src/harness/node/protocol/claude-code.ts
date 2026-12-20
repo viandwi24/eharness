@@ -6,7 +6,7 @@
 
 import { addHarnessUsage } from '../../events.ts'
 import { CLAUDE_RESERVED } from '../../runtimes.ts'
-import type { HarnessEvent } from '../../types.ts'
+import type { HarnessEvent, HarnessMcpEndpoint } from '../../types.ts'
 import {
   buildUsage,
   checkExtraArgs,
@@ -237,7 +237,16 @@ function createClaudeParser(): HarnessLineParser {
             ? 'budget'
             : 'error'
         const status = num(r.api_error_status)
-        const message = text ?? 'Claude Code reported an error.'
+        const errors = Array.isArray(r.errors)
+          ? r.errors.filter((e): e is string => typeof e === 'string' && e !== '').join(' ')
+          : ''
+        const why = [str(r.subtype), str(r.terminal_reason)].filter(
+          (x) => x !== undefined && x !== '',
+        )
+        const message =
+          text !== undefined && text !== ''
+            ? text
+            : `Claude Code reported an error${why.length === 0 ? '' : ` (${why.join(', ')})`}${errors === '' ? '.' : `: ${errors}`}`
         out.push({
           type: 'finish',
           reason,
@@ -258,34 +267,69 @@ function createClaudeParser(): HarnessLineParser {
 export function claudeCodeProtocol(): HarnessProtocol {
   return {
     runtime: 'claude-code',
-    args(input) {
+    args(input, mcp?: HarnessMcpEndpoint) {
       const s = input.settings
       const args = [
         '-p',
         '--output-format=stream-json',
         '--verbose',
         '--include-partial-messages',
-        // no CLAUDE.md, user hooks, plugins, skills or MCP of the host in a worker run
-        '--safe-mode',
         // nothing that would prompt waits for a person: it is denied
         '--permission-prompts=none',
       ]
+      if (mcp === undefined) {
+        // no CLAUDE.md, user hooks, plugins, skills or MCP of the host in a worker run
+        args.push('--safe-mode')
+      } else {
+        // `--safe-mode` also switches off `--mcp-config` (verified on 2.1.353): the same isolation
+        // by hand. Only the bridge's MCP server is loaded; no settings file, skill or command.
+        args.push(
+          '--setting-sources',
+          '',
+          '--disable-slash-commands',
+          '--strict-mcp-config',
+          `--mcp-config=${JSON.stringify({
+            mcpServers: {
+              [mcp.name]: {
+                type: 'http',
+                url: mcp.url,
+                headers: { Authorization: `Bearer \${${mcp.tokenEnv}}` },
+              },
+            },
+          })}`,
+        )
+      }
       if (input.resumeId !== undefined && input.resumeId !== '') {
         args.push(`--resume=${input.resumeId}`)
+      }
+      if (input.instructions !== undefined && input.instructions !== '') {
+        args.push(`--append-system-prompt=${input.instructions}`)
       }
       if (s.model !== undefined && s.model !== '') args.push(`--model=${s.model}`)
       if (s.maxUsdPerRun !== undefined) args.push(`--max-budget-usd=${s.maxUsdPerRun}`)
       if (s.maxTurns !== undefined) args.push(`--max-turns=${s.maxTurns}`)
+      // the CLI's own tools: `cliTools` (default all), narrowed by a read-only permission mode
+      const builtin =
+        s.cliTools === 'none'
+          ? ''
+          : s.cliTools === 'read' || s.permissionMode === 'read-only'
+            ? READ_ONLY_TOOLS
+            : undefined
+      const allowed: string[] = []
+      if (builtin !== undefined) args.push(`--tools=${builtin}`)
+      if (builtin !== undefined && builtin !== '') allowed.push(builtin)
+      // the app's tools are governed by the app (approvals, permissions): always allowed here
+      if (mcp !== undefined) allowed.push(`mcp__${mcp.name}`)
       if (s.permissionMode === 'read-only') {
-        args.push(
-          '--permission-mode=dontAsk',
-          `--tools=${READ_ONLY_TOOLS}`,
-          `--allowedTools=${READ_ONLY_TOOLS}`,
-        )
-      } else if (s.permissionMode === 'edit') {
-        args.push('--permission-mode=acceptEdits')
+        args.push('--permission-mode=dontAsk')
+        if (allowed.length > 0) args.push(`--allowedTools=${allowed.join(',')}`)
       } else {
-        args.push('--permission-mode=bypassPermissions')
+        args.push(
+          s.permissionMode === 'edit'
+            ? '--permission-mode=acceptEdits'
+            : '--permission-mode=bypassPermissions',
+        )
+        if (mcp !== undefined) args.push(`--allowedTools=mcp__${mcp.name}`)
       }
       args.push(...checkExtraArgs(s.extraArgs, CLAUDE_RESERVED))
       return args

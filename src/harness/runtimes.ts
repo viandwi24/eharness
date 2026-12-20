@@ -221,6 +221,37 @@ const OPENCODE_PERMISSION: Record<HarnessPermissionMode, Record<string, string>>
   full: { edit: 'allow', bash: 'allow', webfetch: 'allow' },
 }
 
+/**
+ * `permission` of a run that narrows OpenCode's own tools (`cliTools`) and lets the bridged app
+ * tools (`<server>_*`) through. Merged over the profile's map by `OPENCODE_CONFIG_CONTENT`.
+ */
+export function opencodeCliToolsPermission(
+  cliTools: 'none' | 'read' | 'all' | undefined,
+  server: string,
+): Record<string, string> {
+  const bridged = { [`${server}_*`]: 'allow' }
+  if (cliTools === 'all' || cliTools === undefined) return bridged
+  const off = 'deny'
+  const read = cliTools === 'read' ? 'allow' : off
+  return {
+    ...OPENCODE_NO_CODE_MODE,
+    edit: off,
+    bash: off,
+    task: off,
+    lsp: off,
+    skill: off,
+    todowrite: off,
+    question: off,
+    read,
+    glob: read,
+    grep: read,
+    list: read,
+    webfetch: read,
+    websearch: read,
+    ...bridged,
+  }
+}
+
 function opencodeConfig(s: HarnessProfileSettings): string {
   const config: Record<string, unknown> = {
     $schema: 'https://opencode.ai/config.json',
@@ -301,6 +332,8 @@ function opencodeProblems(s: HarnessProfileSettings): string[] {
 
 /** Flags `extraArgs` of a Claude Code profile may not contain. */
 export const CLAUDE_RESERVED: string[] = [
+  '--append-system-prompt',
+  '--system-prompt',
   '-p',
   '--print',
   '--output-format',
@@ -441,9 +474,27 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       label: 'Claude Code',
       package: { npm: '@anthropic-ai/claude-code', binary: 'claude', installer: 'npm' },
       authMethods: ['api-key', 'oauth-token', 'cli-login', 'system'],
-      capabilities: { resume: true, costUsd: true, maxTurns: true, budgetFlag: true },
+      models: [
+        { id: 'opus', label: 'Opus (most capable)' },
+        { id: 'sonnet', label: 'Sonnet (balanced)' },
+        { id: 'haiku', label: 'Haiku (fastest)' },
+        { id: 'opusplan', label: 'Opus plans, Sonnet writes' },
+        { id: 'sonnet[1m]', label: 'Sonnet, 1M context' },
+      ],
+      capabilities: {
+        resume: true,
+        costUsd: true,
+        maxTurns: true,
+        budgetFlag: true,
+        bridge: true,
+        cliTools: true,
+        systemPrompt: true,
+      },
       reservedFlags: CLAUDE_RESERVED,
       env: claudeCodeEnv,
+      // the host's login keeps its sessions in ~/.claude/projects: without it a sandboxed run
+      // cannot be resumed ("No conversation found") and every follow-up starts over
+      homeWritable: (s) => (usesOwnDir(s) ? [] : ['.claude/projects']),
       validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s)
@@ -464,9 +515,25 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       label: 'Codex',
       package: { npm: '@openai/codex', binary: 'codex', installer: 'npm' },
       authMethods: ['api-key', 'cli-login', 'system'],
-      capabilities: { resume: true, costUsd: false, maxTurns: false, budgetFlag: false },
+      models: [
+        { id: 'gpt-5.5', label: 'GPT-5.5 (recommended)' },
+        { id: 'gpt-5.4', label: 'GPT-5.4' },
+        { id: 'gpt-5.4-mini', label: 'GPT-5.4 mini (fast)' },
+        { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+        { id: 'gpt-5.2', label: 'GPT-5.2' },
+      ],
+      // no flag removes Codex's shell tool: a bridged run only pins the sandbox to read-only
+      capabilities: {
+        resume: true,
+        costUsd: false,
+        maxTurns: false,
+        budgetFlag: false,
+        bridge: true,
+        cliTools: false,
+      },
       reservedFlags: CODEX_RESERVED,
       env: codexEnv,
+      homeWritable: (s) => (usesOwnDir(s) ? [] : ['.codex/sessions']),
       validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s) ? [{ path: 'codex/config.toml', content: CODEX_CONFIG }] : [],
@@ -477,7 +544,25 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       // no official versioned download or npm package exists (1.5.31): the host binary only
       package: { binary: 'agy', installer: 'system-only' },
       authMethods: ['api-key', 'cli-login', 'system'],
-      capabilities: { resume: true, costUsd: false, maxTurns: false, budgetFlag: false },
+      // `agy models` lists these ids (1.5.32)
+      models: [
+        { id: 'gemini-helium-high', label: 'Gemini Helium (high)' },
+        { id: 'gemini-helium-medium', label: 'Gemini Helium (medium)' },
+        { id: 'gemini-helium-low', label: 'Gemini Helium (low)' },
+        { id: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (high)' },
+        { id: 'gemini-4-hydrogen-medium', label: 'Gemini Hydrogen (medium)' },
+        { id: 'gemini-4-hydrogen-low', label: 'Gemini Hydrogen (low)' },
+      ],
+      // `agy mcp add` only writes a persistent server list: no per-run MCP server (unverified for
+      // `--settings`), so the app's tools are not bridged
+      capabilities: {
+        resume: true,
+        costUsd: false,
+        maxTurns: false,
+        budgetFlag: false,
+        bridge: false,
+        cliTools: false,
+      },
       reservedFlags: ANTIGRAVITY_RESERVED,
       env: antigravityEnv,
       configFiles: () => [],
@@ -497,7 +582,23 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
         },
       },
       authMethods: ['api-key', 'cli-login', 'system'],
-      capabilities: { resume: true, costUsd: true, maxTurns: false, budgetFlag: false },
+      // the CLI needs a `provider/model`; the free `opencode/` one works without a key
+      defaultModel: 'opencode/big-pickle',
+      models: [
+        { id: 'opencode/big-pickle', label: 'Big Pickle (free)' },
+        { id: 'anthropic/claude-sonnet-4-5', label: 'Anthropic Claude Sonnet' },
+        { id: 'openai/gpt-5', label: 'OpenAI GPT-5' },
+        { id: 'google/gemini-2.5-pro', label: 'Google Gemini 2.5 Pro' },
+        { id: 'openrouter/openai/gpt-4o-mini', label: 'OpenRouter GPT-4o mini' },
+      ],
+      capabilities: {
+        resume: true,
+        costUsd: true,
+        maxTurns: false,
+        budgetFlag: false,
+        bridge: true,
+        cliTools: true,
+      },
       reservedFlags: OPENCODE_RESERVED,
       env: opencodeEnv,
       // also for `system`: the permission map is the profile's, the login stays the host's

@@ -184,6 +184,25 @@ describe('claude-code parser', () => {
     }
   })
 
+  test('an error result without text names the subtype, the reason and the CLI errors', () => {
+    const line = JSON.stringify({
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      session_id: 's',
+      errors: ['No conversation found with session ID: abc'],
+    })
+    const [finish] = finishes(parse(p, [line]))
+    expect(finish).toMatchObject({ type: 'finish', reason: 'error' })
+    if (finish?.type === 'finish') {
+      expect(finish.message).toBe(
+        'Claude Code reported an error (error_during_execution): No conversation found with session ID: abc',
+      )
+    }
+    const bare = finishes(parse(p, [JSON.stringify({ type: 'result', is_error: true })]))
+    expect(bare[0]).toMatchObject({ message: 'Claude Code reported an error.' })
+  })
+
   test('budget and max-turns results map to their reasons', () => {
     const result = (subtype: string): string =>
       JSON.stringify({
@@ -244,6 +263,15 @@ describe('claude-code args', () => {
     expect(args).toContain('--model=sonnet')
     expect(args).toContain('--max-budget-usd=1.5')
     expect(args).toContain('--max-turns=7')
+  })
+  test('instructions go in the system prompt, not in the prompt; extraArgs cannot replace them', () => {
+    const args = p.args(input({ instructions: 'You are Nova. Reply in the language of the user.' }))
+    expect(args).toContain(
+      '--append-system-prompt=You are Nova. Reply in the language of the user.',
+    )
+    expect(p.args(input({}))).not.toContainEqual(expect.stringContaining('--append-system-prompt'))
+    expect(() => p.args(input({}, { extraArgs: ['--system-prompt=evil'] }))).toThrow()
+    expect(() => p.args(input({}, { extraArgs: ['--append-system-prompt', 'x'] }))).toThrow()
   })
   test('the prompt goes to stdin, secrets nowhere in argv', () => {
     const i = input({ prompt: '--dangerously-skip-permissions please' })
@@ -833,5 +861,86 @@ describe('extraArgs shapes in every protocol', () => {
         /extraArgs/,
       )
     }
+  })
+})
+
+describe('bridge arguments (spec 37 §5.6)', () => {
+  const mcp = {
+    name: 'eh',
+    url: 'http://127.0.0.1:4555/mcp',
+    tokenEnv: 'EH_MCP_TOKEN',
+    tools: ['write_file'],
+  }
+
+  test('claude-code: strict MCP config, hand-made isolation, no token in argv, no own tools', () => {
+    const args = claudeCodeProtocol().args(input({}, { cliTools: 'none' }), mcp)
+    expect(args).not.toContain('--safe-mode')
+    expect(args).toContain('--strict-mcp-config')
+    expect(args).toContain('--disable-slash-commands')
+    expect(args[args.indexOf('--setting-sources') + 1]).toBe('')
+    expect(args).toContain('--tools=')
+    expect(args).toContain('--allowedTools=mcp__eh')
+    expect(args).toContain('--permission-mode=dontAsk')
+    const config = JSON.parse(
+      (args.find((a) => a.startsWith('--mcp-config=')) as string).slice('--mcp-config='.length),
+    )
+    expect(config).toEqual({
+      mcpServers: {
+        eh: {
+          type: 'http',
+          url: mcp.url,
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: the CLI expands the variable
+          headers: { Authorization: 'Bearer ${EH_MCP_TOKEN}' },
+        },
+      },
+    })
+  })
+
+  test('claude-code cliTools: read keeps the read tools next to the bridge, all adds no --tools', () => {
+    const read = claudeCodeProtocol().args(input({}, { cliTools: 'read' }), mcp)
+    expect(read).toContain('--tools=Read,Glob,Grep,WebFetch,WebSearch')
+    expect(read).toContain('--allowedTools=Read,Glob,Grep,WebFetch,WebSearch,mcp__eh')
+    const all = claudeCodeProtocol().args(
+      input({}, { cliTools: 'all', permissionMode: 'edit' }),
+      mcp,
+    )
+    expect(all.some((a) => a.startsWith('--tools'))).toBe(false)
+    expect(all).toContain('--permission-mode=acceptEdits')
+    expect(all).toContain('--allowedTools=mcp__eh')
+    // without a bridge nothing changes
+    expect(claudeCodeProtocol().args(input())).toContain('--safe-mode')
+  })
+
+  test('codex: the server through -c overrides, token by variable name, read-only sandbox', () => {
+    const args = codexProtocol().args(input({}, { cliTools: 'none', permissionMode: 'edit' }), mcp)
+    expect(args).toContain('mcp_servers.eh.url="http://127.0.0.1:4555/mcp"')
+    expect(args).toContain('mcp_servers.eh.bearer_token_env_var="EH_MCP_TOKEN"')
+    expect(args).toContain('mcp_servers.eh.default_tools_approval_mode="approve"')
+    expect(args[args.indexOf('-s') + 1]).toBe('read-only')
+    const open = codexProtocol().args(input({}, { cliTools: 'all', permissionMode: 'edit' }), mcp)
+    expect(open[open.indexOf('-s') + 1]).toBe('workspace-write')
+  })
+
+  test('opencode: inline config with the remote server and the permission map', () => {
+    const mcpEnv = opencodeProtocol().mcpEnv as NonNullable<HarnessProtocol['mcpEnv']>
+    const env = mcpEnv(input({}, { model: 'opencode/big-pickle', cliTools: 'none' }), mcp)
+    const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT as string)
+    expect(config.mcp.servers.eh).toMatchObject({
+      type: 'remote',
+      url: mcp.url,
+      headers: { Authorization: 'Bearer {env:EH_MCP_TOKEN}' },
+      oauth: false,
+    })
+    expect(config.permission).toMatchObject({
+      bash: 'deny',
+      edit: 'deny',
+      read: 'deny',
+      'eh_*': 'allow',
+    })
+    const read = JSON.parse(
+      mcpEnv(input({}, { model: 'opencode/big-pickle', cliTools: 'read' }), mcp)
+        .OPENCODE_CONFIG_CONTENT as string,
+    )
+    expect(read.permission).toMatchObject({ bash: 'deny', read: 'allow', grep: 'allow' })
   })
 })

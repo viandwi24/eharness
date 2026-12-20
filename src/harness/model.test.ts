@@ -32,17 +32,21 @@ const script = (answer: string): HarnessEvent[] => [
   { type: 'finish', reason: 'stop' },
 ]
 
-async function setup(driverOptions: Parameters<typeof fakeHarnessDriver>[0], enabled = true) {
+async function setup(
+  driverOptions: Parameters<typeof fakeHarnessDriver>[0],
+  enabled = true,
+  runtime: 'claude-code' | 'codex' = 'claude-code',
+) {
   const driver = fakeHarnessDriver(driverOptions)
   const manager = createHarnessManager({
     store: inMemoryProfileStore(),
-    drivers: { 'claude-code': driver },
-    installs: fakeInstallRegistry({ 'claude-code': { '2.1.339': '/bin/claude' } }),
+    drivers: { [runtime]: driver },
+    installs: fakeInstallRegistry({ [runtime]: { '2.1.339': '/bin/claude' } }),
     profileDir: (id) => `/profiles/${id}`,
   })
   await manager.put({
     id: 'cc',
-    runtime: 'claude-code',
+    runtime,
     enabled,
     settings: { version: '2.1.339', authMethod: 'api-key', apiKey: KEY },
   })
@@ -110,8 +114,9 @@ describe('harnessLanguageModel', () => {
     })
     const first = driver.inputs[0]
     expect(first?.resumeId).toBeUndefined()
-    expect(first?.prompt).toContain('<instructions>')
-    expect(first?.prompt).toContain('Be brief.')
+    // Claude Code takes the instructions in its system prompt, not in the message
+    expect(first?.instructions).toContain('Be brief.')
+    expect(first?.prompt).not.toContain('<instructions>')
     expect(first?.prompt).toContain('first answer')
     expect(first?.prompt).toContain('second question')
     await generateText({
@@ -128,6 +133,41 @@ describe('harnessLanguageModel', () => {
     const second = driver.inputs[1]
     expect(second?.resumeId).toBe('ext-1')
     expect(second?.prompt).toBe('third question')
+  })
+
+  test('a runtime without a system prompt flag gets the instructions in the first message', async () => {
+    const { manager, session, driver } = await setup({ script: () => script('ok') }, true, 'codex')
+    const model = harnessLanguageModel({ manager, profileId: 'cc', cwd: '/w', session })
+    await generateText({ model, instructions: 'Be brief.', prompt: 'hi' })
+    expect(driver.inputs[0]?.instructions).toBeUndefined()
+    expect(driver.inputs[0]?.prompt).toContain('<instructions>')
+    expect(driver.inputs[0]?.prompt).toContain('Be brief.')
+  })
+
+  test('changed instructions start a new CLI session from the transcript, same ones resume', async () => {
+    const { manager, session, driver } = await setup({ script: () => script('ok') })
+    const model = harnessLanguageModel({ manager, profileId: 'cc', cwd: '/w', session })
+    const history = [
+      { role: 'user' as const, content: 'one' },
+      { role: 'assistant' as const, content: 'uno' },
+      { role: 'user' as const, content: 'two' },
+    ]
+    await generateText({ model, instructions: 'Be brief.', messages: history.slice(0, 1) })
+    await generateText({ model, instructions: 'Be brief.', messages: history })
+    expect(driver.inputs[1]?.resumeId).toBe('ext-1')
+    await generateText({
+      model,
+      instructions: 'Be brief. Answer in French.',
+      messages: [
+        ...history,
+        { role: 'assistant', content: 'deux' },
+        { role: 'user', content: 'three' },
+      ],
+    })
+    // the persona changed: a resumed session would keep the old one
+    expect(driver.inputs[2]?.resumeId).toBeUndefined()
+    expect(driver.inputs[2]?.instructions).toContain('French')
+    expect(driver.inputs[2]?.prompt).toContain('uno')
   })
 
   test('a handle of another folder or version is not resumed', async () => {

@@ -8,6 +8,7 @@
  */
 import type { ModelMessage } from 'ai'
 import type { ProgressConfig } from '../agent/types.ts'
+import { TOOL_FAILED_AGAIN, TOOL_FAILED_REMINDER } from '../messages/texts.ts'
 
 /** Defaults of {@link ProgressConfig}. */
 export const DEFAULT_PROGRESS = {
@@ -161,4 +162,59 @@ export function describeStuck(stuck: StuckReason): string {
     return `'${stuck.toolName}' failed ${stuck.count} times in a row (it may be unavailable or misconfigured)`
   }
   return `the last ${stuck.count} steps' tool calls all failed`
+}
+
+const ERROR_LINE_CHARS = 300
+
+function errorLine(output: { type?: string; value?: unknown } | undefined): string {
+  const value = output?.value
+  const text = typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
+  const first =
+    text
+      .replace(/^\s*ERROR:\s*/, '')
+      .split('\n')
+      .find((l) => l.trim() !== '') ?? ''
+  // never echo a list of tool names back (the SDK's unknown-tool error carries one)
+  const line = first.replace(/\s*Available tools:.*$/i, '').trim()
+  return line.length > ERROR_LINE_CHARS ? `${line.slice(0, ERROR_LINE_CHARS)}…` : line
+}
+
+/**
+ * The step reminder after a step with failed tool results (`loop.toolErrorRecovery`, spec 05
+ * §3.2.1): names each failed tool with the first line of its error and asks the model to find the
+ * cause before it calls again. `failures` counts failures per tool and input over the turn; a
+ * repeat adds the "try another approach" sentence. `undefined` when no result failed.
+ */
+export function recoveryReminder(
+  response: readonly ModelMessage[],
+  failures: Map<string, number>,
+): string | undefined {
+  const inputs = new Map<string, { toolName: string; input: unknown }>()
+  const lines: string[] = []
+  let again = false
+  for (const message of response) {
+    if (typeof message.content === 'string') continue
+    for (const part of message.content) {
+      if (part.type === 'tool-call') {
+        inputs.set(part.toolCallId, { toolName: part.toolName, input: part.input })
+      } else if (part.type === 'tool-result') {
+        const call = inputs.get(part.toolCallId)
+        const toolName = call?.toolName ?? part.toolName
+        const output = part.output as { type?: string; value?: unknown } | undefined
+        const key = `${toolName}\u0000${stable(call?.input)}`
+        if (!isErrorOutput(output)) {
+          if (output?.type !== 'execution-denied') failures.delete(key)
+          continue
+        }
+        const count = (failures.get(key) ?? 0) + 1
+        failures.set(key, count)
+        if (count >= 2) again = true
+        const detail = errorLine(output)
+        lines.push(`- ${toolName}${detail === '' ? '' : `: ${detail}`}`)
+      }
+    }
+  }
+  if (lines.length === 0) return undefined
+  const head = TOOL_FAILED_REMINDER.replace('{failed}', lines.join('\n'))
+  return again ? `${head}\n${TOOL_FAILED_AGAIN}` : head
 }
