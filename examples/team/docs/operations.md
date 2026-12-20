@@ -40,16 +40,29 @@ part of **Settings > Providers** (the "Agent runtimes" group on the same page as
 providers; routes `/harness/*`); nothing exists until the owner adds it (no seeded profiles). The
 old `Settings?section=runtimes` address opens the same page.
 
-**How to use Claude Code** (the same steps for the other runtimes):
+**How to use Claude Code** (the same three steps for ChatGPT/Codex, Gemini/Antigravity and OpenCode):
 
-1. Settings > Providers > **New > Claude Code**. Pick a version (install it from the Versions
-   list first), a way to sign in (`cli-login` shows the URL and code, then **Log in**; or an API
-   key) and a permission mode; save, then press **Test**.
+1. Settings > Providers > **Agent runtimes**: press **Connect** on the Claude card. One dialog
+   walks the steps and nothing has to be typed: it finds `claude` on the server (or installs the
+   latest version, pinned to that exact version, with progress), creates the account with safe
+   defaults (edit mode, a folder per chat, the OS sandbox only when this host can run it) and checks
+   the sign-in. If you are not signed in, press **Sign in with Claude**, open the page it shows and
+   finish there (or paste the code back); **Use an API key instead** swaps to a key (for Claude also
+   the token from `claude setup-token`). It ends with a quick test and the card says **Ready**.
+   The **⋯** menu has Test, Sign in again, Update to latest, Add another account and Remove;
+   **Advanced settings** (collapsed, all optional) hold the model, a version pin, what it may do,
+   the folder, the sandbox and the limits. The API is one call, `POST /harness/runtimes/{runtime}/connect`
+   (call it again while it answers `installing`).
 2. Either
    - **(a) as the model of an agent:** Agents > new agent (or edit one) > **Model** > Agent runtimes
-     > your profile. Every turn of that agent runs through Claude Code on this server, with the
-     CLI's own tools (shown as reasoning lines such as `▸ Read notes.md`), not this app's tools; it
-     keeps its CLI session between turns and does not compact (the CLI keeps its own context); or
+     > your account, then the **model of the CLI** from the list (Default lets the CLI decide, Other…
+     takes any value it accepts). Every turn of that agent runs through Claude Code on this server, with
+     this app's tools (files, memory, connectors, approvals and permissions as for any agent): they
+     reach the CLI as a bridge over MCP and its own shell and file tools are off. Change that with
+     **The CLI's own tools** in the runtime's settings (Claude Code and OpenCode only; Codex keeps its
+     shell in a read-only sandbox). Antigravity has no bridge and keeps its own tools. A turn that
+     waits for an approval keeps the CLI process for 10 minutes; after that, or after a restart,
+     the next turn starts from a transcript. It keeps its CLI session between turns and does not compact (the CLI keeps its own context); or
    - **(b) as a worker:** connect the **Agent runtimes** connector, list the profile and give an
      agent access to it. The agent keeps its own model and gets a `delegate_to_<profile>` tool to
      hand a task over.

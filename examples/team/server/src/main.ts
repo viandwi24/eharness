@@ -40,6 +40,7 @@
  *   TEAM_BROWSER_XVFB   `1` = headed Chrome on a Linux server without a display (needs `xvfb-run`)
  *   TEAM_HARNESS_ROOT   where installed CLI versions (Claude Code, Codex), the profile folders (their config and CLI logins) and the scratch work folders of agents live (default `<data dir>/harness`; safe to delete: profiles stay, installs and CLI logins are lost)
  *   TEAM_HARNESS_DRIVER   `off` (no installs, no runs) | `local`. Default `local` when the root is writable, else `off`
+ *   TEAM_HARNESS_LIVE_TTL_MS   how long a runtime agent's CLI run stays parked while a tool call waits (an approval); then the turn continues from the transcript (default 600000)
  *   TEAM_BROWSER_MAX    managed or manual browsers open at once (default 4); the Browser page shows each one's memory and CPU and the server's free memory
  *   TZ                default of the team timezone (Settings): the clock of agents, routines, reminders, chats, digest
  *   TEAM_SPAWN_CAP    children the lead runs at once (default 4; the settings row overrides it)
@@ -884,6 +885,9 @@ export function compose(config: ServerConfig): Server {
     service: harnessService,
     channels: () => channelGateway,
     runtimeAgentsFor: () => settings.get().runtimeAgentsFor,
+    ...(Number(process.env.TEAM_HARNESS_LIVE_TTL_MS) > 0
+      ? { liveTtlMs: Number(process.env.TEAM_HARNESS_LIVE_TTL_MS) }
+      : {}),
   })
   const agentModels = withRuntimeModels(models, runtimeModels)
   const toolUsageStore = sqliteToolUsage(conn.sqlite)

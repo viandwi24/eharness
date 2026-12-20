@@ -11,7 +11,8 @@
 	import { api } from '#lib/api/index.js';
 	import { providersStore } from '#lib/providers/store.svelte.js';
 	import { effectiveModel, effectiveModelText, type ModelPick } from '#lib/providers/effective.js';
-	import { isPersonalProfile, PERSONAL_PICK_BADGE, RUNTIME_MODEL_HELP, type HarnessProfile } from '#lib/harness/model.js';
+	import CliModelSelect from '#lib/components/app/harness/CliModelSelect.svelte';
+	import { isPersonalProfile, PERSONAL_PICK_BADGE, RUNTIME_MODEL_HELP, type HarnessProfile, type HarnessRuntime } from '#lib/harness/model.js';
 
 	/**
 	 * Pick a provider profile, then a model of it: a searchable list (`GET
@@ -44,12 +45,17 @@
 	} = $props();
 
 	let runtimeProfiles = $state<HarnessProfile[]>([]);
+	let runtimeDefs = $state<HarnessRuntime[]>([]);
 	$effect(() => {
 		if (!runtimes) return;
-		void api.get('/harness').then((o) => (runtimeProfiles = o.profiles), () => {});
+		void api.get('/harness').then((o) => {
+			runtimeProfiles = o.profiles;
+			runtimeDefs = o.runtimes;
+		}, () => {});
 	});
 	const runtimeOptions = $derived(runtimeProfiles.filter((p) => p.enabled || p.id === profileId));
 	const pickedRuntime = $derived(profileId === null ? undefined : runtimeProfiles.find((p) => p.id === profileId));
+	const pickedDef = $derived(pickedRuntime === undefined ? undefined : runtimeDefs.find((r) => r.id === pickedRuntime.runtime));
 
 	// With nothing picked the effective profile and model are shown, so "default" is never a mystery.
 	let workspacePick = $state<ModelPick>({ profileId: null, modelId: null });
@@ -157,7 +163,7 @@
 		{#if runtimeOptions.length > 0}
 			<optgroup label="Agent runtimes">
 				{#each runtimeOptions as p (p.id)}
-					<NativeSelectOption value={p.id}>{p.label}{p.label === p.id ? '' : ` (${p.id})`}{p.enabled ? '' : ' (disabled)'}</NativeSelectOption>
+					<NativeSelectOption value={p.id}>{p.label}{runtimeOptions.filter((x) => x.label === p.label).length > 1 ? ` (${p.id})` : ''}{p.enabled ? '' : ' (disabled)'}</NativeSelectOption>
 				{/each}
 			</optgroup>
 		{/if}
@@ -166,6 +172,11 @@
 	{#if pickedRuntime}
 		<p class="text-xs text-muted-foreground" data-testid="runtime-model-help">{RUNTIME_MODEL_HELP(pickedRuntime.runtime, pickedRuntime.label)}</p>
 		{#if isPersonalProfile(pickedRuntime)}<div><Badge variant="warning" data-testid="runtime-personal-badge">{PERSONAL_PICK_BADGE}</Badge></div>{/if}
+		{#if pickedDef}
+			{#key pickedRuntime.id}
+				<CliModelSelect models={pickedDef.models} bind:value={modelId} required={pickedDef.defaultModel !== undefined} {disabled} />
+			{/key}
+		{/if}
 	{:else if !showModel && effective && showEffective}
 		<p class="text-xs text-muted-foreground" data-testid="effective-model">Uses <span class="font-mono">{effectiveModelText(effective)}</span></p>
 	{/if}

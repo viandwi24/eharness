@@ -83,6 +83,7 @@ import type { EventTypeInfo, StreamEvent, StreamPage, StreamQuery } from '../dom
 import type { NewEvent } from '../domain/events.ts'
 import type {
   HarnessCheckView,
+  HarnessConnectView,
   HarnessDriverState,
   HarnessFormView,
   HarnessInstallJobView,
@@ -91,6 +92,7 @@ import type {
   HarnessProfilePatch,
   HarnessProfileView,
   HarnessRuntimeView,
+  HarnessSandboxView,
   HarnessTestView,
   HarnessVersionsView,
 } from '../domain/harness.ts'
@@ -1953,6 +1955,10 @@ export interface HarnessPort {
   runtimes(): Promise<HarnessRuntimeView[]>
   profiles(): Promise<Array<Omit<HarnessProfileView, 'offered'>>>
   form(): HarnessFormView
+  /** Does the OS sandbox work here (probed once per process)? */
+  sandbox(): Promise<HarnessSandboxView>
+  /** One click: use the host binary or install the latest, then create (or reuse) the profile. Call again while `installing`. */
+  connect(runtime: string, options?: { newAccount?: boolean }): Promise<HarnessConnectView>
   /** Versions the registry offers (short cache); empty for a system-only runtime. */
   versions(runtime: string): Promise<HarnessVersionsView>
   /** Start an install in the background; the job is polled through `runtimes()`. */

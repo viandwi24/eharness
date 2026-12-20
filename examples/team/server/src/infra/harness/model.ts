@@ -55,9 +55,10 @@ export interface RuntimeModels {
     agentId: string,
     profileId: string,
     ctx: { sessionId: string; state: SessionStateLike },
+    cliModel?: string,
   ): LanguageModel
   /** The plugin of an agent on a runtime profile: swaps in the session-bound model every step. */
-  plugin(agentId: string, profileId: string): HarnessPlugin
+  plugin(agentId: string, profileId: string, cliModel?: string): HarnessPlugin
 }
 
 export interface RuntimeModelsDeps {
@@ -65,6 +66,8 @@ export interface RuntimeModelsDeps {
   channels: () => ChannelGateway | undefined
   /** Settings `runtimeAgentsFor`, read on every call. Absent = `staff`. */
   runtimeAgentsFor?: () => RuntimeAgentsFor
+  /** How long a run parked on a tool call (an approval) stays alive; default of the library (10 min). */
+  liveTtlMs?: number
 }
 
 /** A person's own plan: a CLI login, the host's login, or a token of a plan (stored profiles may lack the flag). */
@@ -129,15 +132,24 @@ export function createRuntimeModels(deps: RuntimeModelsDeps): RuntimeModels {
         unbound: `The runtime profile "${profileId}" is used as a model outside an agent session (a title, a summary or a side call). It only runs the turns of an agent: pick a regular model for that job.`,
       })
     },
-    bind(agentId, profileId, ctx) {
+    bind(agentId, profileId, ctx, cliModel) {
       const { sessionId } = ctx
       const p = info(profileId)
       return harnessLanguageModel({
         manager: watched,
         profileId,
         cwd: () => service.workDir(agentId, sessionId),
+        // the agent's tools (files, library, connectors, memory, ...) reach the CLI through the
+        // bridge: they run in the eharness loop with its approvals, permissions and activity
+        tools: 'bridge',
+        sessionKey: sessionId,
+        ...(deps.liveTtlMs === undefined ? {} : { liveTtlMs: deps.liveTtlMs }),
         ...(p === undefined ? {} : { runtime: p.runtime }),
-        ...(p?.model === undefined ? {} : { modelId: p.model }),
+        ...(cliModel === undefined || cliModel === ''
+          ? p?.model === undefined
+            ? {}
+            : { modelId: p.model }
+          : { modelId: cliModel, cliModel }),
         session: {
           get: () =>
             (ctx.state.get('handle') as HarnessSessionHandle | null | undefined) ?? undefined,
@@ -160,17 +172,29 @@ export function createRuntimeModels(deps: RuntimeModelsDeps): RuntimeModels {
         },
       })
     },
-    plugin(agentId, profileId): HarnessPlugin {
+    plugin(agentId, profileId, cliModel): HarnessPlugin {
+      const webOrigin = webOriginHooks()
       return definePlugin({
         name: 'runtime-model',
         setup: () => ({
           hooks: {
-            ...webOriginHooks(),
+            ...webOrigin,
+            'turn.start': (ctx: HarnessContext) => {
+              webOrigin['turn.start'](ctx)
+              // history was rewritten: the CLI session still holds the old answer, so the turn
+              // starts over from the transcript (a continuation of a tool loop never gets here)
+              const kind = ctx.turn?.kind
+              if (kind === 'regenerate' || kind === 'edit') {
+                ;(ctx.state as unknown as SessionStateLike).set('handle', null as never)
+              }
+            },
             'step.prepare': (ctx: HarnessContext) => ({
-              model: this.bind(agentId, profileId, {
-                sessionId: ctx.session.id,
-                state: ctx.state as unknown as SessionStateLike,
-              }),
+              model: this.bind(
+                agentId,
+                profileId,
+                { sessionId: ctx.session.id, state: ctx.state as unknown as SessionStateLike },
+                cliModel,
+              ),
             }),
           },
         }),
@@ -192,7 +216,9 @@ export function withRuntimeModels(base: ModelConfig, runtimes: RuntimeModels): M
     effective(modelId, profileId) {
       if (profileId !== null && profileId !== undefined) {
         const p = runtimes.info(profileId)
-        if (p !== undefined) return { profileId, modelId: p.model ?? p.runtime }
+        if (p !== undefined) {
+          return { profileId, modelId: modelId || (p.model ?? p.runtime) }
+        }
       }
       return base.effective?.(modelId, profileId)
     },

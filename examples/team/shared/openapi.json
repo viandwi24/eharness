@@ -11571,6 +11571,21 @@
               "local"
             ]
           },
+          "sandbox": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "description": "Whether the OS sandbox works on this host (probed once per process)."
+          },
           "runtimes": {
             "type": "array",
             "items": {
@@ -11606,6 +11621,7 @@
         },
         "required": [
           "driver",
+          "sandbox",
           "runtimes",
           "profiles",
           "form"
@@ -11655,6 +11671,14 @@
               },
               "budgetFlag": {
                 "type": "boolean"
+              },
+              "bridge": {
+                "type": "boolean",
+                "description": "The app's tools can be offered to this runtime (an agent on it uses them)."
+              },
+              "cliTools": {
+                "type": "boolean",
+                "description": "The CLI's own tools can be switched off or limited to reading."
               }
             },
             "required": [
@@ -11663,6 +11687,28 @@
               "maxTurns",
               "budgetFlag"
             ]
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "label"
+              ]
+            },
+            "description": "Models the CLI documents for its model flag (a custom value is always allowed)."
+          },
+          "defaultModel": {
+            "type": "string"
           },
           "system": {
             "type": [
@@ -11736,6 +11782,7 @@
           "binary",
           "authMethods",
           "capabilities",
+          "models",
           "system",
           "installed",
           "jobs"
@@ -11868,6 +11915,57 @@
         "required": [
           "version"
         ]
+      },
+      "HarnessConnect": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "installing",
+              "ready",
+              "error"
+            ]
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "profileId": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "system",
+              "installed"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/HarnessInstallJob"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "runtime"
+        ]
+      },
+      "HarnessConnectRequest": {
+        "type": "object",
+        "properties": {
+          "newAccount": {
+            "type": "boolean",
+            "description": "Add another account of the runtime instead of reusing the first profile."
+          }
+        }
       },
       "HarnessProfileCreate": {
         "type": "object",
@@ -34267,6 +34365,86 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HarnessInstallJob"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown runtime",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/harness/runtimes/{runtime}/connect": {
+      "post": {
+        "tags": [
+          "harness"
+        ],
+        "summary": "Connect a runtime in one call",
+        "description": "Uses the binary the host already has, or installs the latest version in the background (state `installing`: call again, or poll `GET /harness`, until `ready`), then creates the runtime profile with safe defaults (edit mode, a per-session folder, the OS sandbox only when it works here). Calling it again reuses the existing profile unless `newAccount` is set. Answers the profile id; sign in and test it with the profile routes.",
+        "security": [
+          {
+            "Bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "example": "claude-code",
+              "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`."
+            },
+            "required": true,
+            "description": "Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`.",
+            "name": "runtime",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HarnessConnectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Where the connection is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessConnect"
                 }
               }
             }

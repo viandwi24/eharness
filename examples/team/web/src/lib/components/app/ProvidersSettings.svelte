@@ -240,9 +240,9 @@
 
 	/** Agent runtimes the "New" menu offers (the dialog lists what the server has). */
 	const RUNTIME_CHOICES = [
-		{ id: 'claude-code', label: 'Claude Code' },
-		{ id: 'codex', label: 'Codex' },
-		{ id: 'antigravity', label: 'Antigravity' },
+		{ id: 'claude-code', label: 'Claude (Claude Code)' },
+		{ id: 'codex', label: 'ChatGPT (Codex)' },
+		{ id: 'antigravity', label: 'Gemini (Antigravity)' },
 		{ id: 'opencode', label: 'OpenCode' }
 	];
 
@@ -263,7 +263,7 @@
 		<div class="max-w-xl">
 			<h2 class="text-base font-semibold">Providers</h2>
 			<p class="mt-1 text-sm text-muted-foreground">
-				Where agents get their model: model providers (API keys) and agent runtimes such as Claude Code. Add several profiles of one provider, such as two OpenRouter keys, then pick a profile and a model per agent. Keys are stored encrypted and never shown again.
+				Where agents get their model: model providers (API keys) and agent runtimes such as Claude. Add several profiles of one provider, such as two OpenRouter keys, then pick a profile and a model per agent. Keys are stored encrypted and never shown again.
 			</p>
 		</div>
 		<DropdownMenu.Root>

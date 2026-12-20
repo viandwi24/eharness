@@ -4,6 +4,7 @@ import { conflict, inUse, notFound } from '../domain/errors.ts'
 import {
   HARNESS_CONNECTOR_ID,
   type HarnessCheckView,
+  type HarnessConnectView,
   type HarnessLoginView,
   type HarnessOverview,
   type HarnessProfileInput,
@@ -45,9 +46,19 @@ export async function describeHarness(deps: Deps): Promise<HarnessOverview> {
   return {
     driver: h.driver,
     runtimes,
+    sandbox: await h.sandbox(),
     profiles: await withOffered(deps, await h.profiles()),
     form: h.form(),
   }
+}
+
+/** One click: the host binary or the latest install, then the profile (created or reused). */
+export function connectHarnessRuntime(
+  deps: Deps,
+  runtime: string,
+  options: { newAccount?: boolean } = {},
+): Promise<HarnessConnectView> {
+  return need(deps).connect(runtime, options)
 }
 
 export function harnessVersions(deps: Deps, runtime: string): Promise<HarnessVersionsView> {

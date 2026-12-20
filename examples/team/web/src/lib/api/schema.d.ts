@@ -10437,6 +10437,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/harness/runtimes/{runtime}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect a runtime in one call
+         * @description Uses the binary the host already has, or installs the latest version in the background (state `installing`: call again, or poll `GET /harness`, until `ready`), then creates the runtime profile with safe defaults (edit mode, a per-session folder, the OS sandbox only when it works here). Calling it again reuses the existing profile unless `newAccount` is set. Answers the profile id; sign in and test it with the profile routes.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Runtime id from `GET /harness`: `claude-code`, `codex`, `antigravity`, `opencode`. */
+                    runtime: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["HarnessConnectRequest"];
+                };
+            };
+            responses: {
+                /** @description Where the connection is */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessConnect"];
+                    };
+                };
+                /** @description Invalid request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Missing or wrong bearer token */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+                /** @description Unknown runtime */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Error"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/harness/runtimes/{runtime}/versions/{version}": {
         parameters: {
             query?: never;
@@ -25212,6 +25285,11 @@ export interface components {
         HarnessOverview: {
             /** @enum {string} */
             driver: "off" | "local";
+            /** @description Whether the OS sandbox works on this host (probed once per process). */
+            sandbox: {
+                ok: boolean;
+                reason?: string;
+            };
             runtimes: components["schemas"]["HarnessRuntime"][];
             profiles: components["schemas"]["HarnessProfile"][];
             /** @description The settings form, the same for every runtime. */
@@ -25235,7 +25313,17 @@ export interface components {
                 costUsd: boolean;
                 maxTurns: boolean;
                 budgetFlag: boolean;
+                /** @description The app's tools can be offered to this runtime (an agent on it uses them). */
+                bridge?: boolean;
+                /** @description The CLI's own tools can be switched off or limited to reading. */
+                cliTools?: boolean;
             };
+            /** @description Models the CLI documents for its model flag (a custom value is always allowed). */
+            models: {
+                id: string;
+                label: string;
+            }[];
+            defaultModel?: string;
             /** @description The binary the host already has, or null. */
             system: {
                 path: string;
@@ -25294,6 +25382,22 @@ export interface components {
              * @example 2.1.339
              */
             version: string;
+        };
+        HarnessConnect: {
+            /** @enum {string} */
+            state: "installing" | "ready" | "error";
+            runtime: string;
+            profileId?: string;
+            created?: boolean;
+            /** @enum {string} */
+            source?: "system" | "installed";
+            version?: string;
+            job?: components["schemas"]["HarnessInstallJob"];
+            message?: string;
+        };
+        HarnessConnectRequest: {
+            /** @description Add another account of the runtime instead of reusing the first profile. */
+            newAccount?: boolean;
         };
         HarnessProfileCreate: {
             /** @description Letters, digits, `_` and `-` (up to 48); used in the tool name. */

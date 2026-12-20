@@ -48,7 +48,7 @@
 				<NativeSelectOption value="everyone">Everyone</NativeSelectOption>
 			</NativeSelect>
 			<span class="text-xs text-muted-foreground">
-				Runtime agents run a CLI with its own tools (shell, files) outside this app's approvals.
+				Runtime agents run on a CLI that uses this app's tools, with the same approvals and permissions. The CLI's own tools (shell, files) are off unless the runtime's settings turn them on.
 			</span>
 		</label>
 	</Card.Content>

@@ -51,7 +51,18 @@ export interface HarnessRuntimeView {
   package?: string
   binary: string
   authMethods: string[]
-  capabilities: { resume: boolean; costUsd: boolean; maxTurns: boolean; budgetFlag: boolean }
+  capabilities: {
+    resume: boolean
+    costUsd: boolean
+    maxTurns: boolean
+    budgetFlag: boolean
+    bridge?: boolean
+    cliTools?: boolean
+  }
+  /** Models the CLI documents for its model flag (a picker; a custom value is always allowed). */
+  models: Array<{ id: string; label: string }>
+  /** The model a new profile gets when the CLI has no usable default (OpenCode). */
+  defaultModel?: string
   system: HarnessSystemBinaryView | null
   installed: HarnessInstalledView[]
   jobs: HarnessInstallJobView[]
@@ -74,8 +85,31 @@ export interface HarnessFormView {
   jsonSchema: Record<string, unknown>
 }
 
+/** Does the OS sandbox work on this host (probed once per process)? */
+export interface HarnessSandboxView {
+  ok: boolean
+  reason?: string
+}
+
+/** Result of connecting a runtime (one click: detect, install, create the profile). */
+export interface HarnessConnectView {
+  /** `installing`: call again (polling) until `ready` (a profile exists) or `error`. */
+  state: 'installing' | 'ready' | 'error'
+  runtime: string
+  /** The profile to sign in and test, once there is one. */
+  profileId?: string
+  /** A profile was created by this call (not reused). */
+  created?: boolean
+  /** Where the CLI comes from: the host's own binary, or a version the app installed. */
+  source?: 'system' | 'installed'
+  version?: string
+  job?: HarnessInstallJobView
+  message?: string
+}
+
 export interface HarnessOverview {
   driver: HarnessDriverState
+  sandbox: HarnessSandboxView
   runtimes: HarnessRuntimeView[]
   profiles: HarnessProfileView[]
   form: HarnessFormView

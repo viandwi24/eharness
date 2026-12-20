@@ -2,6 +2,7 @@ import { createRoute, OpenAPIHono, type z } from '@hono/zod-openapi'
 import {
   cancelHarnessLogin,
   checkHarnessProfile,
+  connectHarnessRuntime,
   createHarnessProfile,
   deleteHarnessProfile,
   describeHarness,
@@ -17,6 +18,8 @@ import {
 import type { Deps } from '../../app/ports.ts'
 import {
   HarnessCheckSchema,
+  HarnessConnectRequestSchema,
+  HarnessConnectSchema,
   HarnessInstallJobSchema,
   HarnessInstallRequestSchema,
   HarnessLoginInputSchema,
@@ -82,6 +85,25 @@ const install = createRoute({
   },
   responses: {
     202: { description: 'Install started', content: content(HarnessInstallJobSchema) },
+    404: jsonError('Unknown runtime'),
+    ...errorResponses,
+  },
+})
+
+const connect = createRoute({
+  method: 'post',
+  path: '/harness/runtimes/{runtime}/connect',
+  tags,
+  summary: 'Connect a runtime in one call',
+  description:
+    'Uses the binary the host already has, or installs the latest version in the background (state `installing`: call again, or poll `GET /harness`, until `ready`), then creates the runtime profile with safe defaults (edit mode, a per-session folder, the OS sandbox only when it works here). Calling it again reuses the existing profile unless `newAccount` is set. Answers the profile id; sign in and test it with the profile routes.',
+  security,
+  request: {
+    params: HarnessRuntimeParam,
+    body: { required: true, content: content(HarnessConnectRequestSchema) },
+  },
+  responses: {
+    200: { description: 'Where the connection is', content: content(HarnessConnectSchema) },
     404: jsonError('Unknown runtime'),
     ...errorResponses,
   },
@@ -264,6 +286,15 @@ export function agentRuntimeRoutes(deps: Deps): OpenAPIHono {
         202,
       ),
     )
+    .openapi(connect, async (c) => {
+      const body = c.req.valid('json')
+      return c.json(
+        await connectHarnessRuntime(deps, c.req.valid('param').runtime, {
+          ...(body.newAccount === undefined ? {} : { newAccount: body.newAccount }),
+        }),
+        200,
+      )
+    })
     .openapi(removeVersion, async (c) => {
       const { runtime, version } = c.req.valid('param')
       return c.json(await removeHarnessVersion(deps, runtime, version), 200)

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { emptyHarnessUsage } from 'eharness/harness'
+import { emptyHarnessUsage, type HarnessDriver } from 'eharness/harness'
 import { inMemoryProfileStore } from 'eharness/providers'
 import { fakeHarnessDriver, scriptedModel } from 'eharness/testing'
 import { scriptedModelConfig } from '../src/infra/eh/provider.ts'
@@ -27,7 +27,7 @@ afterEach(async () => {
 })
 const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')
 
-function boot() {
+function boot(wrap?: (d: ReturnType<typeof fakeHarnessDriver>) => HarnessDriver) {
   const dir = mkdtempSync(join(tmpdir(), 'team-runtime-model-'))
   dirs.push(dir)
   const driver = fakeHarnessDriver({
@@ -71,7 +71,7 @@ function boot() {
           return undefined
         },
       },
-      drivers: { 'claude-code': driver },
+      drivers: { 'claude-code': wrap === undefined ? driver : wrap(driver) },
     },
   })
   servers.push(server)
@@ -126,20 +126,37 @@ describe('runtime profile as the model of an agent', () => {
         )
       ).status,
     ).toBe(201)
-    const agent = await agentOn(server, 'cc', { model: 'ignored/model' })
+    const agent = await agentOn(server, 'cc', { model: 'sonnet' })
     expect(agent.modelProfile).toBe('cc')
-    expect(agent.model).toBeNull()
+    // the model of the pick is the CLI's model for this agent
+    expect(agent.model).toBe('sonnet')
 
     const first = await turn(server, agent.id, 'first question')
     expect(first).toContain('cli says:')
     expect(first).toContain('▸ Read a.md')
     expect(driver.inputs[0]?.resumeId).toBeUndefined()
-    expect(driver.inputs[0]?.prompt).toContain('Write code.')
+    expect(driver.inputs[0]?.settings.model).toBe('sonnet')
+    // the persona goes in the CLI's system prompt, not in the message
+    expect(driver.inputs[0]?.instructions).toContain('Write code.')
+    expect(driver.inputs[0]?.prompt).not.toContain('Write code.')
 
     await turn(server, agent.id, 'second question')
     expect(driver.inputs[1]?.resumeId).toBe('cli-1')
     expect(driver.inputs[1]?.prompt).toContain('second question')
     expect(driver.inputs[1]?.prompt).not.toContain('Write code.')
+
+    // regenerate: the CLI session holds the old answer, so the run starts over from the transcript
+    const again = await server.app.request(
+      `/sessions/dm:${agent.id}/chat`,
+      postAs(`dm:${agent.id}`, { messages: [], trigger: 'regenerate-message' }),
+    )
+    expect(again.status).toBe(200)
+    await again.text()
+    expect(driver.inputs[2]?.resumeId).toBeUndefined()
+    expect(driver.inputs[2]?.prompt).toContain('second question')
+    // and the turn after it resumes the new session again
+    await turn(server, agent.id, 'third question')
+    expect(driver.inputs[3]?.resumeId).toBe('cli-1')
 
     // booked once per run as a harness call, with the CLI's cost
     const logs = await send(server, 'GET', '/logs?kind=harness')
@@ -283,5 +300,65 @@ describe('runtime profile as the model of an agent', () => {
     })
     expect(bad.status).toBe(400)
     await send(server, 'DELETE', `/agents/${agent.id}`)
+  })
+
+  test('a runtime agent calls the app tools through the bridge in the real loop', async () => {
+    // a CLI that calls the app's `write_file` over the MCP endpoint of its run, then answers
+    const seen: { listed: string[]; result: string } = { listed: [], result: '' }
+    const rpc = (url: string, id: number, method: string, params: unknown) =>
+      new Request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      })
+    const { server } = boot((inner) => ({
+      runtime: 'claude-code',
+      start(input) {
+        const run = inner.start(input)
+        const mcp = input.mcp
+        return {
+          result: run.result,
+          interrupt: () => run.interrupt(),
+          events: (async function* () {
+            if (mcp !== undefined) {
+              const url = 'http://127.0.0.1/mcp'
+              await mcp.handle(
+                rpc(url, 1, 'initialize', {
+                  protocolVersion: '2025-11-25',
+                  capabilities: {},
+                  clientInfo: { name: 'fake', version: '1' },
+                }),
+              )
+              const list = (await (await mcp.handle(rpc(url, 2, 'tools/list', {}))).json()) as Json
+              seen.listed = list.result.tools.map((t: Json) => t.name as string)
+              const res = (await (
+                await mcp.handle(
+                  rpc(url, 3, 'tools/call', {
+                    name: 'write_file',
+                    arguments: { path: '/library/notes/bridge.md', content: '# hello' },
+                  }),
+                )
+              ).json()) as Json
+              seen.result = JSON.stringify(res.result)
+            }
+            yield* run.events
+          })(),
+        }
+      },
+    }))
+    await send(
+      server,
+      'POST',
+      '/harness/profiles',
+      profile('cc', { authMethod: 'api-key', apiKey: 'sk-ant-test-0123456789' }),
+    )
+    const agent = await agentOn(server, 'cc', { permissionMode: 'bypassPermissions' })
+    const out = await turn(server, agent.id, 'write a note')
+    // the app's tools reached the CLI as an MCP server, and the call ran through the loop
+    expect(seen.listed).toContain('write_file')
+    expect(seen.result).toContain('/library/notes/bridge.md')
+    expect(seen.result).not.toContain('isError":true')
+    expect(out).toContain('write_file')
+    expect(out).toContain('cli says:')
   })
 })

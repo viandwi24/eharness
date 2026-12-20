@@ -106,11 +106,12 @@ function pick(
   model: string | null | undefined,
 ): { model: string | null; modelProfile: string | null } {
   const known = deps.providers.profileIds()
-  // a runtime profile (Claude Code, ...) is a valid model profile; it has its own model setting,
-  // so a model id given with it is ignored
+  // a runtime profile (Claude Code, ...) is a valid model profile; a model id given with it is the
+  // CLI's model (`sonnet`, `gpt-5.5`); none = the profile's own model setting or the CLI's default
   const runtimes = deps.harness?.profileIds() ?? []
   if (profile !== null && profile !== undefined && runtimes.includes(profile)) {
-    return { model: null, modelProfile: profile }
+    const cli = model?.trim()
+    return { model: cli === undefined || cli === '' ? null : cli, modelProfile: profile }
   }
   const sel = normalizeSelection(profile, model, known)
   if (sel.profileId !== null && !known.includes(sel.profileId)) {

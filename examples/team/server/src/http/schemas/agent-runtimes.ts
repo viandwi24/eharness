@@ -67,7 +67,18 @@ export const HarnessRuntimeSchema = z
       costUsd: z.boolean(),
       maxTurns: z.boolean(),
       budgetFlag: z.boolean(),
+      bridge: z.boolean().optional().openapi({
+        description: "The app's tools can be offered to this runtime (an agent on it uses them).",
+      }),
+      cliTools: z.boolean().optional().openapi({
+        description: "The CLI's own tools can be switched off or limited to reading.",
+      }),
     }),
+    models: z.array(z.object({ id: z.string(), label: z.string() })).openapi({
+      description:
+        'Models the CLI documents for its model flag (a custom value is always allowed).',
+    }),
+    defaultModel: z.string().optional(),
     system: z
       .object({ path: z.string(), version: z.string() })
       .nullable()
@@ -105,6 +116,9 @@ export const HarnessProfileSchema = z
 export const HarnessOverviewSchema = z
   .object({
     driver: z.enum(['off', 'local']),
+    sandbox: z.object({ ok: z.boolean(), reason: z.string().optional() }).openapi({
+      description: 'Whether the OS sandbox works on this host (probed once per process).',
+    }),
     runtimes: z.array(HarnessRuntimeSchema),
     profiles: z.array(HarnessProfileSchema),
     form: z
@@ -210,3 +224,24 @@ export const HarnessLoginSchema = z
 export const HarnessLoginInputSchema = z
   .object({ text: z.string().min(1).max(2000) })
   .openapi('HarnessLoginInput')
+
+export const HarnessConnectRequestSchema = z
+  .object({
+    newAccount: z.boolean().optional().openapi({
+      description: 'Add another account of the runtime instead of reusing the first profile.',
+    }),
+  })
+  .openapi('HarnessConnectRequest')
+
+export const HarnessConnectSchema = z
+  .object({
+    state: z.enum(['installing', 'ready', 'error']),
+    runtime: z.string(),
+    profileId: z.string().optional(),
+    created: z.boolean().optional(),
+    source: z.enum(['system', 'installed']).optional(),
+    version: z.string().optional(),
+    job: HarnessInstallJobSchema.optional(),
+    message: z.string().optional(),
+  })
+  .openapi('HarnessConnect')

@@ -819,11 +819,8 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
   const classifierFor = (sessionId: string, agentId: string): AutoClassifier | undefined => {
     if (deps.classifier !== undefined) return deps.classifier
     if (classifierModel === undefined) return undefined
-    // an agent on a runtime runs none of this app's tools: nothing to judge, no model needed
-    const def = deps.agentById?.(agentId)
-    if (def !== undefined && def.modelProfile !== null && deps.runtimes?.has(def.modelProfile)) {
-      return undefined
-    }
+    // an agent on a runtime runs this app's tools through the bridge, so Auto judges them too;
+    // `classifierModelOf` never picks the runtime for it
     let model: LanguageModel
     try {
       model = classifierModelOf(agentId)
@@ -1544,7 +1541,7 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
       ...(deps.activityLog === undefined ? [] : [deps.activityLog.plugin()]),
       ...(runtimeProfile === undefined || deps.runtimes === undefined
         ? []
-        : [deps.runtimes.plugin(def.id, runtimeProfile)]),
+        : [deps.runtimes.plugin(def.id, runtimeProfile, def.model ?? undefined)]),
     ]
 
     const roster = deps.roster

@@ -36,11 +36,13 @@ import {
   startHarnessLogin,
 } from 'eharness/harness/node'
 import { formSpec, inMemoryProfileStore, type ProfileStore } from 'eharness/providers'
+import { probeOsSandbox } from 'eharness/shell'
 import { conflict, invalid, notFound } from '../../domain/errors.ts'
 import {
   HARNESS_TEST_PROMPT,
   HARNESS_TEST_TIMEOUT_MS,
   type HarnessCheckView,
+  type HarnessConnectView,
   type HarnessDriverState,
   type HarnessFormView,
   type HarnessInstallJobView,
@@ -49,6 +51,7 @@ import {
   type HarnessProfilePatch,
   type HarnessProfileView,
   type HarnessRuntimeView,
+  type HarnessSandboxView,
   type HarnessTestView,
   type HarnessVersionsView,
 } from '../../domain/harness.ts'
@@ -79,6 +82,8 @@ export interface HarnessServiceOverrides {
   drivers?: Record<string, HarnessDriver>
   startLogin?: (options: StartHarnessLoginOptions) => HarnessLoginSession
   checkAuth?: (options: CheckHarnessAuthOptions) => Promise<{ loggedIn: boolean; detail: string }>
+  /** The OS sandbox check (default `probeOsSandbox`); tests inject a result. */
+  probeSandbox?: () => Promise<HarnessSandboxView>
   /** Version list cache time. Default 5 minutes. */
   versionsTtlMs?: number
   /** A login session expires after this long. Default 10 minutes. */
@@ -137,6 +142,8 @@ export interface HarnessService {
   runtimes(): Promise<HarnessRuntimeView[]>
   profiles(): Promise<Array<Omit<HarnessProfileView, 'offered'>>>
   form(): HarnessFormView
+  sandbox(): Promise<HarnessSandboxView>
+  connect(runtime: string, options?: { newAccount?: boolean }): Promise<HarnessConnectView>
   versions(runtime: string): Promise<HarnessVersionsView>
   install(runtime: string, version: string): HarnessInstallJobView
   removeVersion(runtime: string, version: string): Promise<void>
@@ -389,6 +396,8 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
         binary: r.package.binary,
         authMethods: [...r.authMethods],
         capabilities: { ...r.capabilities },
+        models: r.models.map((m) => ({ ...m })),
+        ...(r.defaultModel === undefined ? {} : { defaultModel: r.defaultModel }),
         system: system === undefined ? null : { path: system.path, version: system.version },
         installed: installs
           .filter((i) => i.source !== 'system')
@@ -735,6 +744,122 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     }
   }
 
+  // --- sandbox probe and the Connect flow ----------------------------------------------------
+
+  let probing: Promise<HarnessSandboxView> | undefined
+  const sandbox = (): Promise<HarnessSandboxView> => {
+    probing ??= (async () => {
+      try {
+        const r = await (options.probeSandbox ?? (() => probeOsSandbox()))()
+        return { ok: r.ok, ...(r.reason === undefined ? {} : { reason: r.reason }) }
+      } catch (error) {
+        return { ok: false, reason: errorText(error).slice(0, 200) }
+      }
+    })()
+    return probing
+  }
+  if (local) void sandbox()
+
+  /** Short profile id of a runtime (`claude-code` is `claude`). */
+  const SHORT_ID: Record<string, string> = { 'claude-code': 'claude' }
+
+  async function connect(
+    runtime: string,
+    opts: { newAccount?: boolean } = {},
+  ): Promise<HarnessConnectView> {
+    const def = manager.runtime(runtime)
+    if (def === undefined) throw notFound('runtime', runtime)
+    if (!local) {
+      throw invalid(
+        'Agent runtimes are off on this server (TEAM_HARNESS_DRIVER=off).',
+        'HARNESS_OFF',
+      )
+    }
+    const mine = (await manager.list()).filter((p) => p.definitionId === runtime)
+    // the same click again reuses the profile; "add another account" makes a new one
+    if (mine.length > 0 && opts.newAccount !== true) {
+      const first = mine[0] as HarnessProfile
+      return {
+        state: 'ready',
+        runtime,
+        profileId: first.id,
+        created: false,
+        version: first.settings.version,
+      }
+    }
+    const system = await installer.system(runtime).catch(() => undefined)
+    let version: string | undefined
+    let source: 'system' | 'installed' = 'system'
+    if (system !== undefined) {
+      version = 'system'
+    } else {
+      const have = (await installer.list(runtime).catch(() => [])).filter(
+        (i) => i.source !== 'system',
+      )
+      const newest = [...have].sort((a, b) => b.installedAt - a.installedAt)[0]
+      source = 'installed'
+      if (newest !== undefined) {
+        version = newest.version
+      } else if (
+        def.package.installer === 'system-only' ||
+        (def.package.npm === undefined && def.package.github === undefined)
+      ) {
+        return {
+          state: 'error',
+          runtime,
+          message: `${def.label} is not installed on this host, and the app cannot install it. Install it from its official page, then connect again.`,
+        }
+      } else {
+        const key = `${runtime}@latest`
+        const job = jobs.get(key)
+        if (job?.state === 'ready' && job.installedVersion !== undefined) {
+          version = job.installedVersion
+        } else if (job?.state === 'installing') {
+          return { state: 'installing', runtime, job: { ...job } }
+        } else if (job?.state === 'error' && opts.newAccount === undefined) {
+          // a failed attempt is shown once; the next click tries again
+          jobs.delete(key)
+          return {
+            state: 'error',
+            runtime,
+            job: { ...job },
+            message: job.error ?? 'The install failed.',
+          }
+        } else {
+          return { state: 'installing', runtime, job: install(runtime, 'latest') }
+        }
+      }
+    }
+    const ids = new Set((await manager.list()).map((p) => p.id))
+    const base = SHORT_ID[runtime] ?? runtime
+    let n = 1
+    while (ids.has(n === 1 ? base : `${base}-${n}`)) n++
+    const id = n === 1 ? base : `${base}-${n}`
+    const useSystemLogin = system !== undefined && mine.length === 0
+    const settings: Record<string, unknown> = {
+      version: version as string,
+      authMethod: useSystemLogin ? 'system' : 'cli-login',
+      permissionMode: 'edit',
+      workdir: { mode: 'per-session' },
+      sandbox: (await sandbox()).ok ? 'os' : 'none',
+      ...(def.defaultModel === undefined ? {} : { model: def.defaultModel }),
+    }
+    const created = await createProfile({
+      id,
+      runtime,
+      label: n === 1 ? def.label : `${def.label} ${n}`,
+      settings,
+    })
+    return {
+      state: 'ready',
+      runtime,
+      profileId: created.id,
+      created: true,
+      source,
+      version: version as string,
+    }
+  }
+
   // --- login sessions ------------------------------------------------------------------------
 
   interface LoginEntry {
@@ -847,6 +972,8 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     runtimes,
     profiles: publicProfiles,
     form: () => formCache,
+    sandbox,
+    connect,
     versions,
     install,
     removeVersion,

@@ -57,22 +57,48 @@ export function parentSessionOf(sessionId: string): string {
   return sessionId.slice(0, i)
 }
 
-/** Turn hooks that record and clear the web-origin marker (add to every plugin that guards by it). */
+/** Session-state key of the durable copy of the marker (a parked turn survives a restart). */
+const WEB_STATE_KEY = 'web-origin'
+
+interface StateLike {
+  get(key: string): unknown
+  set(key: string, value: never): void
+}
+const stateOf = (ctx: HarnessContext): StateLike | undefined =>
+  (ctx as unknown as { state?: StateLike }).state
+
+/**
+ * Turn hooks that record and clear the web-origin marker (add to every plugin that guards by it).
+ * The marker is also kept in the session state while a turn is parked on an approval, so the
+ * continuation after a restart (or on another instance) is still the owner's web turn.
+ */
 export function webOriginHooks(): {
   'turn.start': (ctx: HarnessContext) => void
-  'turn.end': (ctx: HarnessContext) => void
+  'turn.end': (ctx: HarnessContext, result?: unknown) => void
 } {
   return {
     'turn.start': (ctx) => {
       const kind = ctx.turn?.kind
-      if (kind === 'respond') return // a continuation keeps what its turn had
+      if (kind === 'respond') {
+        // a continuation carries no marker of its own: it keeps what its turn had (see `turn.end`),
+        // from memory, or from the session state when the process restarted in between
+        if (!isWebTurn(ctx.session.id) && stateOf(ctx)?.get(WEB_STATE_KEY) === true) {
+          setWebTurn(ctx.session.id, true)
+        }
+        return
+      }
       const web =
         ctx.runtime?.origin === WEB_ORIGIN &&
         (kind === 'send' || kind === 'edit' || kind === 'regenerate')
       setWebTurn(ctx.session.id, web)
+      stateOf(ctx)?.set(WEB_STATE_KEY, web as never)
     },
-    'turn.end': (ctx) => {
+    'turn.end': (ctx, result) => {
+      // a turn parked for an approval continues as `respond()` (it carries no marker of its own):
+      // the marker stays until the next send, edit or regenerate sets it again
+      if ((result as { stop?: string } | undefined)?.stop === 'tool-pending') return
       setWebTurn(ctx.session.id, false)
+      stateOf(ctx)?.set(WEB_STATE_KEY, false as never)
     },
   }
 }
@@ -100,7 +126,12 @@ export async function ownerSession(
   gw: ChannelGateway | undefined,
   sessionId: string,
 ): Promise<boolean> {
-  if (isDelegatedSession(sessionId)) return false
+  if (isDelegatedSession(sessionId)) {
+    // a child, worker or sub-agent counts only through the turn that started it: the owner's own
+    // web turn or 1:1 DM. A chain started in a group, by someone else or by a script is refused.
+    const root = parentSessionOf(sessionId)
+    return root !== sessionId && (await ownerSession(gw, root))
+  }
   const conversation = gw?.conversationOf(sessionId)
   // a turn of the web chat route (positive marker, see `webOriginHooks`) of a web thread of an
   // agent bound to no chat conversation: only the owner uses the web app. A script, an API run or

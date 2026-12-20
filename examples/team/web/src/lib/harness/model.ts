@@ -33,7 +33,7 @@ export function isPersonalProfile(p: Pick<HarnessProfile, 'settings'>): boolean 
 
 /** Help line of a runtime profile picked as the model of an agent. */
 export const RUNTIME_MODEL_HELP = (_runtime: string, label: string): string =>
-	`Runs every turn through ${label} on this server; its own tools, not this app's tools.`;
+	`Runs on ${label} with this app's tools.`;
 
 /** Badge of a personal-login runtime profile in the agent's model picker. */
 export const PERSONAL_PICK_BADGE = 'Answers only you (personal login)';
@@ -187,3 +187,110 @@ export function suggestId(label: string): string {
 		.slice(0, 48);
 }
 export const validId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(id);
+
+// --- Connect flow: one card per runtime ------------------------------------------------------------
+
+export type RuntimeBrand = { title: string; vendor: string; description: string; signIn: string; accent: string };
+
+/** What a person sees for a runtime: the account it signs in with, not the CLI's jargon. */
+export const RUNTIME_BRANDS: Record<string, RuntimeBrand> = {
+	'claude-code': { title: 'Claude', vendor: 'Claude Code', description: 'Anthropic’s coding agent. Uses your Claude plan.', signIn: 'Sign in with Claude', accent: '#d97757' },
+	codex: { title: 'ChatGPT', vendor: 'Codex', description: 'OpenAI’s coding agent. Uses your ChatGPT plan.', signIn: 'Sign in with ChatGPT', accent: '#10a37f' },
+	antigravity: { title: 'Gemini', vendor: 'Antigravity', description: 'Google’s coding agent. Uses your Google account.', signIn: 'Sign in with Google', accent: '#4285f4' },
+	opencode: { title: 'OpenCode', vendor: 'OpenCode', description: 'Open-source agent. Works with many model providers.', signIn: 'Sign in', accent: '#6b7280' }
+};
+export const brandOf = (runtime: string, label = runtime): RuntimeBrand => RUNTIME_BRANDS[runtime] ?? { title: label, vendor: label, description: 'An agent that runs on this server.', signIn: 'Sign in', accent: '#6b7280' };
+
+/** Profile id the server gives a new account: the runtime's short name, then `-2`, `-3`... */
+export function suggestProfileId(runtime: string, existing: readonly string[]): string {
+	const base = runtime === 'claude-code' ? 'claude' : runtime;
+	const taken = new Set(existing);
+	for (let n = 1; ; n++) {
+		const id = n === 1 ? base : `${base}-${n}`;
+		if (!taken.has(id)) return id;
+	}
+}
+
+/** Newer than: compares dotted versions numerically (a pre-release is older than its release). */
+export const isNewerVersion = (a: string, b: string): boolean => cmp(a, b) > 0;
+
+export type RuntimeStatusKind = 'not-connected' | 'installing' | 'checking' | 'needs-signin' | 'ready' | 'update' | 'error';
+export type RuntimeStatus = { kind: RuntimeStatusKind; text: string; progress?: number | null; tone: 'muted' | 'warning' | 'success' | 'destructive' };
+export type CheckState = HarnessCheck | { error: string } | 'busy' | undefined;
+
+/** Short readable part of the CLI's own status line ("Logged in using claude.ai"), or undefined. */
+export function accountNote(c: HarnessCheck | undefined): string | undefined {
+	const d = c?.auth?.detail?.replace(/\s+/g, ' ').trim();
+	if (!d || d.length > 60) return undefined;
+	// "Signed in (claude.ai, team)." reads better as "signed in with claude.ai, team"
+	const m = /^signed in \((.+)\)\.?$/i.exec(d);
+	return m ? `signed in with ${m[1]}` : d;
+}
+
+/**
+ * The one status line of a card or an account: Not connected, Installing 42%, Needs sign-in,
+ * Ready, Update available, or an error in plain words.
+ */
+export function deriveStatus(input: {
+	runtime: Pick<HarnessRuntime, 'id' | 'jobs'>;
+	profile?: Pick<HarnessProfile, 'id' | 'settings'> | undefined;
+	check?: CheckState;
+	/** Newest version the registry offers (the `latest` tag), when known. */
+	latest?: string | undefined;
+}): RuntimeStatus {
+	const { runtime, profile, check, latest } = input;
+	const job = activeJob(runtime);
+	if (profile === undefined) {
+		if (job?.state === 'installing') {
+			const pct = jobProgress(job);
+			return { kind: 'installing', text: pct === null ? 'Installing…' : `Installing ${pct}%`, progress: pct, tone: 'warning' };
+		}
+		if (job?.state === 'error') return { kind: 'error', text: job.error ?? 'The install failed', tone: 'destructive' };
+		return { kind: 'not-connected', text: 'Not connected', tone: 'muted' };
+	}
+	if (check === undefined || check === 'busy') return { kind: 'checking', text: 'Checking…', tone: 'muted' };
+	if ('error' in check) return { kind: 'error', text: check.error, tone: 'destructive' };
+	if (!check.installed) return { kind: 'error', text: 'The CLI is not installed on this host any more', tone: 'destructive' };
+	const method = profile.settings.authMethod;
+	if (isPersonalAuth(method) && check.auth && !check.auth.loggedIn) {
+		// OpenCode's free `opencode/` models need no sign-in
+		const model = profile.settings.model;
+		if (runtime.id === 'opencode' && typeof model === 'string' && model.startsWith('opencode/')) return { kind: 'ready', text: 'Ready (the free model needs no sign-in)', tone: 'success' };
+		return { kind: 'needs-signin', text: 'Needs sign-in', tone: 'warning' };
+	}
+	if (!check.ok) return { kind: 'error', text: check.problems.length > 0 ? check.problems.join(' ') : 'Not ready', tone: 'destructive' };
+	const pinned = versionOf(profile);
+	if (pinned !== 'system' && latest !== undefined && isNewerVersion(latest, pinned)) return { kind: 'update', text: `Update available (${latest})`, tone: 'warning' };
+	const note = accountNote(check);
+	return { kind: 'ready', text: note ? `Ready · ${note}` : 'Ready', tone: 'success' };
+}
+
+/** The label of the primary button for a status. */
+export function primaryAction(kind: RuntimeStatusKind): 'connect' | 'sign-in' | 'update' | 'retry' | 'test' | 'none' {
+	switch (kind) {
+		case 'not-connected':
+			return 'connect';
+		case 'needs-signin':
+			return 'sign-in';
+		case 'update':
+			return 'update';
+		case 'error':
+			return 'retry';
+		case 'ready':
+			return 'test';
+		default:
+			return 'none';
+	}
+}
+
+/** The documented models of a runtime plus a custom one (`Other…`) the picker offers. */
+export const CUSTOM_MODEL = '__custom__';
+export const DEFAULT_MODEL_LABEL = 'Default (the CLI decides)';
+export function modelChoice(models: readonly { id: string; label: string }[], value: string | null | undefined): { select: string; custom: string } {
+	if (!value) return { select: '', custom: '' };
+	return models.some((m) => m.id === value) ? { select: value, custom: '' } : { select: CUSTOM_MODEL, custom: value };
+}
+
+/** Text of the sandbox row in Advanced: why it is off, or what it does. */
+export const sandboxHelp = (s: { ok: boolean; reason?: string | undefined }): string =>
+	s.ok ? 'Runs the CLI inside the OS sandbox: it can only write to its working folder.' : `Not available on this host${s.reason ? ` (${s.reason})` : ''}. The CLI runs without a sandbox.`;

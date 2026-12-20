@@ -567,11 +567,9 @@ describe('personal logins are for the owner, directly', () => {
     webIn('chat:a:t')
     webIn('chat:a:t', false)
     expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(false)
-    // never for child sessions, chat-bound sessions or other session kinds, marker or not
-    webIn('chat:a:t:agent:x')
+    // never for chat-bound sessions or other session kinds, marker or not (children: see C2)
     webIn('chat:a:t')
     webIn('api:a:r')
-    expect(await ownerSession(gateway({}), 'chat:a:t:agent:x')).toBe(false)
     expect(await ownerSession(gateway({ node: 'group' }), 'chat:a:t')).toBe(false)
     expect(await ownerSession(gateway({}), 'api:a:r')).toBe(false)
   })
@@ -620,19 +618,26 @@ describe('personal logins are for the owner, directly', () => {
     expect(await ownerSession(undefined, 'dm:agent-1')).toBe(false)
   })
 
-  test('children, workers and sub-agents are refused, an owner turn included (C2)', async () => {
-    const owner = gateway({ web: true, role: 'owner', node: 'direct' })
-    webIn('chat:a:t:agent:call1')
-    for (const id of [
-      'dm:a:agent:call1',
-      'chat:a:t:agent:call1',
-      'chat:a:t:worker:w1',
-      'channel:c:n:agent:call1',
-      'dm:a:worker:w1',
+  test('children, workers and sub-agents follow the turn that started them (C2)', async () => {
+    const children = (root: string): string[] => [`${root}:agent:call1`, `${root}:worker:w1`]
+    // the owner's web turn: its delegated children count as the owner
+    webIn('chat:a:t')
+    for (const id of children('chat:a:t')) expect(await ownerSession(gateway({}), id)).toBe(true)
+    webIn('chat:a:t', false)
+    // the same thread without the marker (script, reminder, background after the turn): refused
+    for (const id of children('chat:a:t')) expect(await ownerSession(gateway({}), id)).toBe(false)
+    // the owner's 1:1 chat DM: children count; a group, a member or a forwarded message: refused
+    const ownerDm = gateway({ role: 'owner', node: 'direct' })
+    for (const id of children('channel:c:n')) expect(await ownerSession(ownerDm, id)).toBe(true)
+    for (const g of [
+      gateway({ role: 'owner', node: 'group' }),
+      gateway({ role: 'member', node: 'direct' }),
+      gateway({ role: 'owner', node: 'direct', forwarded: true }),
     ]) {
-      expect(await ownerSession(owner, id)).toBe(false)
-      expect(await ownerSession(gateway({ web: true }), id)).toBe(false)
+      for (const id of children('channel:c:n')) expect(await ownerSession(g, id)).toBe(false)
     }
+    // a child id whose parent cannot be derived is refused
+    expect(await ownerSession(gateway({ web: true }), 'dm:a:something')).toBe(false)
   })
 })
 
@@ -812,5 +817,105 @@ describe('run booking (I8)', () => {
       sessionId: 'eh-test-session',
     })
     expect(held).toEqual(['/work/agent-1/dm_agent-1'])
+  })
+})
+
+describe('connect (one click)', () => {
+  const connect = (b: Boot, runtime: string, body: Json = {}) =>
+    call(b, 'POST', `/harness/runtimes/${runtime}/connect`, body)
+
+  test('the host binary is used: a system profile with safe defaults, no typing', async () => {
+    const b = boot({ harness: { probeSandbox: async () => ({ ok: true }) } })
+    const r = await connect(b, 'claude-code')
+    expect(r.status).toBe(200)
+    expect(r.json).toMatchObject({
+      state: 'ready',
+      profileId: 'claude',
+      created: true,
+      source: 'system',
+      version: 'system',
+    })
+    const o = (await call(b, 'GET', '/harness')).json
+    expect(o.sandbox).toEqual({ ok: true })
+    const p = o.profiles.find((x: Json) => x.id === 'claude')
+    expect(p.label).toBe('Claude Code')
+    expect(p.settings).toMatchObject({
+      version: 'system',
+      authMethod: 'system',
+      permissionMode: 'edit',
+      sandbox: 'os',
+      personal: true,
+      workdir: { mode: 'per-session' },
+    })
+    expect(
+      o.runtimes.find((x: Json) => x.id === 'claude-code').models.map((m: Json) => m.id),
+    ).toContain('sonnet')
+  })
+
+  test('a second click reuses the profile; "another account" adds claude-2 with its own login', async () => {
+    const b = boot({ harness: { probeSandbox: async () => ({ ok: true }) } })
+    await connect(b, 'claude-code')
+    const again = await connect(b, 'claude-code')
+    expect(again.json).toMatchObject({ state: 'ready', profileId: 'claude', created: false })
+    const second = await connect(b, 'claude-code', { newAccount: true })
+    expect(second.json).toMatchObject({ state: 'ready', profileId: 'claude-2', created: true })
+    const o = (await call(b, 'GET', '/harness')).json
+    expect(o.profiles.map((x: Json) => x.id).sort()).toEqual(['claude', 'claude-2'])
+    const two = o.profiles.find((x: Json) => x.id === 'claude-2')
+    expect(two.label).toBe('Claude Code 2')
+    expect(two.settings.authMethod).toBe('cli-login')
+  })
+
+  test('no host binary: installs the latest in the background, pins the exact version', async () => {
+    const b = boot({ harness: { probeSandbox: async () => ({ ok: true }) } })
+    b.fake.hold()
+    const first = await connect(b, 'codex')
+    expect(first.json.state).toBe('installing')
+    expect(first.json.job.version).toBe('latest')
+    expect((await connect(b, 'codex')).json.state).toBe('installing')
+    expect((await call(b, 'GET', '/harness')).json.profiles).toEqual([])
+    b.fake.release()
+    await until(async () => (await connect(b, 'codex')).json.state === 'ready')
+    const o = (await call(b, 'GET', '/harness')).json
+    const p = o.profiles.find((x: Json) => x.id === 'codex')
+    expect(p.settings).toMatchObject({
+      version: '2.1.339',
+      authMethod: 'cli-login',
+      personal: true,
+    })
+  })
+
+  test('a failed install is reported once; a runtime that cannot be installed says so', async () => {
+    const b = boot()
+    const sys = await connect(b, 'antigravity')
+    expect(sys.json.state).toBe('error')
+    expect(sys.json.message).toContain('not installed on this host')
+    expect((await connect(b, 'nope')).status).toBe(404)
+  })
+
+  test('the OS sandbox does not work here: the profile gets sandbox none', async () => {
+    const b = boot({
+      harness: {
+        probeSandbox: async () => ({ ok: false, reason: 'bubblewrap (bwrap) is not installed' }),
+      },
+    })
+    await connect(b, 'claude-code')
+    const o = (await call(b, 'GET', '/harness')).json
+    expect(o.sandbox).toEqual({ ok: false, reason: 'bubblewrap (bwrap) is not installed' })
+    expect(o.profiles[0].settings.sandbox).toBe('none')
+  })
+
+  test('an agent on a runtime keeps the CLI model it picked', async () => {
+    const b = boot({ harness: { probeSandbox: async () => ({ ok: false }) } })
+    await connect(b, 'claude-code')
+    const made = await call(b, 'POST', '/agents', {
+      name: 'Runner',
+      instructions: 'Run.',
+      modelProfile: 'claude',
+      model: 'sonnet',
+    })
+    expect(made.status).toBe(201)
+    expect(made.json.modelProfile).toBe('claude')
+    expect(made.json.model).toBe('sonnet')
   })
 })
