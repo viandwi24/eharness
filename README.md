@@ -11,6 +11,8 @@ prompt assembly, skills, MCP, history that survives restarts, compaction, approv
 **eharness** is that skeleton as a library. You keep your server, auth, database and domain logic;
 it standardises the parts every harness reimplements and stays out of the rest.
 
+**Documentation:** [viandwi24.github.io/eharness](https://viandwi24.github.io/eharness/) (quick start, core concepts, modules and the full API reference).
+
 **Status.** The contracts in [`docs/specs`](docs/specs) are implemented and tested. Before 1.0,
 breaking changes ship only in minor versions with a migration note in the
 [changelog](CHANGELOG.md) and in [Upgrading](docs/guides/upgrading.md)

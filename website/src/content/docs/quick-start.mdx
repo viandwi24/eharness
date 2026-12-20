@@ -1,0 +1,218 @@
+---
+title: Quick start
+description: Install eharness, run your first agent with a tool, keep a session in memory and stream it to a chat UI.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+This page takes you from an empty folder to a streaming chat. It needs Node 22 or newer, or Bun,
+and an API key for a model. Every code sample here is type-checked against the real API on each
+build.
+
+## 1. Install
+
+<Tabs syncKey="pkg">
+<TabItem label="npm">
+
+```bash
+npm install eharness ai zod
+```
+
+</TabItem>
+<TabItem label="pnpm">
+
+```bash
+pnpm add eharness ai zod
+```
+
+</TabItem>
+<TabItem label="bun">
+
+```bash
+bun add eharness ai zod
+```
+
+</TabItem>
+<TabItem label="yarn">
+
+```bash
+yarn add eharness ai zod
+```
+
+</TabItem>
+</Tabs>
+
+eharness is ESM only. `ai` and `zod` are peer dependencies. Add `@ai-sdk/mcp` only if you use
+`eharness/mcp`.
+
+## 2. Your first agent
+
+An agent is a configuration value. It has no live state. You give it a model, instructions and
+tools, then open sessions on it.
+
+```ts title="agent.ts" sample="agent.ts"
+import { tool } from 'ai'
+import { defineHarnessAgent } from 'eharness'
+import { z } from 'zod/v4'
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6', // an AI Gateway id, or any AI SDK model
+  contextWindow: 200_000,
+  instructions: 'You are a concise assistant.',
+  tools: {
+    get_time: tool({
+      description: 'Current time as an ISO string',
+      inputSchema: z.object({}),
+      execute: async () => new Date().toISOString(),
+    }),
+  },
+})
+
+const run = agent.session('demo').send('What time is it?')
+
+for await (const chunk of run.stream) {
+  if (chunk.type === 'text-delta') process.stdout.write(chunk.delta)
+}
+
+const result = await run.result // never rejects: a failed turn ends with stop: 'error'
+console.log(`\n${result.stop} after ${result.steps} steps`)
+if (result.stop === 'error') console.error(result.error?.code, result.error?.message)
+```
+
+Run it with an API key set:
+
+```bash
+export AI_GATEWAY_API_KEY=...
+node agent.ts   # or: bun agent.ts
+```
+
+A few things to know:
+
+- `model` is a gateway string, which reads `AI_GATEWAY_API_KEY`, or any AI SDK model such as
+  `anthropic('claude-sonnet-4-6')` from `@ai-sdk/anthropic`.
+- `contextWindow` drives compaction. Set it, or pass a `models` catalog. Without it the agent
+  assumes 128k and warns once.
+- `tools` are plain AI SDK tools. The model can call `get_time` and the loop feeds the result back.
+- `send()` returns a **run**. Read `run.stream` for chunks, and await `run.result` for the outcome.
+  The result tells you why the turn stopped (`stop`) and how many steps it took.
+
+## 3. A session with memory
+
+A session is one conversation, identified by a `sessionId` string. eharness stores every message
+through two small adapters. The library ships in-memory versions, which are also the default. Pass
+them explicitly so the seam is visible:
+
+```ts title="session.ts" sample="session.ts"
+import { defineHarnessAgent } from 'eharness'
+import { inMemoryMessages, inMemoryState } from 'eharness/storage/memory'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  instructions: 'You are a concise assistant.',
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
+})
+
+const session = agent.session('chat-1')
+
+await session.send('My name is Ada.').result
+await session.send('What is my name?').result // the model sees the first turn
+
+const stored = await session.messages()
+console.log(`${stored.length} messages stored`)
+
+// Open the same id again: it loads the history from storage.
+const again = agent.session('chat-1')
+console.log((await again.messages()).length)
+
+await agent.close()
+```
+
+The model sees the history on the second turn because the session loads it from storage. To keep it
+across restarts, implement `MessageAdapter` (`load`, `save`, `lastId`) and `StateAdapter` over your
+database and pass them in `storage`. The `eharness/testing` conformance suites check your adapter.
+
+## 4. Stream it to a chat UI
+
+eharness speaks the AI SDK UI message stream, so `useChat` works without glue code. Add one route.
+It turns the `useChat` request into `send`, approval answers, `regenerate` or `edit`:
+
+```ts title="app/api/chat/route.ts" sample="route.ts"
+import { handleChatRequest } from 'eharness'
+import { agent } from './agent.ts'
+
+declare function authenticate(req: Request): Promise<{ id: string }> // yours
+declare function userOwnsChat(userId: string, chatId: string): Promise<boolean> // yours
+
+// POST /api/chat: send, approval answers, regenerate and edit in one route
+export async function POST(req: Request): Promise<Response> {
+  const user = await authenticate(req)
+  const body = await req.json() // useChat's { id, messages, trigger, messageId }
+  if (!(await userOwnsChat(user.id, body.id))) return new Response(null, { status: 404 })
+  return await handleChatRequest(agent.session(body.id), body, {
+    runtime: { userId: user.id },
+  }).toResponse()
+}
+
+// GET /api/chat/[id]/stream: useChat({ resume: true }) replays the running turn
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> },
+): Promise<Response> {
+  const { id } = await params
+  const user = await authenticate(req)
+  if (!(await userOwnsChat(user.id, id))) return new Response(null, { status: 404 })
+  const run = agent.session(id).attach()
+  return run ? run.toStreamResponse() : new Response(null, { status: 204 })
+}
+```
+
+eharness knows only the session id. Authentication and chat ownership are yours, which is why the
+route checks both. On the browser side, type the messages from your agent and point `useChat` at the
+route:
+
+```tsx title="chat.tsx" sample="chat.tsx"
+import { useChat } from '@ai-sdk/react'
+import { DefaultChatTransport } from 'ai'
+import type { InferHarnessUIMessage } from 'eharness'
+import { useState } from 'react'
+import type { agent } from './agent.ts'
+
+type ChatMessage = InferHarnessUIMessage<typeof agent>
+
+export function Chat({ id }: { id: string }) {
+  const [input, setInput] = useState('')
+  const { messages, sendMessage, status } = useChat<ChatMessage>({
+    id,
+    transport: new DefaultChatTransport({ api: '/api/chat' }),
+  })
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        void sendMessage({ text: input })
+        setInput('')
+      }}
+    >
+      {messages.map((message) => (
+        <p key={message.id}>
+          {message.parts.map((part) => (part.type === 'text' ? part.text : null))}
+        </p>
+      ))}
+      <input value={input} onChange={(event) => setInput(event.target.value)} />
+      <button disabled={status !== 'ready'}>Send</button>
+    </form>
+  )
+}
+```
+
+`InferHarnessUIMessage` types every custom data part, tool and message kind your agent declares, so
+`message.parts` is fully typed.
+
+## Next steps
+
+- [Core concepts](/core-concepts/): the vocabulary of plugins, sessions, turns and storage.
+- [Guides](/guides/): task-oriented walkthroughs, from tools and skills to approvals and production.
+- [Modules](/modules/): every optional subpath module and when to use it.
+- [API reference](/api/): every exported function, type and interface.

@@ -1,0 +1,82 @@
+---
+title: Introduction
+description: eharness is a thin layer on the Vercel AI SDK v7 for building your own agent harness. It standardises the parts every harness reimplements and leaves the rest to you.
+---
+
+eharness is a TypeScript library for building **your own agent harness** on top of the
+[Vercel AI SDK](https://ai-sdk.dev) v7. A harness is everything around the model call: the step
+loop, prompt assembly, tools and skills, message history, streaming to a UI, approvals and
+compaction. Every serious agent ends up writing the same one. eharness is that skeleton, as a
+library.
+
+You keep your server, your auth, your database and your domain logic. eharness covers the part that
+is the same in every project.
+
+## The problem it solves
+
+AI SDK gives you excellent primitives: `streamText`, `tool()`, `UIMessage`,
+`createUIMessageStream`. It does not give you the harness around them. So each project writes:
+
+- a step loop with stop conditions, progress checks and cost caps,
+- system prompt assembly from many sources,
+- tools that need per-session state,
+- skills (`SKILL.md` folders) and on-demand loading,
+- an MCP client lifecycle,
+- a message history that survives restarts and shrinks when it grows,
+- a UI stream with custom data parts,
+- a way to extend all of the above without forking.
+
+eharness gives you that once, built directly on AI SDK types. There are no parallel message, tool
+or stream shapes: messages are `UIMessage`s, tools are `tool()`, models are `LanguageModel`, and the
+stream works with `useChat` as is.
+
+## What eharness standardises
+
+| Area | What you get |
+|---|---|
+| **Plugins** | `definePlugin` bundles tools, skills, instructions, hooks, services and UI data parts. Declare them as constants or load them at runtime. |
+| **Context** | Instructions, tools, skills and MCP servers, resolved statically or per request, in a prompt-cache friendly order. |
+| **Messages** | Stored `UIMessage`s are the single source of truth. What the model sees is a projection of them. |
+| **Streaming** | The AI SDK UI message stream, with typed custom data parts and resumable turns. |
+| **Sessions** | `agent.session(id)` with `send`, `respond`, `regenerate`, `edit`, steering and abort. |
+| **Compaction** | One fixed, tested algorithm that summarises older turns and keeps recent ones verbatim. |
+| **Approvals and budgets** | Risk-based tool approvals, step budgets, a progress guard and USD cost caps. |
+
+## What it leaves to you
+
+| Area | Why |
+|---|---|
+| **Storage** | Messages and state go through small adapter contracts. The library ships memory adapters and conformance suites, so your Postgres or Redis adapter is provably correct. |
+| **Server, routes, auth** | eharness knows only a `sessionId` string. Who owns which chat is your decision. |
+| **Infrastructure** | Filesystems, sandboxes, queues and pricing data are injected, never fetched by the library. |
+| **Domain logic** | Your tools, your instructions, your skills. |
+
+## Product building blocks
+
+On top of the core, optional subpath modules cover what most products need: a virtual
+`filesystem`, `shell`, `permissions`, `subagent`, `memory`, `todos`, `web`, `providers`,
+`connectors`, an `activity` feed, an `http` module and a browser `client`. Each is a separate import
+(`eharness/filesystem`, `eharness/http`, and so on) built only on the public API, so you pay for
+what you import. The [API reference](/api/) lists every subpath.
+
+## How it relates to other tools
+
+| | What it is | Relation to eharness |
+|---|---|---|
+| AI SDK core (`ai`) | Model calls, tools, streams, UI messages | eharness is built directly on it |
+| AI SDK Harnesses | Adapters that run existing harness runtimes in a sandbox | A different layer. eharness is for building your own |
+| Agent frameworks | Opinionated stacks that own workflows, memory and deployment | eharness is a library, not a framework, and has no opinion on your infrastructure |
+
+## Requirements
+
+- Node 22 or newer, or Bun. The package is ESM only.
+- `ai` v7 and `zod` as peer dependencies. `@ai-sdk/mcp` only if you use `eharness/mcp`.
+- eharness has no runtime dependencies of its own.
+
+Before 1.0, breaking changes ship only in minor versions, with a migration note in the
+[changelog](/project/changelog/). Modules marked *Draft* may change in a minor release.
+
+## Next
+
+- [Quick start](/quick-start/): a working agent, a session and a chat UI in a few minutes.
+- [Core concepts](/core-concepts/): the vocabulary you will see everywhere.

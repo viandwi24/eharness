@@ -1,0 +1,67 @@
+---
+title: Core concepts
+description: The eight ideas behind eharness, in one page — agent, plugins, context, sessions, turns, kind messages, storage and compaction.
+---
+
+Learn these eight terms and the rest of the docs read easily.
+
+## Agent
+
+`defineHarnessAgent(config)` returns an **agent**: configuration plus plugins, with no live state.
+It validates everything at boot, so a conflict between two plugins throws when you define the agent,
+not in the middle of a conversation. Open conversations with `agent.session(id)`.
+
+## Plugins
+
+A **plugin** bundles capabilities: tools, skills, instructions, hooks, services and UI data
+parts. `definePlugin` creates one. A plugin can provide a typed **service** (for example `fs`) that
+other plugins read as `ctx.services`. The shipped modules such as `filesystem` or `todos` are
+ordinary plugins built only on the public API.
+
+## Context
+
+Everything the model sees besides messages is **context**: instructions, tools, skills and MCP
+servers. Each can be a constant in code or a loader resolved at runtime, per user or per turn. The
+agent does not care which. Static parts come first in the prompt and dynamic parts after, to keep
+the provider's prompt-cache prefix stable.
+
+## Sessions
+
+A **session** is one live conversation, identified by a `sessionId` string. It owns the message
+history and a JSON state. You drive it with `send`, `respond`, `regenerate` and `edit`, and you can
+steer or abort a turn that is running. Your own per-request values (user, tenant) pass as
+`runtime` and are never persisted or trusted from the model.
+
+## Turns
+
+A **turn** is one run of the loop. It writes one assistant message, possibly over many **steps**,
+where a step is one model call. Turns have stop reasons (`complete`, `tool-pending`, `max-steps`,
+`cost-cap`, `stuck`, `error`, and more). `run.result` never rejects: failures end the turn with
+`stop: 'error'`.
+
+## Kind messages
+
+Not every message comes from the model. A **kind message** is an ordinary `UIMessage` with
+`metadata.eharness.kind` and exactly one `data-<kind>` part, for example the compaction marker
+`eh.compaction`. There are no side tables: custom records live in the same history, so a reload
+reproduces the same conversation.
+
+## Storage
+
+Storage is the extension point. `MessageAdapter` and `StateAdapter` are two- and three-method
+contracts you implement for your own database. An optional `InboxAdapter` makes input durable
+across instances, and a stream log lets a browser resume a running turn on another server. The
+library ships memory adapters and conformance suites, nothing more.
+
+## Compaction
+
+Long conversations outgrow the context window. eharness keeps every message in storage and sends
+the model a **view**: a summary of older turns, the recent turns verbatim and the current turn.
+The algorithm is fixed and tested, and you tune a few knobs (`summarizeAt`, `keepLast`, the
+summariser model). What the model sees is always a **projection** of stored messages.
+
+## Where to go next
+
+- [Quick start](/quick-start/) puts these pieces in running code.
+- [Guides](/guides/) cover each area in depth.
+- The [API reference](/api/) documents every symbol, and [Modules](/modules/) the optional subpaths.

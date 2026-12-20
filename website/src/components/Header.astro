@@ -1,0 +1,54 @@
+---
+// Override: the docs search lives at the top of the sidebar, so the header carries it only on
+// pages without a sidebar (the landing page). Everything else is Starlight's own header.
+import SiteTitle from 'virtual:starlight/components/SiteTitle'
+import Search from 'virtual:starlight/components/Search'
+import SocialIcons from 'virtual:starlight/components/SocialIcons'
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect'
+
+const { hasSidebar } = Astro.locals.starlightRoute
+---
+
+<div class="header">
+  <div class="title-wrapper"><SiteTitle /></div>
+  <div class="middle print:hidden">{!hasSidebar && <Search />}</div>
+  <div class="right-group print:hidden">
+    <SocialIcons />
+    <ThemeSelect />
+  </div>
+</div>
+
+<style>
+  @layer starlight.core {
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--sl-nav-gap);
+      height: 100%;
+    }
+    .title-wrapper {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      overflow: clip;
+      padding: 0.25rem;
+      margin: -0.25rem;
+    }
+    .middle {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+    }
+    .right-group {
+      display: none;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    @media (min-width: 50rem) {
+      .right-group {
+        display: flex;
+      }
+    }
+  }
+</style>

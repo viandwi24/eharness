@@ -1,0 +1,76 @@
+---
+sidebar:
+  label: Overview
+  order: 0
+title: Modules
+description: Every import path of the eharness package, when you need it, its stability, and a link to its API reference.
+---
+
+eharness ships one package with many entry points: the core, `eharness`, and optional subpaths such
+as `eharness/filesystem`. You rarely need more than a few. Nothing is installed separately, and
+subpaths you do not import cost nothing.
+
+| Label | Meaning |
+|---|---|
+| **stable** | Accepted public API. Breaking changes follow the [API stability policy](https://github.com/viandwi24/eharness/blob/main/docs/engineering/api-stability.md). |
+| **experimental** | Draft. May change in any minor release before 1.0, never in a patch. |
+| **deprecated** | Kept until 1.0, removed then unless a product adopts it. |
+
+Everything is runtime neutral (Node 22 or newer, and Bun), except the Node-only entry points
+`filesystem/node`, `shell`, `browser/node` and `web/node`.
+
+## Core modules
+
+Almost every agent uses these. They are stable.
+
+| Import | Use it when | Stability |
+|---|---|---|
+| [`eharness`](/api/eharness/) | always: `defineHarnessAgent`, sessions, plugins, messages, compaction, approvals, stream. The model catalog and cost, `createJudge`, `observe`, stream resume and a few options are Draft inside it (marked `@experimental`). | stable |
+| [`eharness/filesystem`](/api/eharness-filesystem/) | the model should read and write files (`read_file`, `edit_file`, ...), or you load skills from files. | stable |
+| [`eharness/filesystem/memory`](/api/eharness-filesystem-memory/) | tests, prototypes, an agent whose files do not need to survive a restart. | stable |
+| [`eharness/filesystem/node`](/api/eharness-filesystem-node/) | the agent works on real directories (Node-only, ADR-0036). | stable |
+| [`eharness/storage/memory`](/api/eharness-storage-memory/) | tests and single-process apps; production writes its own adapter ([storage adapter guide](https://github.com/viandwi24/eharness/blob/main/docs/guides/writing-a-storage-adapter.md)). | stable |
+| [`eharness/mcp`](/api/eharness-mcp/) | tools from MCP servers (optional peer `@ai-sdk/mcp`). | stable |
+| [`eharness/testing`](/api/eharness-testing/) | scripted models, conformance suites for your adapters. | stable |
+
+## Common modules
+
+Most real harnesses add some of these. They are Draft: they may change in a minor release before 1.0.
+
+| Import | Use it when | Stability |
+|---|---|---|
+| [`eharness/permissions`](/api/eharness-permissions/) | rule-based tool permissions (`Bash(git *)`), modes, plan mode, the `auto` classifier. | experimental |
+| [`eharness/subagent`](/api/eharness-subagent/) | the model delegates work to child sessions (`agent` tool), including background children. | experimental |
+| [`eharness/todos`](/api/eharness-todos/) | a visible checklist the model keeps (`todo_write`) and "keep going while todos are open". | experimental |
+| [`eharness/memory`](/api/eharness-memory/) | file-based long-term memory with pinned files in the reminder. | experimental |
+| [`eharness/ask`](/api/eharness-ask/) | the model asks the user a multiple-choice question (works headless too). | experimental |
+| [`eharness/web`](/api/eharness-web/) | `web_fetch` (SSRF guards) and `web_search`. | experimental |
+| [`eharness/web/node`](/api/eharness-web-node/) | a DNS resolver for `webFetch` private-address checks (Node-only). | experimental |
+| [`eharness/shell`](/api/eharness-shell/) | `bash` with background tasks and an OS sandbox (Node-only). | experimental |
+| [`eharness/providers`](/api/eharness-providers/) | users pick providers and models at runtime: profiles, secret vault, model catalogs. | experimental |
+| [`eharness/http`](/api/eharness-http/) | serve an agent as a `fetch`-style endpoint: chat with resume, session reads, attention, activity. | experimental |
+| [`eharness/client`](/api/eharness-client/) | the browser side of `eharness/http`: typed client, chat session, activity feed (runtime imports only `ai`). | experimental |
+| [`eharness/client/react`](/api/eharness-client-react/) | React bindings by injection (no React peer dependency). | experimental |
+
+## Advanced and product modules
+
+Reach for these on purpose, for a specific product need.
+
+| Import | Use it when | Stability |
+|---|---|---|
+| [`eharness/activity`](/api/eharness-activity/) | an audit/event feed of session activity and an attention queue (pending approvals, questions) across sessions. | experimental |
+| [`eharness/connectors`](/api/eharness-connectors/) | a connectors screen: definitions, connections, per-agent enablement, setup flows, OAuth. | experimental |
+| [`eharness/scheduler`](/api/eharness-scheduler/) | schedules (cron, interval, one-shot) that fire into sessions across instances. | experimental |
+| [`eharness/identity`](/api/eharness-identity/) | one person with many platform accounts, pairing codes, roles by risk. | experimental |
+| [`eharness/channels`](/api/eharness-channels/) | delivery to chat platforms: rate governor, outbox with retries, mention safety. | experimental |
+| [`eharness/handoff`](/api/eharness-handoff/) | the agent asks a person and the turn parks until any instance records the answer. | experimental |
+| [`eharness/limits`](/api/eharness-limits/) | step budgets, readable budget stops, long jobs as chained bounded turns. | experimental |
+| [`eharness/codes`](/api/eharness-codes/) | a UI that renders stop reasons or `eh.notice` codes and must not import the runtime. | experimental |
+| [`eharness/clock`](/api/eharness-clock/) | the model needs the current time or time-zone arithmetic (`datetime`). | experimental |
+| [`eharness/code`](/api/eharness-code/) | the model runs Python over the virtual file system. | experimental |
+| [`eharness/browser`](/api/eharness-browser/) | the agent drives a real browser (snapshots, refs, screenshots, live view). | experimental |
+| [`eharness/browser/node`](/api/eharness-browser-node/) | managed Chrome / Lightpanda runtimes for `eharness/browser` (Node-only). | experimental |
+| [`eharness/group`](/api/eharness-group/) | multi-party chat gating. Migration: [group chat](https://github.com/viandwi24/eharness/blob/main/docs/guides/group-chat.md#deprecated-removed-in-10). | deprecated |
+| [`eharness/guard`](/api/eharness-guard/) | LLM approval judge. Use the `auto` mode of `eharness/permissions`: [guard](https://github.com/viandwi24/eharness/blob/main/docs/guides/guard.md#deprecated-removed-in-10). | deprecated |
+| [`eharness/openapi`](/api/eharness-openapi/) | OpenAPI operations as tools. Use your own tools or MCP: [OpenAPI tools](https://github.com/viandwi24/eharness/blob/main/docs/guides/openapi-tools.md#deprecated-removed-in-10). | deprecated |
+

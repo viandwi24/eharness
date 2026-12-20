@@ -1,0 +1,40 @@
+---
+// Override: wordmark with an inline monochrome mark and the package version.
+// Documented in website/README.md ("Component overrides").
+declare const __EH_VERSION__: string
+const version = __EH_VERSION__
+const { siteTitleHref } = Astro.locals.starlightRoute
+---
+
+<a href={siteTitleHref} class="site-title" aria-label="eharness home">
+  <svg class="mark" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square" aria-hidden="true">
+    <path d="M5 4v16M5 12h9M19 4v16"></path>
+  </svg>
+  <span class="word" translate="no">eharness</span>
+</a>
+<span class="version" title="Latest released version">v{version}</span>
+
+<style>
+  .site-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--sl-color-white);
+    text-decoration: none;
+  }
+  .word {
+    font-size: 1.0625rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .version {
+    margin-inline-start: 0.5rem;
+    padding: 0.05rem 0.45rem;
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 999px;
+    color: var(--sl-color-gray-3);
+    font-family: var(--sl-font-mono);
+    font-size: 0.6875rem;
+    line-height: 1.5;
+  }
+</style>

@@ -14,7 +14,8 @@
       "!.changeset/*.md",
       "!scripts/exports.snapshot.json",
       "!!examples/team/web",
-      "!!examples/team/shared"
+      "!!examples/team/shared",
+      "!!website"
     ]
   },
   "formatter": {

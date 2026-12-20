@@ -1,0 +1,66 @@
+---
+title: eharness
+description: Build your own agent harness on the Vercel AI SDK v7. Plugins, context, messages, streaming, sessions and compaction, with storage you plug in.
+template: splash
+pagefind: true
+editUrl: false
+---
+
+import { Tabs, TabItem, Code } from '@astrojs/starlight/components';
+import landing from '../../../samples/landing.ts?raw';
+
+export const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+export const cards = [
+  { title: 'Quick start', text: 'Install, run an agent, keep a session, stream to a UI.', href: '/quick-start/' },
+  { title: 'Guides', text: 'Task-oriented walkthroughs, from tools to production.', href: '/guides/' },
+  { title: 'Modules', text: 'Every optional subpath module and when to use it.', href: '/modules/' },
+  { title: 'API reference', text: 'Every exported function, type and interface.', href: '/api/' },
+  { title: 'Examples', text: 'Runnable programs for common harness shapes.', href: '/examples/' },
+  { title: 'GitHub', text: 'Source, issues and releases.', href: 'https://github.com/viandwi24/eharness', external: true },
+];
+
+<div class="landing">
+
+<section class="landing-hero">
+  <p class="landing-eyebrow">TypeScript library for AI SDK v7</p>
+  <h1>Build your own agent harness.</h1>
+  <p class="landing-lede">
+    The plugins, context, messages, streaming, sessions and compaction every agent needs,
+    as a thin layer on the AI SDK. You keep your storage, server and domain logic.
+  </p>
+
+  <div class="landing-actions">
+    <a class="landing-btn landing-btn-primary" href={`${base}/quick-start/`}>Get started</a>
+    <a class="landing-btn" href={`${base}/introduction/`}>Introduction</a>
+  </div>
+
+  <div class="landing-install">
+    <Tabs syncKey="pkg">
+      <TabItem label="npm"><Code code="npm install eharness ai zod" lang="bash" frame="none" /></TabItem>
+      <TabItem label="pnpm"><Code code="pnpm add eharness ai zod" lang="bash" frame="none" /></TabItem>
+      <TabItem label="bun"><Code code="bun add eharness ai zod" lang="bash" frame="none" /></TabItem>
+      <TabItem label="yarn"><Code code="yarn add eharness ai zod" lang="bash" frame="none" /></TabItem>
+    </Tabs>
+  </div>
+</section>
+
+<section class="landing-cards">
+  {cards.map((card) => (
+    <a
+      class="landing-card"
+      href={card.external ? card.href : `${base}${card.href}`}
+      {...(card.external ? { target: '_blank', rel: 'noopener' } : {})}
+    >
+      <span class="landing-card-title">{card.title}</span>
+      <span class="landing-card-text">{card.text}</span>
+    </a>
+  ))}
+</section>
+
+<section class="landing-sample">
+  <h2>An agent in a few lines</h2>
+  <p>A tool, a file system plugin and a session. The same agent streams to <code>useChat</code> with one route.</p>
+  <Code code={landing.replace(/^\/\/ Sample [^\n]*\n/, '').trim()} lang="ts" title="agent.ts" />
+</section>
+
+</div>

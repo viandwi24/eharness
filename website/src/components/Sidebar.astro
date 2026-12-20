@@ -1,0 +1,19 @@
+---
+// Override: search box at the top of the sidebar, then the custom list.
+import MobileMenuFooter from 'virtual:starlight/components/MobileMenuFooter'
+import Search from 'virtual:starlight/components/Search'
+import SidebarPersister from '@astrojs/starlight/components/SidebarPersister.astro'
+import SidebarList from './SidebarList.astro'
+
+const { sidebar } = Astro.locals.starlightRoute
+---
+
+<div class="search"><Search /></div>
+<SidebarPersister><SidebarList sublist={sidebar} /></SidebarPersister>
+<div class="md:sl-hidden"><MobileMenuFooter /></div>
+
+<style>
+  .search {
+    margin-bottom: 1rem;
+  }
+</style>

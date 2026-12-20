@@ -79,6 +79,7 @@ Update this table in the same commit that changes a phase's status.
 | P67 | [Team: harness runtimes](P67-team-harness.md) — Settings page for runtimes, versions and profiles, login wizard, check, worker tools on agents, owner-only personal logins, run log | done | P65, P66 | — |
 | P68 | [Seamless files and browsing](P68-seamless-files-browser.md) — team: `attach_files` (files and links into the chat that asked, size-aware), signed read links for artifacts, file cards in the web chat (part A); PDF and Python libraries, skills, new-agent defaults and browser (part B) | in progress | P65–P67 | — |
 | P69 | [Agent runtimes as providers and models](P69-runtime-models.md) — `harnessLanguageModel()` (spec 37 §5.5), runtime profiles as an agent's model in the team app, one Providers page for providers and runtimes, owner-only personal logins | done | P65–P67 | — |
+| P70 | [Docs website](P70-docs-website.md) — Astro Starlight site in `website/` on GitHub Pages: generated API reference, quick start, core concepts, search, `llms.txt`, Copy Markdown; guides, modules and examples content to follow | in progress | — | — |
 
 **P13–P20 ship together as 0.4.0.** All of them are committed directly on `main` (no phase
 branches); each phase adds its own changeset (P13 `patch`, feature phases `minor`), and the next

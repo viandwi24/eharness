@@ -1,0 +1,47 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "isolatedDeclarations": false,
+    "jsx": "react-jsx",
+    "types": [
+      "bun"
+    ],
+    "paths": {
+      "eharness": [
+        "../../src/index.ts"
+      ],
+      "eharness/*": [
+        "../../src/*"
+      ],
+      "ai": [
+        "../../node_modules/ai"
+      ],
+      "zod": [
+        "../../node_modules/zod"
+      ],
+      "zod/*": [
+        "../../node_modules/zod/*"
+      ],
+      "@ai-sdk/provider": [
+        "../../node_modules/@ai-sdk/provider"
+      ],
+      "@ai-sdk/provider-utils": [
+        "../../node_modules/@ai-sdk/provider-utils"
+      ],
+      "@ai-sdk/gateway": [
+        "../../node_modules/@ai-sdk/gateway"
+      ]
+    },
+    "lib": [
+      "ES2023",
+      "DOM",
+      "DOM.Iterable",
+      "DOM.AsyncIterable"
+    ]
+  },
+  "include": [
+    "."
+  ]
+}

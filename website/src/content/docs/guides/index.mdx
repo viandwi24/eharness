@@ -1,0 +1,102 @@
+---
+sidebar:
+  label: Overview
+  order: 0
+title: Guides
+description: A map of the task-oriented guides for eharness, grouped by what you are building.
+---
+
+Guides walk through one task at a time. Start with the [Quick start](/quick-start/) and
+[Core concepts](/core-concepts/), then pick the guide for what you are building. Each guide below
+opens its full text in the repository, where it is maintained next to the code and tested examples.
+The contracts behind them are the [specs](https://github.com/viandwi24/eharness/tree/main/docs/specs).
+
+## Start here
+
+| Guide | You will learn |
+|---|---|
+| [Which module do I need?](https://github.com/viandwi24/eharness/blob/main/docs/guides/start-here.md) | the 33 entry points in three groups, when you need each, its stability label (stable, experimental, deprecated) and a 20-line example |
+| [Getting started](/quick-start/) | install, a first agent, run it on Node or Bun, offline testing, tools that use the running chat, serving `useChat`, a tour of cost, approvals, waits, memory and several instances, defaults |
+| [Upgrading to 0.7 and 0.8](https://github.com/viandwi24/eharness/blob/main/docs/guides/upgrading.md) | 0.7 to 0.8 (renames, removed exports, breaking changes by area, behaviour changes) and 0.6 to 0.7, with migration snippets and known gaps |
+| [Reference](https://github.com/viandwi24/eharness/blob/main/docs/guides/reference.md) | every option, method, stop reason, error and warning at a glance |
+
+## Build an agent
+
+| Guide | You will learn |
+|---|---|
+| [Instructions, tools and MCP](https://github.com/viandwi24/eharness/blob/main/docs/guides/tools-and-mcp.md) | static and dynamic instructions/tools, tool sources, tool search, `mcpServerSource`, output limits, timeouts, per-turn models |
+| [Skills](https://github.com/viandwi24/eharness/blob/main/docs/guides/skills.md) | static skills, `SKILL.md` folders, custom skill sources |
+| [Filesystem](https://github.com/viandwi24/eharness/blob/main/docs/guides/filesystem.md) | the `filesystem()` plugin: file tools, safety rules, services, custom adapters |
+| [Writing a plugin](https://github.com/viandwi24/eharness/blob/main/docs/guides/writing-a-plugin.md) | `definePlugin`: tools, services, hooks, state, data parts |
+| [Structured output](https://github.com/viandwi24/eharness/blob/main/docs/guides/structured-output.md) | typed final answers: `output: { schema }`, tool vs native mode, retries, `'output-invalid'`, storage |
+| [Rendering data parts](https://github.com/viandwi24/eharness/blob/main/docs/guides/rendering-data-parts.md) | custom UI data: persistent vs transient, kinds, typed rendering |
+| [Evals](https://github.com/viandwi24/eharness/blob/main/docs/guides/evals.md) | scoring an agent against a fixed scenario: deterministic checks, rubric judge, budget cap, comparing runs |
+| [Testing](https://github.com/viandwi24/eharness/blob/main/docs/guides/testing.md) | `scriptedModel`, asserting on prompts and results, conformance suites |
+
+## Sessions, storage and scale
+
+| Guide | You will learn |
+|---|---|
+| [Writing a storage adapter](https://github.com/viandwi24/eharness/blob/main/docs/guides/writing-a-storage-adapter.md) | `MessageAdapter`, `StateAdapter`, `SessionLock`, `InboxAdapter`, conformance tests |
+| [Running several instances](https://github.com/viandwi24/eharness/blob/main/docs/guides/multi-instance.md) | lock, `setIf`, `lastId`, the durable inbox (queue, steer, wake, collect, abort across instances), poison items and dead-letter, sweeper |
+| [Long-running turns](https://github.com/viandwi24/eharness/blob/main/docs/guides/long-running-turns.md) | step budget, wrap-up, progress guard (`'stuck'`), continuations, stop reasons |
+| [Context and compaction](https://github.com/viandwi24/eharness/blob/main/docs/guides/compaction.md) | summarization, markers, context stats, the guard, overflow recovery |
+| [External waits](https://github.com/viandwi24/eharness/blob/main/docs/guides/external-waits.md) | `externalTool()`: park a turn on a webhook / job / person, `resolveWait()` from any instance, timeouts, `expireWaits()` |
+| [Models and cost](https://github.com/viandwi24/eharness/blob/main/docs/guides/models-and-cost.md) | model catalog, models.dev, `costUsd`, nested usage, USD budgets, [budgets across sessions](https://github.com/viandwi24/eharness/blob/main/docs/guides/models-and-cost.md#budgets-across-sessions) (`budget.ledger`) |
+
+## Interaction and safety
+
+| Guide | You will learn |
+|---|---|
+| [Approvals and interaction](https://github.com/viandwi24/eharness/blob/main/docs/guides/approvals-and-interaction.md) | tool approval by policy or risk, audit hook, approval inbox, client tools, regenerate/edit, steer, queue, wake |
+| [Permissions](https://github.com/viandwi24/eharness/blob/main/docs/guides/permissions.md) | `eharness/permissions`: rules, modes, plan mode, shell analysis, protected paths; autonomous, CLI and web/server setups |
+| [Approval guard](https://github.com/viandwi24/eharness/blob/main/docs/guides/guard.md) | `guard()`: an LLM judge that can only tighten, the restricted transcript, cache, circuit breaker, cost |
+| [LLM judge: two modes](https://github.com/viandwi24/eharness/blob/main/docs/guides/llm-judge.md) | the approval guard (`tighten`) vs permissions auto mode (`decide`): one shared engine, when to use which, combining them |
+| [Frontend tools and page context](https://github.com/viandwi24/eharness/blob/main/docs/guides/client-tools.md) | request-declared client tools and page context: opt-in, validation, approval, timeouts, the cache cost |
+| [Ask the user](https://github.com/viandwi24/eharness/blob/main/docs/guides/ask.md) | `ask()`: multiple-choice questions, answering through the pending state, non-interactive fallback |
+| [Web fetch and search](https://github.com/viandwi24/eharness/blob/main/docs/guides/web.md) | `webFetch()` safety rules and `webSearch()` provider recipes |
+| [Shell](https://github.com/viandwi24/eharness/blob/main/docs/guides/shell.md) | the `shell()` plugin: `bash` with live output, background tasks and wake-ups, the local sandbox and OS isolation, profiles (server, CLI, web) |
+
+## Plugins
+
+| Guide | You will learn |
+|---|---|
+| [Todos](https://github.com/viandwi24/eharness/blob/main/docs/guides/todos.md) | the `todos()` plugin: checklist tool, rendering, reminders, enforcement |
+| [Memory](https://github.com/viandwi24/eharness/blob/main/docs/guides/memory.md) | the `memory()` plugin: per-user memory files, read-only roots, pinned files, audit, provider memory tools |
+| [OpenAPI tools](https://github.com/viandwi24/eharness/blob/main/docs/guides/openapi-tools.md) | `openApiSource()`: curate operations, base URL and auth, risk and approval, limits |
+| [Group chat](https://github.com/viandwi24/eharness/blob/main/docs/guides/group-chat.md) | `group()`: answer only when addressed, history of missed messages, bot-to-bot loop limit |
+| [Subagents](https://github.com/viandwi24/eharness/blob/main/docs/guides/subagents.md) | the `subagent()` plugin: child sessions, approvals inline / parked / by policy, background children, the manual pattern |
+| [Chunked work](https://github.com/viandwi24/eharness/blob/main/docs/guides/chunked-work.md) | process thousands of items without filling the context: collector and ingest, code pre-filter, manifest and resume, findings per chunk, reduce, report |
+| [Code sandbox](https://github.com/viandwi24/eharness/blob/main/docs/guides/code-sandbox.md) | `eharness/code`: `run_python` over the virtual file system, incremental sync and compare-and-set write-back, drivers and isolation, packages, disposable sandboxes, connector, `sync: false` |
+| [Browser agents](https://github.com/viandwi24/eharness/blob/main/docs/guides/browser-agents.md) | `eharness/browser`: an agent that opens pages, reads snapshots with refs, acts and sees screenshots; Chrome and Lightpanda, manual (CDP URL, container, hosted services) and managed modes, profiles and logins, live view and take-over, security, resources, troubleshooting |
+| [Scheduler](https://github.com/viandwi24/eharness/blob/main/docs/guides/scheduler.md) | `eharness/scheduler`: interval, one-off and cron schedules (croner as the parser) that fire into sessions across instances, idempotent fire ids, catch-up and overlap |
+| [Lead and role agents](https://github.com/viandwi24/eharness/blob/main/docs/guides/lead-and-role-agents.md) | a lead that hands work to role agents: roster from definitions, delegation briefs, park vs inline, follow-ups, limits, budgets, cost, when not to use it |
+
+## Products: providers, connectors, HTTP and browser
+
+| Guide | You will learn |
+|---|---|
+| [Providers and profiles](https://github.com/viandwi24/eharness/blob/main/docs/guides/providers-and-profiles.md) | `eharness/providers`: several providers and saved profiles, dynamic model lists, prices into the agent, a settings form, secrets, encrypted stores |
+| [Connectors](https://github.com/viandwi24/eharness/blob/main/docs/guides/connectors.md) | `eharness/connectors`: connect tools per workspace or agent, setup flows and OAuth, per-agent enablement and modes, built-in connectors, rendering flows in a UI |
+| [HTTP server](http-server.md) | `createHarnessHttp`: mount the chat, session, attention and activity routes on Hono, `Bun.serve` or Node; `authorize`; CORS headers |
+| [Web client](https://github.com/viandwi24/eharness/blob/main/docs/guides/web-client.md) | `eharness/client`: typed client, chat transport and session for Svelte and React, activity feed with restart detection, attention list |
+
+## Operate and ship
+
+| Guide | You will learn |
+|---|---|
+| [Observability](https://github.com/viandwi24/eharness/blob/main/docs/guides/observability.md) | `observe`: phase durations and counters, an OpenTelemetry / Prometheus bridge, warning dedupe window |
+| [Debugging and activity logs](https://github.com/viandwi24/eharness/blob/main/docs/guides/debugging-and-activity-logs.md) | the `model.call` hook: a log of every LLM call with raw request/response, tokens, cost, latency; retention |
+| [Production patterns](https://github.com/viandwi24/eharness/blob/main/docs/guides/production-patterns.md) | ephemeral context, episodic memory, background events, several instances, poison items, long waits and webhooks, cross-session budgets, guard in production, group bots, heartbeats ("silent OK"), skills from a database, and the security checklist |
+| [Production checklist](https://github.com/viandwi24/eharness/blob/main/docs/guides/production-checklist.md) | one page to review before shipping: correctness, restarts and instances, streaming, security, cost, observability |
+
+## Walkthroughs and example apps
+
+| Guide | You will learn |
+|---|---|
+| [Walkthrough: multi-user server](https://github.com/viandwi24/eharness/blob/main/docs/guides/walkthrough-server.md) | `examples/team` read in the order you would build it: storage, lock, stream log, inbox, recovery, background children, approvals, activity feed, `eharness/http`, `eharness/client`; why each exists and what breaks without it |
+| [Walkthrough: single-process CLI](https://github.com/viandwi24/eharness/blob/main/docs/guides/walkthrough-cli.md) | `examples/coder` the same way: workspace, shell, interactive permissions, compaction, todos, subagents, skills, MCP, resume and crash recovery, Ink |
+| [A coding agent on eharness](https://github.com/viandwi24/eharness/blob/main/docs/guides/coding-agent.md) | the map of `examples/coder`: modules used, permissions, sandbox, limits, resume and compaction, the git workflow, how to extend it |
+| [Coding agent example](https://github.com/viandwi24/eharness/blob/main/examples/coder/README.md) | a terminal coding agent built only on the public API: virtual workspace, permission rules, subagents, Ink UI |
+| [Team app example](https://github.com/viandwi24/eharness/blob/main/examples/team/README.md) | a web + server team of agents: agents as data, lead and role agents, board and approvals, routines, several instances, SQLite adapters |
+

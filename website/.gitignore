@@ -1,0 +1,17 @@
+# build output
+dist/
+.astro/
+
+# dependencies
+node_modules/
+
+# generated on every build (see README.md): never committed
+src/content/docs/api/
+src/content/docs/project/changelog.md
+
+# logs
+npm-debug.log*
+bun-debug.log*
+
+# macOS
+.DS_Store

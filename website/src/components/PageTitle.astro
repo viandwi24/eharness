@@ -1,0 +1,45 @@
+---
+// Override: muted description under the title (from frontmatter), then the page actions
+// (Copy Markdown, Open in…) from starlight-page-actions. Hidden on the landing page; the
+// generated API pages get a plain title.
+import DefaultPageTitle from '@astrojs/starlight/components/PageTitle.astro'
+import PluginPageTitle from 'starlight-page-actions/overrides/PageTitle.astro'
+
+const { entry, id } = Astro.locals.starlightRoute
+const description = entry.data.description
+const isLanding = id === '' || id === 'index'
+// The plugin serves `<page>.md` copied from the source file name, which differs in case from the
+// lower-cased URL of generated API pages, so those pages get no page actions.
+const isApi = id.startsWith('api/') || id === 'api'
+---
+
+{
+  !isLanding && (
+    <div class="eh-title">
+      {isApi ? <DefaultPageTitle /> : <PluginPageTitle />}
+      {description && <p class="eh-desc">{description}</p>}
+    </div>
+  )
+}
+
+<style>
+  .eh-title {
+    display: flex;
+    flex-direction: column;
+  }
+  .eh-title > :global(*) {
+    order: 3;
+  }
+  .eh-title > :global(h1) {
+    order: 0;
+  }
+  .eh-title > :global(.eh-desc) {
+    order: 1;
+  }
+  .eh-desc {
+    margin: 0.5rem 0 0 !important;
+    color: var(--sl-color-gray-3);
+    font-size: 1.0625rem;
+    line-height: 1.6;
+  }
+</style>
