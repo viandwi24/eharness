@@ -1,0 +1,197 @@
+---
+title: Compaction and skills
+description: Automatic summaries, prune, flush, the context guard and overflow recovery, plus skills and skill sources.
+sidebar:
+  order: 7
+---
+
+Long sessions outgrow the context window. Compaction summarises old turns into a marker message and
+keeps the recent ones verbatim. Skills are the opposite problem: large playbooks the model opens only
+when it needs them.
+
+## Compaction
+
+Compaction is on by default. Stored messages are never deleted or rewritten, so UIs and audits keep
+the full history. A compaction adds one `eh.compaction` marker message, and the model context is
+built from the marker plus the kept turns.
+
+```ts
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  compaction: {
+    summarizeAt: 0.7,
+    summarizeAtTokens: 150_000,
+    keepLast: 3,
+    prune: {},
+  },
+})
+```
+
+### `compaction` options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `summarizeAt` | `number \| (ctx) => number` | `0.75` | ratio of the window (0 to 1, exclusive) above which to summarise |
+| `summarizeAtTokens` | `number` | none | absolute cap of the threshold: it triggers at `min(summarizeAt x window, summarizeAtTokens)`. Keeps 1M windows from carrying 750k tokens per call |
+| `keepLast` | `number \| (ctx) => number` | `4` | most recent completed turns kept verbatim |
+| `model` | `LanguageModel \| (ctx) => model` | the agent model | summariser model, also the default flush model |
+| `contextWindow` | `number` | model window | summariser window |
+| `prompt` | `string` | built in | replaces the summariser instructions |
+| `maxSummaryTokens` | `number` | `4000` | summary size cap |
+| `countTokens` | `(text) => number` | `ceil(chars / 4)`, calibrated by provider usage | token counter |
+| `select` | `(view, ctx) => view` | none | final say over the assembled view, before the guard |
+| `prune` | `PruneConfig \| false` | off | view-only pruning of old tool outputs. `{}` turns it on |
+| `thrash` | `{ withinSteps? } \| false` | `{ withinSteps: 2 }` | stop with `'context-thrash'` when automatic compaction keeps not helping |
+
+Set `compaction: false` to turn it off. The guard (below) still runs.
+
+### Triggers
+
+| Trigger | When |
+|---|---|
+| pre-turn (`turn`) | after the user message is saved, if tokens are above the threshold |
+| mid-turn (`auto`) | before each step after the first, at most once per step |
+| manual | `session.compact()`, only when the session is idle |
+| flush only | `session.flush()`, only when idle |
+
+A compaction is skipped when there is nothing new to summarise, or when the result would still be
+above the threshold. When the provider is failing (network error, 401, 402, 403, 408, 429, 5xx,
+missing key), automatic compaction is skipped so a second failing call is not added to every step.
+
+### Prune
+
+Prune replaces old, large tool outputs with a short placeholder in the request only.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `keepTurns` | `2` | newest completed turns whose outputs are never pruned |
+| `minChars` | `2000` | only outputs larger than this are pruned |
+| `exclude` | none | final tool names that are never pruned |
+| `replaceWith(part)` | `[output of <tool> pruned: <n> chars]` | placeholder text, must be pure |
+
+Errors, denied results and the current turn are never pruned. Order per check: prune, re-estimate,
+then summarise only if still above the threshold.
+
+### Flush before summarising
+
+Summarising loses detail. A plugin can give the agent one bounded chance to save facts first, usually
+into memory files. The `compaction.before` hook receives `{ messages, tokens, trigger }` and returns
+a `flush` request: `prompt`, `tools` (names), `maxSteps` (default 3), `model` and `onFailure`
+(`'continue'` or `'abort'`). The flush is a hidden internal turn. Approvals that would ask a person
+are auto-denied with `Not available during memory flush.`, and only an `eh.flush` audit record is
+stored. `session.flush()` runs the flush alone. It returns a `SessionFlushResult`.
+
+### Other hooks
+
+`compaction.prompt` adjusts the summariser prompt. `compaction.after` observes the marker.
+
+### Failure
+
+A summariser error, empty output or a summary cut by the output limit raises `W_COMPACTION_FAILED`
+(`details.reason`: `'length'` or `'empty'`) and the turn continues with the guard. Manual `compact()`
+rejects with `EH_COMPACTION_FAILED`. Raise `settings.maxOutputTokens` or `maxSummaryTokens` when this
+happens.
+
+### The marker
+
+The `eh.compaction` message carries one `data-eh.compaction` part with the summary, the trigger and
+token counts before and after. While compaction runs, UIs see a transient
+`data-eh.status` part with `state: 'compacting'`.
+
+## The guard
+
+The guard always runs before each step and cannot be turned off. It works on the request only.
+
+1. **Sanitize.** A tool call with no result gets an `Interrupted:` error result. A result without a call and empty messages are removed.
+2. **Hard cap.** The limit is `window x maxContextRatio - reserveTokens`. Configure it with `guard: { maxContextRatio?, reserveTokens? }`. While over the limit, the guard drops the oldest whole completed turn (`W_CONTEXT_TRUNCATED`), then truncates the largest tool outputs in the wire copy. If it still does not fit, the turn ends with `stop: 'error'` and `EH_CONTEXT_OVERFLOW`.
+
+Every trimming step is a prompt cache miss. The first one in a session raises `W_GUARD_TRIMMING`. Lower
+`summarizeAt` or use `prune` to avoid it.
+
+### Overflow recovery
+
+Token estimates can be wrong. When the provider rejects a request as too long (HTTP 400 or 413 with a
+known message, or `isContextOverflow(error)` returns true), the core recalibrates its estimate,
+compacts, and retries the step once (`W_OVERFLOW_RETRY`). If that fails, it retries once more with a
+guard ratio of 80 percent, then gives up with `EH_CONTEXT_OVERFLOW`. Errors that arrive after
+streaming started are not retried.
+
+## Skills
+
+A skill is an instruction bundle the model opens when it is relevant. The format follows the Agent
+Skills convention: a `SKILL.md` plus optional files.
+
+```ts
+import { defineHarnessAgent, defineSkill } from 'eharness'
+
+const refunds = defineSkill({
+  name: 'refund-policy',
+  description: 'Refund rules. Use when a customer asks for money back.',
+  content: '# Refunds\n\nRefunds are allowed within 30 days.',
+  files: [{ path: 'exceptions.md', content: 'No refunds on gift cards.' }],
+})
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  skills: [refunds],
+})
+```
+
+### `Skill` fields
+
+| Field | Meaning |
+|---|---|
+| `name` | `^[a-z0-9]+(-[a-z0-9]+)*$`, at most 64 characters |
+| `description` | 1 to 1024 characters, written for the model ("Use when ...") |
+| `version` | optional, 1 to 64 printable characters. Shown by `load_skill`, never in the index |
+| `content` | the body of `SKILL.md` without frontmatter |
+| `files` | supporting files, paths relative to the skill root (POSIX, no `..`, no leading `/`) |
+| `meta` | extra frontmatter fields, preserved and shown by `load_skill` |
+
+### Skill sources
+
+A `SkillSource` serves skills at runtime. `defineSkillSource` validates it. A static skill is wrapped
+in an in-memory source internally, so there is one code path.
+
+| Member | Meaning |
+|---|---|
+| `id` | unique id, for example `fs:/skills` |
+| `list(ctx)` | metadata only (`SkillMeta[]`) |
+| `load(name, ctx)` | the body and a manifest of files (paths and sizes), or `null` |
+| `readFile(name, path, ctx)` | one supporting file: `{ type: 'text', text }` or `{ type: 'binary', mediaType, data }` |
+| `search(query, ctx)` | optional, for large catalogs |
+| `locate(name, ctx)` | optional physical location for executors |
+| `refresh` | `'session'` (default) or `'turn'`: when `list` is called |
+
+`fsSkillSource` in [`eharness/filesystem`](/modules/filesystem/) is the shipped source. Use
+`skillSourceConformance` from [`eharness/testing`](/modules/testing/) to test your own.
+
+Helpers: `parseSkillMarkdown(text)` parses a `SKILL.md` (a YAML-subset frontmatter and a body) and
+`validateSkillPath(path)` checks and normalises a skill-relative path.
+
+### What the model sees
+
+With up to `skillsIndexLimit` skills (default 50), an index is appended to the system prompt: one
+`- name: description` line per skill, sorted by name. Above the limit, the index becomes a one-line
+hint and a `search_skills(query)` tool that returns up to 10 matches. `skillsIndexLimit: Infinity`
+disables search.
+
+| Tool | Input | Result |
+|---|---|---|
+| `load_skill` | `{ name }` | frontmatter summary, body, a `Files:` list, and notes from `skill.load` hooks |
+| `read_skill_file` | `{ name, path }` | file text. Binary files give `[binary <type>, N bytes]` |
+| `search_skills` | `{ query }` | matching `- name: description` lines |
+
+Errors come back as strings: `ERROR: skill "x" not found`, `ERROR: invalid path: ...`. The tools exist
+whenever the session has any skill source. Skill content enters history as tool results, never as
+system text, so the prompt cache stays valid. Static skills win name collisions, and a duplicate static
+name fails at boot with `EH_DUPLICATE_SKILL`. The model never sees a filesystem path, only
+`(skillName, relativePath)`.
+
+## Related
+
+- [Compaction guide](/guides/agents/compaction/), [Skills guide](/guides/agents/skills/)
+- [Memory guide](/guides/agents/memory/) for the usual flush target
+- [Context](/modules/core/context/)
+- API: [`CompactionConfig`](/api/eharness/interfaces/compactionconfig/), [`PruneConfig`](/api/eharness/interfaces/pruneconfig/), [`defineSkill`](/api/eharness/functions/defineskill/), [`defineSkillSource`](/api/eharness/functions/defineskillsource/)

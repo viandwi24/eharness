@@ -23,7 +23,7 @@ policy. The consolidated review finds spec/code drift before the release.
   0025–0032 (those that exist)
 - `docs/plans/P20-production-guide.md` and the 0.4.0 results notes (internal) (shape of the handoff)
 - `README.md`, `docs/README.md`, `docs/guides/README.md`, `docs/guides/reference.md`,
-  `docs/guides/production-patterns.md`, `docs/plans/roadmap.md`
+  `https://viandwi24.github.io/eharness/guides/production/production-patterns/`, `docs/plans/roadmap.md`
 - `docs/engineering/release.md` (version PR, changesets), `docs/engineering/api-stability.md`
   (type-level additions in a minor)
 

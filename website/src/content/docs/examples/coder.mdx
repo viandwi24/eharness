@@ -1,0 +1,64 @@
+---
+title: "coder (terminal coding agent)"
+description: "A terminal coding agent with an Ink UI, built only on the public eharness API, as the reference for a single-process harness."
+sidebar:
+  order: 10
+---
+
+`examples/coder` is a coding agent for the terminal. You chat with a model in an
+[Ink](https://github.com/vadimdemedes/ink) UI, and it reads, searches, edits and runs commands in
+your project. It is the reference for the **single-process** profile: one interactive process, one
+user, approvals answered in the same process.
+
+The point of the example is to prove the library. Everything that is not product or UI policy is a
+shipped module. The app only decides what to ask the user, how to show it and which defaults to use.
+
+## Run it
+
+```bash
+git clone https://github.com/viandwi24/eharness && cd eharness
+bun install
+export OPENROUTER_API_KEY=...        # or AI_GATEWAY_API_KEY
+bun examples/coder/src/main.tsx      # interactive
+bun examples/coder/src/main.tsx -p "List the TODO comments in src/"   # one-shot, no terminal needed
+```
+
+Windows is not supported. Use WSL2. Print mode (`-p`) never asks: anything that would need approval
+is denied unless a rule or mode allows it, and the model sees the denial reason.
+
+## What it demonstrates
+
+| Capability | Library module | What the app adds |
+|---|---|---|
+| Virtual file tree over the disk, containment, checkpoints | [`eharness/filesystem`](/modules/filesystem/) with `nodeWorkspace` | An access-request tool for directories outside the project |
+| `bash`, background shells, OS sandbox | [`eharness/shell`](/modules/shell/) | The tasks page and footer |
+| Rules, modes, shell analysis, plan mode, auto mode | [`eharness/permissions`](/modules/permissions/) | Tool kinds, protected paths, the approval dialog with diffs, project trust |
+| Child agents and background agents | [`eharness/subagent`](/modules/subagent/) | Agent definitions from files |
+| Questions to the user | [`eharness/ask`](/modules/ask/) | The question dialog |
+| `web_fetch` and `web_search` | [`eharness/web`](/modules/web/) | A DNS check against private addresses |
+| Todos, MCP, compaction, hooks, cost | [`eharness/todos`](/modules/todos/), [`eharness/mcp`](/modules/mcp/), core | Settings hooks, output styles, model switching |
+| Rewind of files and the conversation | Checkpoints and `session.fork()` | Which prompts the rewind lists |
+
+## Highlights
+
+- **Permission modes** cycle with a key: manual, accept edits, plan, auto, don't ask and
+  bypass. Rules (`allow`, `deny`, `ask`) come from settings files at user, project and local scope.
+- **Resume and crash recovery**: `--continue` and `--resume` reopen a session. A turn killed
+  mid-way is answered with `Interrupted:` results, never re-executed.
+- **Bounded turns**: `--max-cost`, `--max-time` and a progress guard stop runaway turns.
+- **Offline runs**: set `CODER_SCRIPTED_MODEL` to a JSON file of `scriptedModel` steps and the whole
+  app, subagents included, runs without a key. The example's own tests use this.
+
+## Read the code
+
+- The [CLI walkthrough](/examples/coder-walkthrough/) maps every piece to the file that wires it,
+  with why it exists and what breaks without it.
+- The guide [A coding agent](/guides/integrations/coding-agent/) is the module-by-module map.
+- Full flags, commands and settings are in the
+  [`coder` README](https://github.com/viandwi24/eharness/blob/main/examples/coder/README.md).
+
+## Related
+
+- Guides: [Shell](/guides/integrations/shell/), [Filesystem](/guides/integrations/filesystem/),
+  [Permissions](/guides/agents/permissions/), [Subagents](/guides/agents/subagents/).
+- Source: [`examples/coder`](https://github.com/viandwi24/eharness/tree/main/examples/coder).

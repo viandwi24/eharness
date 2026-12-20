@@ -104,7 +104,15 @@ export default defineConfig({
             { label: 'Core concepts', slug: 'core-concepts' },
           ],
         },
-        { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
+        {
+          label: 'Guides',
+          items: [
+            { label: 'Overview', slug: 'guides' },
+            { label: 'Building agents', items: [{ autogenerate: { directory: 'guides/agents' } }] },
+            { label: 'Integrations', items: [{ autogenerate: { directory: 'guides/integrations' } }] },
+            { label: 'Production', items: [{ autogenerate: { directory: 'guides/production' } }] },
+          ],
+        },
         { label: 'Modules', items: [{ autogenerate: { directory: 'modules' } }] },
         typeDocSidebarGroup,
         { label: 'Examples', items: [{ autogenerate: { directory: 'examples' } }] },

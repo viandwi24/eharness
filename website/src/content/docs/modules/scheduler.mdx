@@ -1,0 +1,125 @@
+---
+title: eharness/scheduler
+description: Schedules that fire into sessions exactly once across many instances, with cron, interval and one-shot specs.
+sidebar:
+  order: 32
+---
+
+`createScheduler()` keeps a list of schedules in a store and, on every tick, claims the ones that are due and calls your `fire` callback. Many instances can run the same code against the same store: compare-and-set claims make exactly one of them fire each slot, and deterministic fire ids make a retried tick idempotent. Use it for reminders, daily summaries and recurring jobs that must wake a session. Every symbol is experimental.
+
+```ts
+import { createScheduler, memoryScheduleStore } from 'eharness/scheduler'
+```
+
+The module is runtime neutral and has no dependency. The core has no cron parser, so for cron schedules you inject a calculator such as one built on `croner`. The scheduler never enqueues into a session itself: your `fire` callback does.
+
+## Minimal example
+
+```ts
+import { createScheduler, memoryScheduleStore } from 'eharness/scheduler'
+import { defineHarnessAgent } from 'eharness'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+})
+
+const scheduler = createScheduler({
+  store: memoryScheduleStore(), // production: your own ScheduleStore adapter
+  fire: ({ schedule, scheduledAt, fireId }) =>
+    agent.session(schedule.sessionId).enqueue(String(schedule.payload), {
+      id: fireId, // idempotent: a retried slot is enqueued once
+      availableAt: scheduledAt,
+    }),
+})
+
+await scheduler.create({
+  sessionId: 'daily',
+  spec: { kind: 'interval', everyMs: 60 * 60 * 1000 },
+  payload: 'Write the hourly summary.',
+})
+scheduler.start()
+```
+
+## Features
+
+### Schedule specs
+
+`ScheduleSpec` says when a schedule fires.
+
+| Spec | Fields | Behaviour |
+|---|---|---|
+| `{ kind: 'interval' }` | `everyMs` | Every `everyMs` milliseconds. Must be finite and at least `1`. |
+| `{ kind: 'cron' }` | `expr`, `timezone?` | Uses the injected `next` calculator. Without it, `create` throws. |
+| `{ kind: 'once' }` | `at` (epoch ms) | Fires once. A past `at` is kept, so `catchUp` decides. |
+
+### Options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `store` | `ScheduleStore` | required | Where schedules live. |
+| `fire` | `(ctx: FireContext) => FireResult \| Promise<FireResult>` | required | Your callback per slot. |
+| `next` | `CronNext` | none | `(expr, after, timezone?) => number \| undefined`: the first slot strictly after `after`. |
+| `now` | `() => number` | `Date.now` | Clock. |
+| `tickMs` | `number` | `15000` | Ticker interval of `start()`. |
+| `leaseMs` | `number` | `30000` | Claim lease. A dead owner's claim is taken over after it. |
+| `graceMs` | `number` | `max(2 * tickMs, 1000)` | A slot younger than this is on time, older is missed. |
+| `maxPerTick` | `number` | `50` | Rows claimed per tick. |
+| `owner` | `string` | UUIDv7 | This instance's claim owner. |
+| `onError` | `(error, { scheduleId? }) => void` | ignored | Receives tick and fire failures. |
+
+### Managing schedules
+
+| Method | What it does |
+|---|---|
+| `create(input)` | Add a schedule. Refuses an existing id and validates the spec. |
+| `update(id, patch)` | Merge `sessionId`, `spec`, `payload`, `overlap`, `catchUp` or `metadata`. A new `spec` recomputes the next slot from now. |
+| `pause(id)`, `resume(id)` | Paused schedules are never due. Resuming drops slots missed while paused. A pending `once` keeps its slot. |
+| `remove(id)` | Delete. Returns `true` when it existed. |
+| `fireNow(id)` | Fire immediately with `scheduledAt = now`. Returns the fire id. Does not move the next slot. |
+| `start()`, `stop()` | Start or stop the ticker. `stop()` awaits the tick in flight. |
+| `tick()` | Run one tick now, for tests or serverless cron. Ticks of one scheduler never overlap. |
+| `store` | The store, for reads (`get`, `list`). |
+
+`CreateScheduleInput` has `sessionId`, `spec`, and optional `id` (default UUIDv7), `payload`, `state` (`'active'`), `overlap` (`'skip'`), `catchUp` (`'skip'`) and `metadata`. A `Schedule` row adds `nextFireAt`, `lastFireAt`, the claim fields and a `version` token.
+
+### Overlap and catch-up
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `overlap` | `'skip'`, `'queue'` | Of several fresh slots, `skip` fires only the latest, `queue` fires every one. |
+| `catchUp` | `'skip'`, `'once'`, `{ max: n }` | Missed slots (older than `graceMs`): drop them, fire the latest one, or fire the latest `n`. |
+
+At most the latest 1000 slots are kept per tick.
+
+### What `fire` receives and returns
+
+`FireContext` has `schedule`, `scheduledAt` (the slot, epoch ms) and `fireId` (`sched:<id>:<scheduledAt>`). Pass `fireId` as the enqueue id for idempotence. Return nothing (or `{ fired: true }`) when the slot fired. Return `{ fired: false }` to say the slot was handled but nothing fired, for example because the session is busy. The slot is reported as `declined`, `lastFireAt` stays unchanged and the schedule still advances.
+
+If `fire` throws, the error goes to `onError`, the row is released without advancing, and the slot is retried on the next tick.
+
+### The tick report
+
+`tick()` returns a `TickReport`: `claimed` (rows this instance won), `recovered` (claims taken over from a dead owner), `fired` (`FireRecord` list), `skipped` (slots dropped, with reason `catch-up`, `overlap` or `declined`) and `failed`.
+
+### The store port
+
+`ScheduleStore` has `get`, `list({ sessionId?, state?, limit?, cursor? })`, `put`, `delete`, `due(now, limit)`, `claim(id, version, owner, leaseUntil)`, `complete(id, owner, advance)` and `release(id, owner)`. The optional `update(schedule, expectedVersion)` is a compare-and-set replace. Without it, edits are last-writer-wins. `claim`, `complete` and `release` must be atomic compare-and-set operations. Check your adapter with `scheduleStoreConformance(factory)` from [`eharness/testing`](/api/eharness-testing/). `memoryScheduleStore()` is the reference adapter.
+
+### Who a fire acts for
+
+`Schedule` has no principal field. By convention you store the asker in `payload` and your `fire` passes it on as `principal` to `session.enqueue`. The principal is stored in the inbox item, so the instance that drains it runs the turn with `ctx.principal` set.
+
+## Behaviour and guarantees
+
+- One owner fires each slot. A row claimed with a live lease is invisible to `due`.
+- Fire ids are deterministic, so a retried or recovered tick enqueues each slot at most once, within the inbox dedupe horizon.
+- `update`, `pause` and `resume` retry up to 5 times on a conflict, then throw `EH_INVALID_INPUT` with reason `conflict`.
+- Programmer errors throw `EH_INVALID_INPUT` with a `details.reason`: `cron-unsupported`, `spec-invalid`, `spec-exhausted`, `exists`, `not-found`, `conflict`.
+- Fire failures never throw out of `tick()`. They count in `failed`. `fireNow` rethrows the callback's error.
+
+## Related
+
+- Guide: [Scheduler](/guides/integrations/scheduler/)
+- Related: [External waits](/guides/agents/external-waits/), [Multi-instance](/guides/production/multi-instance/)
+- API reference: [`eharness/scheduler`](/api/eharness-scheduler/), [`createScheduler()`](/api/eharness-scheduler/functions/createscheduler/), [`memoryScheduleStore()`](/api/eharness-scheduler/functions/memoryschedulestore/)

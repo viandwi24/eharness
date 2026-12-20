@@ -1,0 +1,111 @@
+---
+title: "Start here: which module do I need?"
+description: The import paths of eharness grouped by how often you need them, with the stability label of each and a link to its module page.
+sidebar:
+  order: 1
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+eharness ships one package with many entry points: the core (`eharness`) and a set of subpaths. You
+need only a few of them. This page groups them into three groups, says when you reach for each, and
+gives the stability label to expect. Nothing is installed separately and unused subpaths cost
+nothing.
+
+| Label | Meaning | Changes |
+|---|---|---|
+| **stable** | Accepted spec, public API. | Breaking changes only by ADR and a minor bump in 0.x, a major after 1.0. |
+| **experimental** | Draft spec, every symbol is `@experimental`. | May change in any minor release in 0.x (never in a patch), with a changeset that says so. |
+| **deprecated** | `@deprecated` on every export. | Kept until 1.0, removed then unless a product adopts it. |
+
+The labels match the entry doc comment at the top of each module and the [API stability
+policy](/guides/production/upgrading/).
+
+## Core (every agent)
+
+| Import | You need it when | Stability |
+|---|---|---|
+| `eharness` ([core](/api/eharness/)) | Always: `defineHarnessAgent`, sessions, plugins, messages, compaction, approvals, streaming. The model catalog and cost, `createJudge`, `observe`, stream resume and a few options are draft inside it (marked `@experimental`). | stable |
+| `eharness/filesystem` ([module](/modules/filesystem/)) | The model should read and write files (`read_file`, `edit_file`, ...), or you load skills from files. | stable |
+| `eharness/filesystem/memory` | Tests, prototypes, an agent whose files need not survive a restart. | stable |
+| `eharness/filesystem/node` | The agent works on real directories (Node-only). | stable |
+| `eharness/storage/memory` ([module](/modules/storage-memory/)) | Tests and single-process apps. Production writes its own adapter: [storage adapter guide](/guides/production/writing-a-storage-adapter/). | stable |
+| `eharness/mcp` ([module](/modules/mcp/)) | Tools from MCP servers (optional peer `@ai-sdk/mcp`). | stable |
+| `eharness/testing` ([module](/modules/testing/)) | Scripted models and conformance suites for your adapters. | stable |
+
+## Common modules (most real harnesses)
+
+| Import | You need it when | Stability |
+|---|---|---|
+| `eharness/permissions` ([module](/modules/permissions/)) | Rule-based tool permissions (`Bash(git *)`), modes, plan mode, the `auto` classifier. See [permissions](/guides/agents/permissions/). | experimental |
+| `eharness/subagent` ([module](/modules/subagent/)) | The model delegates work to child sessions, including background children. See [subagents](/guides/agents/subagents/). | experimental |
+| `eharness/todos` ([module](/modules/todos/)) | A visible checklist the model keeps (`todo_write`) and "keep going while todos are open". | experimental |
+| `eharness/memory` ([module](/modules/memory/)) | File-based long-term memory with pinned files in the reminder. | experimental |
+| `eharness/ask` ([module](/modules/ask/)) | The model asks the user a multiple-choice question (works headless too). | experimental |
+| `eharness/web`, `eharness/web/node` ([module](/modules/web/)) | `web_fetch` with SSRF guards and `web_search`. The Node entry adds a DNS resolver for private-address checks. | experimental |
+| `eharness/shell` ([module](/modules/shell/)) | `bash` with background tasks and an OS sandbox (Node-only). | experimental |
+| `eharness/providers` ([module](/modules/providers/)) | Users pick providers and models at runtime: profiles, secret vault, model catalogs. | experimental |
+| `eharness/http` ([module](/modules/http/)) | Serve an agent as a `fetch`-style endpoint: chat with resume, session reads, attention, activity. | experimental |
+| `eharness/client`, `eharness/client/react` ([module](/modules/client/)) | The browser side of `eharness/http`: typed client, chat session, activity feed. Runtime imports only `ai`. React bindings are injected, so there is no React peer dependency. | experimental |
+| `eharness/sqlite`, `/sqlite/bun`, `/sqlite/node` ([module](/modules/sqlite/)) | One SQLite implementation of every storage port, with a Bun and a Node driver. | experimental |
+
+## Advanced and product modules
+
+Reach for these on purpose.
+
+| Import | You need it when | Stability |
+|---|---|---|
+| `eharness/activity` ([module](/modules/activity/)) | An audit feed of session activity and an attention queue (pending approvals, questions) across sessions. | experimental |
+| `eharness/connectors` ([module](/modules/connectors/)) | A connectors screen: definitions, connections, per-agent enablement, setup flows, OAuth. | experimental |
+| `eharness/scheduler` ([module](/modules/scheduler/)) | Schedules (cron, interval, one-shot) that fire into sessions across instances. | experimental |
+| `eharness/identity` ([module](/modules/identity/)) | One person with many platform accounts, pairing codes, roles by risk. | experimental |
+| `eharness/channels` ([module](/modules/channels/)) | Delivery to chat platforms: rate governor, outbox with retries, mention safety. | experimental |
+| `eharness/handoff` ([module](/modules/handoff/)) | The agent asks a person and the turn parks until any instance records the answer. | experimental |
+| `eharness/limits` ([module](/modules/limits/)) | Step budgets, readable budget stops, long jobs as chained bounded turns. | experimental |
+| `eharness/codes` ([module](/modules/codes/)) | A UI that renders stop reasons or `eh.notice` codes and must not import the runtime. | experimental |
+| `eharness/clock` ([module](/modules/clock/)) | The model needs the current time or time-zone arithmetic (`datetime`). | experimental |
+| `eharness/code` ([module](/modules/code/)) | The model runs Python over the virtual file system. | experimental |
+| `eharness/browser`, `eharness/browser/node` ([module](/modules/browser/)) | The agent drives a real browser (snapshots, refs, screenshots, live view). The Node entry adds managed Chrome and Lightpanda runtimes. | experimental |
+| `eharness/harness`, `eharness/harness/node` ([module](/modules/harness/)) | Run external agent runtimes (CLI agents) as workers or as the model. | experimental |
+| `eharness/group` ([module](/modules/group/)) | Multi-party chat gating. Migration: [group chat](/guides/agents/group-chat/). | deprecated |
+| `eharness/guard` ([module](/modules/guard/)) | LLM approval judge. Use the `auto` mode of `eharness/permissions` instead: [guard](/guides/agents/guard/). | deprecated |
+| `eharness/openapi` ([module](/modules/openapi/)) | OpenAPI operations as tools. Use your own tools or MCP: [OpenAPI tools](/guides/integrations/openapi-tools/). | deprecated |
+
+Everything is runtime-neutral (Node 22 or newer, and Bun) by default. The Node-only entry points
+are `filesystem/node`, `shell`, `browser/node`, `harness/node` and `web/node`.
+
+## A minimal example
+
+An offline agent with a file tool and a checklist, using a scripted model. Swap `model` for an AI
+Gateway string or any AI SDK model to run it for real.
+
+```ts title="agent.ts" sample="guide-start-here.ts"
+import { defineHarnessAgent } from 'eharness'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+import { scriptedModel } from 'eharness/testing'
+import { todos } from 'eharness/todos'
+
+const model = scriptedModel([
+  { toolCalls: [{ toolName: 'write_file', input: { path: '/notes/a.md', content: 'hi\n' } }] },
+  { text: 'Saved /notes/a.md.' },
+])
+
+const agent = defineHarnessAgent({
+  model, // or 'anthropic/claude-sonnet-4.6' (AI Gateway) / any AI SDK model
+  contextWindow: 200_000,
+  instructions: 'Keep notes as files under /notes.',
+  plugins: [filesystem({ fs: inMemoryFs() }), todos()],
+})
+
+const run = agent.session('demo').send('Write a note')
+const result = await run.result // never rejects: errors end the turn with stop: 'error'
+console.log(result.stop, result.steps) // 'complete' 2
+await agent.close()
+```
+
+## Next
+
+- [Beyond the quick start](/guides/agents/getting-started/) covers tool context, defaults and where to go next.
+- [Core concepts](/core-concepts/) defines the vocabulary used in every guide.
+- [Upgrading](/guides/production/upgrading/) explains versioning when you move between releases.

@@ -1,5 +1,5 @@
 /**
- * The soak test (docs/guides/walkthrough-server.md, Operations): the invariant checker is tested
+ * The soak test (https://viandwi24.github.io/eharness/examples/team-walkthrough/, Operations): the invariant checker is tested
  * on deliberately broken rows, and the CI-safe variant of the soak script runs real server
  * processes, injected provider faults and SIGKILL/restart (about 45 s).
  */

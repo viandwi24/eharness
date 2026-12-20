@@ -28,7 +28,7 @@ policed, and thrown tool/provider errors no longer leak secrets to clients by de
 - `docs/specs/03-messages.md` §8 (ids), §6 (projection)
 - `docs/specs/07-skills.md` §8 (frontmatter subset)
 - ADR-0011 (stored order = model order), ADR-0014 (interrupted calls)
-- `docs/guides/long-running-turns.md:30`, `docs/guides/subagents.md:31`, `README.md` route
+- `https://viandwi24.github.io/eharness/guides/agents/long-running-turns/:30`, `https://viandwi24.github.io/eharness/guides/agents/subagents/:31`, `README.md` route
 
 **AI SDK verified for this release (2026-10-05):**
 
@@ -214,8 +214,8 @@ Commit per item or per small group (`fix(session): …`).
 - [x] **24. `handleChatRequest(session, body, { actor })`** — the options gain `actor?:
   ApprovalActor`, passed to every approval answer of the `respond()` path so
   `approval.decided` receives it (spec 11 §3.3, §7).
-- [x] **25. Docs nits** — `docs/guides/long-running-turns.md:30` (`turnTimeoutMs` comment),
-  `docs/guides/subagents.md:31` (the example throws inside a tool; return an error string, rule 6),
+- [x] **25. Docs nits** — `https://viandwi24.github.io/eharness/guides/agents/long-running-turns/:30` (`turnTimeoutMs` comment),
+  `https://viandwi24.github.io/eharness/guides/agents/subagents/:31` (the example throws inside a tool; return an error string, rule 6),
   README route busy handling (item 3).
 - [x] **26. Bump devDependencies** `ai` → `^7.0.127`, `@ai-sdk/mcp` → `^2.0.66` (`bun add -d`),
   regenerate the lockfile, diff the installed `ai` d.ts exports used by `src/` (`Output`,

@@ -104,7 +104,7 @@ the 0.5.0 results notes (P29, internal).
 perspectives (API design, security, correctness under concurrency and restarts, operations and
 documentation) and produced a list of findings; all accepted ones landed as direct commits on
 `main` with one changeset per concern (`.changeset/`). Breaking changes are allowed in 0.x
-(minor bump) and are listed in the changesets and in `docs/guides/upgrading.md`. 0.8.0 is
+(minor bump) and are listed in the changesets and in `https://viandwi24.github.io/eharness/guides/production/upgrading/`. 0.8.0 is
 published (npm and tag `eharness@0.8.0`). **Next step:** run `bun run release:version` when 0.9.0 is
 cut (39 changesets pending, see [roadmap.md](roadmap.md#090-next)), review the generated
 `CHANGELOG.md`, merge, and publish through the release workflow (`docs/engineering/release.md`).

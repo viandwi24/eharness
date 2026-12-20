@@ -1,0 +1,142 @@
+---
+title: eharness/providers
+description: Let users pick providers and models at runtime, with profiles, an encrypted secret store, live model lists and price catalogs.
+sidebar:
+  order: 31
+---
+
+`eharness/providers` turns provider definitions plus user-edited profiles into AI SDK models, and into the model catalog (context windows, prices) that the agent needs for compaction and budgets. Use it when your users choose the provider, key and model in a settings screen instead of you hard-coding one. It also gives you a framework-neutral form description, redaction of secrets for the browser, and encrypted storage. Every symbol is experimental.
+
+```ts
+import { createProviderManager, gatewayProvider } from 'eharness/providers'
+```
+
+The module is runtime neutral. Unlike the core it can fetch (live model lists, public catalogs), but only through a `fetch` you inject. It imports no provider package: you pass the factory (`createOpenRouter`, `createOpenAI`, ...) from your own dependency, for example `@ai-sdk/anthropic`.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { createProviderManager, gatewayProvider, inMemoryProfileStore } from 'eharness/providers'
+
+const providers = createProviderManager({
+  definitions: [gatewayProvider({})],
+  store: inMemoryProfileStore(),
+  env: process.env, // AI_GATEWAY_API_KEY becomes a read-only profile
+})
+await providers.ready()
+await providers.loadCatalogs()
+
+const agent = defineHarnessAgent({
+  model: providers.resolve('gateway:anthropic/claude-sonnet-4.6'),
+  models: providers.catalog(),
+  contextWindow: 200_000,
+})
+```
+
+## Features
+
+### Provider definitions
+
+A `ProviderDefinition` describes one kind of provider: `id`, `label`, a zod `settings` schema, `create(settings)` returning `{ languageModel(id) }`, and optional `listModels`, `test`, `envMap`, `defaultModel`, `doc` and `catalog` hints. Write your own with `defineProvider(definition)`, which types `create` from the schema. Built-in definitions need you to pass the provider factory:
+
+| Factory | Needs | Notes |
+|---|---|---|
+| `gatewayProvider({ createGateway? })` | none, or `createGateway` | Without the factory, models are plain id strings resolved by the AI SDK with `AI_GATEWAY_API_KEY`. |
+| `openRouterProvider({ createOpenRouter, live? })` | `@openrouter/ai-sdk-provider` | `live: true` also lists models live. |
+| `openAIProvider({ createOpenAI })` | `@ai-sdk/openai` | API key, base URL, organization, project, headers. |
+| `anthropicProvider({ createAnthropic })` | `@ai-sdk/anthropic` | API key, base URL, headers. |
+| `openAICompatibleProvider({ createOpenAICompatible, defaultBaseURL?, apiKeyOptional? })` | `@ai-sdk/openai-compatible` | Any OpenAI-compatible endpoint. |
+| `ollamaProvider`, `lmStudioProvider`, `vllmProvider`, `llamaCppProvider` | `createOpenAICompatible` | Local server presets with their usual base URL and live model details. |
+
+All accept `id` and `label` to override the definition id and display name, so several presets can coexist.
+
+### Profiles and stores
+
+A profile is one configured instance of a definition: settings, credentials and an `enabled` flag. `ConfigProfile` is generic: `kind` namespaces profiles so one store can hold providers (`'provider'`) and your own kinds. A `ProviderProfile` adds a `models` policy.
+
+| Export | What it does |
+|---|---|
+| `ProfileStore` | The port: `list`, `get`, `put`, `delete`, optional `subscribe`. Implementations return copies. |
+| `inMemoryProfileStore({ initial? })` | The reference adapter. Database adapters are yours. |
+| `fromEnv(definitions, env, options?)` | Read-only `source: 'env'` profiles from the definitions' `envMap`. Skips definitions whose variables are unset or do not validate. |
+
+The model policy `ProfileModels` is `{ allow?, deny?, extra? }`. Ids accept `*`. `allow` lists only those models, `deny` removes models, `extra` adds models by hand with `ModelInfo` data.
+
+### The manager
+
+`createProviderManager(options)` returns a `ProviderManager`.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `definitions` | `AnyProviderDefinition[]` | required | Duplicate ids throw `EH_CONFIG_INVALID`. |
+| `store` | `ProfileStore` | memory store | Where profiles live. |
+| `fetch` | `typeof fetch` | global | The only network access. |
+| `cache` | `CatalogCache` | in memory | Where raw catalog JSON is cached. |
+| `catalogs` | `ManagerCatalogOptions` | none | `offline`, `ttlMs` (24 h), `timeoutMs` (3 s), `modelsDevUrl`, `openRouterUrl`, `data` (a bundled snapshot). |
+| `env` | `Record<string, string \| undefined>` | none | Environment profiles, read-only, never persisted. |
+| `seed` | `ProviderProfile[]` | none | Persisted once, when the store has no provider profile yet. |
+| `listTtlMs` | `number` | `300000` | How long a live model list is reused. |
+| `onWarning` | `(message, details) => void` | none | Non-fatal problems. Messages carry no secrets. |
+| `now` | `() => number` | `Date.now` | Clock. |
+
+| Method | What it does |
+|---|---|
+| `ready()`, `reload()` | Load and seed profiles. `resolve` needs `ready()` to have completed. |
+| `describe()` | The provider form specs and the redacted profiles, for a settings UI. |
+| `listProfiles()`, `getProfile(id)` | Redacted profiles (`PublicProfile`). |
+| `putProfile(input)` | Create or edit a store profile. Settings are a patch. Env profiles are read-only. |
+| `deleteProfile(id)` | Delete a profile. |
+| `resolve(ref)` | A `LanguageModel` from `'profile:model'` or `{ profile, model }`. Synchronous and cached. |
+| `models(profileId, options?)` | Merged list: profile extras, then the live listing, then catalogs. `refresh` and `includeDisabled` are options. |
+| `loadCatalogs(options?)` | Load the catalogs the enabled profiles need. |
+| `catalog()` | A `ModelCatalog` for the agent's `models` option: prices and sizes for the models this manager made. |
+| `test(profileId)` | Test the connection. The message never contains a secret. |
+| `invalidate(profileId?)` | Drop cached models and listings. |
+| `dispose()` | Stop listening to the store. |
+
+`parseModelRef(ref)` and `formatModelRef(profile, model)` convert references. The split is on the **first** `:`, because model ids can contain `:` and `/`. Profile ids cannot contain `:`.
+
+### Forms and redaction
+
+Settings schemas carry form metadata through `ehMeta({...})` on a zod `.meta()`: `secret`, `secretValues`, `endpoint`, `group` (`auth`, `endpoint`, `advanced`), `widget`, `showWhen`, `placeholder`, `envHint`, `optionLabels`.
+
+| Function | What it does |
+|---|---|
+| `formSpec(schema)` | A framework-neutral `ProviderFormSpec`: a list of `FormField` plus the JSON Schema. |
+| `redactSettings(schema, settings, { hint? })` | Replaces every secret with `{ set, hint? }`. Drops unknown keys. Safe to serialize or log. |
+| `redactProfile(schema, profile, options?)` | The same for a whole profile. |
+| `secretStatus(value, hint?)` | One secret as `{ set, hint? }`. |
+| `validateSettings(schema, settings, name?)` | Parse with defaults. Throws `EH_CONFIG_INVALID` listing issues, never values. |
+
+When an edit changes an endpoint field (a `uri` field, or `endpoint: true`), the stored secrets are dropped and must be resent. A secret kept across an endpoint change would be sent to a new host. A patch value `{ keep: true }` (`KeepSecret`) keeps a stored secret.
+
+### Encrypting secrets
+
+| Export | What it does |
+|---|---|
+| `SecretVault` | The port: `seal(plaintext, context)`, `open(sealed, context)`, optional `needsReseal`. `context` is bound to the ciphertext, so a blob cannot be replayed for another row. |
+| `webCryptoVault(keys)` | AES-256-GCM over `crypto.subtle`. Keys are 32 bytes. Pass `{ keys, current }` for rotation. |
+| `plaintextVault()` | No encryption. Tests only. |
+| `sealedProfileStore({ inner, vault, kinds?, schemaOf?, onUnreadable? })` | A `ProfileStore` that encrypts settings at rest. `reseal()` rewrites rows made with an old key. |
+
+By default the whole `settings` of a sealed kind becomes one blob, so nothing about its shape leaks. With `schemaOf` only the secret fields are sealed. `onUnreadable` lets `list` skip a row that cannot be opened instead of rejecting.
+
+### Catalogs
+
+`loadModelsDev(options)` and `loadOpenRouterModels(options)` load public model catalogs through an injected fetch, with a cache, a size limit and a timeout. `inMemoryCatalogCache()` is the reference `CatalogCache`. The manager uses them for you, and the catalog supplies context windows and prices to compaction and [budgets](/modules/limits/).
+
+## Behaviour and guarantees
+
+- Secrets never leave the manager unredacted. `describe`, `listProfiles`, `getProfile` and `putProfile` return public profiles.
+- Env profiles are read-only and never written to the store.
+- A failed live listing is tolerated: the manager falls back to catalogs and calls `onWarning`.
+- The model catalog covers only models the manager built.
+- Without `sealedProfileStore`, a profile store holds keys in the clear. Seal them in production.
+- `mergeSecretPatch` (the secret-patch rule behind `putProfile`) is not an exported function. Edit secrets through `putProfile`.
+
+## Related
+
+- Guide: [Providers and profiles](/guides/integrations/providers-and-profiles/), [Models and cost](/guides/integrations/models-and-cost/)
+- Next: [`eharness/connectors`](/api/eharness-connectors/) reuses the same profiles and vault.
+- API reference: [`eharness/providers`](/api/eharness-providers/), [`createProviderManager()`](/api/eharness-providers/functions/createprovidermanager/), [`defineProvider()`](/api/eharness-providers/functions/defineprovider/)

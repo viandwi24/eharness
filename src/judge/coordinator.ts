@@ -9,7 +9,7 @@
  * participant's question along and stores the tighten half of the answer by tool call id; the
  * tighten side then takes it instead of calling its model.
  *
- * @see docs/guides/llm-judge.md
+ * @see https://viandwi24.github.io/eharness/guides/agents/llm-judge/
  */
 
 import type { JudgeParticipant, JudgeTightenAnswer } from './judge.ts'

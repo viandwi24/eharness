@@ -1,0 +1,97 @@
+---
+title: eharness/guard
+description: An LLM judge on the approval chain that can only deny or escalate to a person, never approve.
+sidebar:
+  order: 21
+  badge:
+    text: Deprecated
+    variant: caution
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="caution">
+`eharness/guard` is deprecated and removed in 1.0 (ADR-0062). Use the `auto` mode and classifier of [`eharness/permissions`](/modules/permissions/): it runs the same judge engine. See the [guard guide](/guides/agents/guard/) for the migration.
+</Aside>
+
+`guard()` asks a second, cheap model to review tool calls. The judge can deny a call with a reason the agent reads, or send it to a person. It never approves. Use it only in existing code. Every symbol is experimental.
+
+```ts
+import { guard } from 'eharness/guard'
+```
+
+The module is runtime neutral. It adds no tools, instructions or data parts: only a `tool.approve` hook and an `approval.decided` hook.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { guard } from 'eharness/guard'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  // permissive base: the guard decides what needs a person
+  approval: { risk: { read: 'approved', write: 'approved', external: 'approved' } },
+  plugins: [guard({ model: 'openai/gpt-5-mini', policy: 'Emails go only to @acme.com.' })],
+})
+```
+
+## Features
+
+### Options
+
+`guard(options)` throws `EH_CONFIG_INVALID` for a missing `model`, an empty `policy` or a bad number.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `model` | `LanguageModel` | required | The judge. Its usage is charged to the turn. |
+| `policy` | `string` | built-in policy | Your policy text for the judge. |
+| `skipRisks` | `Array<ToolRisk \| 'unknown'>` | `['read']` | Risks that skip the judge. |
+| `skipTools` | `string[]` | none | Tool names (after prefixing) never reviewed. |
+| `onlyTools` | `string[]` | none | When set, only these tool names are reviewed. |
+| `transcript` | `{ maxMessages?, maxChars? }` | `20`, `12000` | Limits of the transcript the judge sees. |
+| `maxCallChars` | `number` | `8000` | Longest call input judged. A longer one asks a person. |
+| `timeoutMs` | `number` | `15000` | Judge timeout. A timeout asks a person. |
+| `maxRetries` | `number` | `1` | AI SDK retries of the judge call. |
+| `maxConsecutiveDenials` | `number` | `3` | After this many denials in a row, would-be denials ask a person. `Infinity` disables it. |
+| `cache` | `{ maxEntries?, ttlMs? }` | `200`, 1 hour | Per-session verdict cache. `ttlMs: Infinity` = no expiry. |
+| `combineWithAutoMode` | `boolean` | `true` | Let `permissions` auto mode judge this policy in the same model call. |
+
+### Verdicts
+
+The judge answers `allow`, `ask` or `deny` (`GuardVerdict`). The hook maps them to approval statuses:
+
+| Judge says | Hook returns |
+|---|---|
+| `allow` | `'not-applicable'` (no objection) |
+| `ask` | `user-approval` with a `GUARD_ASK` reason |
+| `deny` | `denied` with a `GUARD_DENIED` reason |
+
+The reason texts `GUARD_DENIED`, `GUARD_ASK`, `GUARD_BREAKER` and `GUARD_UNAVAILABLE` are exported. They end up in tool results.
+
+### Restricted transcript
+
+The judge reads the core's restricted view: your policy, user messages and the agent's earlier tool calls with inputs, and the call under review. It never sees tool outputs or assistant text, so an injection inside a tool result cannot talk to it.
+
+### Fast path
+
+`onlyTools`, `skipTools` and `skipRisks` decide before any model call. A skipped call returns `'not-applicable'` and records nothing. Tools without a risk count as `'unknown'` and are reviewed by default.
+
+### Circuit breaker, cache and fail-closed
+
+- After `maxConsecutiveDenials` denials, further would-be denials go to a person. A person's answer resets the counter.
+- Verdicts and per-call answers are kept in plugin state per session. A call seen again gets the same answer without a model call, so a continuation never turns a person's approval into a denial.
+- If the judge fails or times out, a warning `W_GUARD_UNAVAILABLE` is emitted and a person decides.
+- A call input longer than `maxCallChars` is never judged and is never cached.
+
+## Behaviour and guarantees
+
+- It can only tighten. With most-restrictive-wins it cannot loosen a policy, a risk rule or another hook.
+- A session grant `always` from a person turns the guard's `user-approval` into approved. It never overrides a `denied`.
+- Put `permissions` before `guard` in `plugins` if you want one combined model call.
+
+## Related
+
+- Guides: [Guard](/guides/agents/guard/), [LLM judge](/guides/agents/llm-judge/)
+- API reference: [`eharness/guard`](/api/eharness-guard/), [`guard()`](/api/eharness-guard/functions/guard/)

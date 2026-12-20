@@ -1,0 +1,114 @@
+---
+title: eharness/identity
+description: One person with many platform accounts, safe account linking with pairing codes, and roles by tool risk.
+sidebar:
+  order: 25
+---
+
+`eharness/identity` is a small people directory for harnesses that talk to people on several platforms. A `Person` owns a role and status. Each platform account (a Telegram user id, a Slack user id) links to exactly one person. Pairing codes link accounts safely, and a pure function turns a role plus a tool risk into an allow or deny decision. Use it when different people may do different things through the same agent. Every symbol is experimental.
+
+```ts
+import { memoryPersonStore, resolveRole, decideByRisk, pairingGuard } from 'eharness/identity'
+```
+
+The module is runtime neutral and uses only Web APIs (`crypto.subtle`). It ships the in-memory store only. A database adapter is yours to write against the `PersonStore` port.
+
+## Minimal example
+
+```ts
+import { decideByRisk, memoryPersonStore, resolveRole } from 'eharness/identity'
+
+const people = memoryPersonStore()
+const now = Date.now()
+
+const ana = await people.create({ displayName: 'Ana', role: 'member' }, 'owner-1', now)
+await people.link(ana.id, { platform: 'telegram', nativeId: '12345' }, 'owner', 'owner-1', now)
+
+// An incoming message from a platform user: find the person, resolve the role, decide.
+const found = await people.byAccount('telegram', '12345')
+const role = resolveRole({ person: found?.person, defaultRole: 'guest' })
+
+const decision = decideByRisk(role, 'write', undefined, 'edit_file')
+if (!decision.allowed) console.log(decision.reason) // written for the model to relay
+```
+
+## Features
+
+### The person model
+
+| Type | Fields |
+|---|---|
+| `Person` | `id`, `displayName`, `nickname`, `status`, `role` (`null` = app default), `divisions`, `fields`, `notes`, `memberId`, `createdBy`, `createdAt`, `updatedAt` |
+| `PersonAccount` | `id`, `personId`, `platform`, `nativeId`, `label`, `status` (`linked` or `revoked`), `linkedVia`, `linkedBy`, `linkedAt`, `revokedAt` |
+| `PersonEvent` | `id`, `personId`, `kind`, `actor`, `detail`, `at` |
+
+`PersonStatus` is `'active' | 'suspended' | 'left'` (list in `PERSON_STATUSES`). Role names are yours. `DEFAULT_ROLES` (`owner`, `admin`, `member`, `guest`) and the `DefaultRole` type are a helper, not a restriction. `LinkedVia` is `'owner'`, `'pairing'`, `'migration'` or any string.
+
+### `PersonStore`
+
+All methods are async. You pass `actor` and `now` (epoch ms) in.
+
+| Method | What it does |
+|---|---|
+| `get(id)` | One person or `undefined`. |
+| `list({ q?, limit?, offset? })` | `{ items, total }`, newest-updated first. `q` matches name, nickname, field values and linked native ids. |
+| `create(input, actor, now)` | New person (`PersonInput`: `displayName` plus optional `nickname`, `role`, `divisions`, `fields`, `notes`, `memberId`). |
+| `update(id, patch, actor, now)` | `PersonPatch`. `fields` merge and a `null` value removes the key. |
+| `delete(id, actor, now)` | Removes the person, accounts and pending codes. Events stay, plus a `delete` event. Returns `false` when unknown. |
+| `byAccount(platform, nativeId)` | The person and account of a linked account. |
+| `accounts(personId, includeRevoked?)` | Accounts of a person. |
+| `link(personId, account, via, actor, now)` | Link an account. Re-linking to the same person only updates the label. |
+| `unlink(accountId, actor, now)` | Revoke an account. |
+| `setLabel(accountId, label, actor, now)` | Change the display label. |
+| `events(personId, limit?)` | Audit trail, newest first. |
+| `issueCode(personId, now, ttlMs?)` | `{ code, expiresAt }` or `{ error }`. |
+| `redeemCode(code, now)` | The person id of a valid unused code. The code is consumed. |
+
+`memoryPersonStore({ ids? })` is the reference adapter. `ids` is an id source (default UUIDv7). Reads and writes copy, so callers never share state with the store.
+
+Rejections are `IdentityError` with a `code`: `ACCOUNT_LINKED_ELSEWHERE`, `PERSON_NOT_FOUND` or `INVALID_PERSON`. Narrow with `isIdentityError(error, code?)`.
+
+### Pairing codes
+
+A person links a new account by redeeming a code from that account.
+
+| Export | Value or role |
+|---|---|
+| `generatePairingCode()` | 8 characters from `PAIRING_ALPHABET`, which has no `0`, `O`, `1`, `I` or `L`. Random without modulo bias. |
+| `normalizePairingCode(code)` | Upper case, no spaces or dashes. |
+| `hashPairingCode(code)` | Hex SHA-256 of the normalized code. Codes are stored only as hashes. |
+| `PAIRING_CODE_LENGTH`, `MAX_PENDING_CODES`, `DEFAULT_CODE_TTL_MS` | `8`, `3` unused codes per person, one hour. |
+| `pairingGuard({ maxFailures?, windowMs? })` | In-memory failure limiter (defaults `5` failures per hour). Methods `allowed(key, now)`, `failure(key, now)`, `success(key)`. Key it by account, for example `telegram:123`. |
+
+Call `allowed` before `redeemCode`, then `failure` or `success` after.
+
+### Roles and tool risk
+
+| Export | What it does |
+|---|---|
+| `resolveRole({ person, legacyRole?, defaultRole })` | No person gives `legacyRole ?? defaultRole`. A person who is not `active` is `'guest'`. Otherwise `person.role ?? defaultRole`. |
+| `decideByRisk(role, risk, policy?, toolName?)` | `{ allowed, reason? }`. Order: deny by name, allow by name, then risk. A missing or unknown risk counts as `write`. |
+| `resolvePolicy(role, policy?)` | The effective `{ risks, allow, deny }` of a role. |
+| `DEFAULT_ROLE_POLICY` | Owner and admin: every risk. Member: `read` only. Guest: nothing. An unknown role uses the guest row. |
+| `TOOL_RISKS` | `read`, `write`, `external`, `destructive`. |
+
+`RolePolicies` overrides per role, field by field. For example, give members one write tool without opening all writes:
+
+```ts
+const policy = { member: { allow: ['save_note'] } }
+decideByRisk('member', 'write', policy, 'save_note') // allowed
+```
+
+## Behaviour and guarantees
+
+- Accounts are keyed by `(platform, nativeId)`. Usernames, display names and platform admin badges are display data. They are never keys and never grant a role.
+- Nothing links from chat text. An account is linked by an owner action or by a pairing code that the person redeems from the new account.
+- One account belongs to one person. Moving it needs an unlink first.
+- A suspended or left person is a guest, whatever the stored role.
+- Audit events are kept, also after `delete`.
+- Role decisions are pure and do no I/O. The refusal text tells the model to relay the refusal in one sentence and not to look for a way around it.
+
+## Related
+
+- Module: [`eharness/channels`](/api/eharness-channels/) delivers messages on chat platforms and pairs with identity.
+- API reference: [`eharness/identity`](/api/eharness-identity/), [`memoryPersonStore()`](/api/eharness-identity/functions/memorypersonstore/), [`decideByRisk()`](/api/eharness-identity/functions/decidebyrisk/)

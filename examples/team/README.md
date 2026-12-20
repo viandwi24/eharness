@@ -10,11 +10,11 @@ the web is only a UI, the server runs everything, survives `SIGKILL`, and can ru
 instances over one database. It is an example: it is never published. Messages, state, lock, inbox and budget run on
 `eharness/sqlite`; the other adapters stay here ([storage-adapters](docs/storage-adapters.md)). Plan and decisions: [P32](../../docs/plans/P32-team-example.md).
 
-**Read the walkthrough:** [Building a multi-user agent server](../../docs/guides/walkthrough-server.md)
+**Read the walkthrough:** [Building a multi-user agent server](https://viandwi24.github.io/eharness/examples/team-walkthrough/)
 follows one request through this code, piece by piece (storage, lock, stream log, inbox, recovery,
 background children, approvals, activity feed, `eharness/http`, `eharness/client`), with why each
 exists and what breaks without it. The short review list is the
-[production checklist](../../docs/guides/production-checklist.md).
+[production checklist](https://viandwi24.github.io/eharness/guides/production/production-checklist/).
 
 ```
 server/   Hono + @hono/zod-openapi + Drizzle on bun:sqlite (the whole backend)
@@ -46,11 +46,11 @@ docs/     architecture, API, operations
   findings, most serious first, one Dismiss. The daily digest is one notification per day in the bell.
 - **Connectors** (Claude style): built-in Files, Memory, Planning, Web, Ask the user and Team; GitHub and any remote MCP URL, connected once for the workspace (available to all agents, each agent may override) or for one agent; per agent each capability is Allowed, Ask first or Off. Secrets are encrypted, writes of external connectors always ask, even in Bypass mode. Custom connectors are added like in Claude: **Add custom connector** → name + remote MCP URL → the server probes it (OAuth detected or not) → choose *Sign in now*, *Sign in when needed* or *No sign in*, an optional OAuth client and request headers → each one becomes its own card. Their tool prefix is a slug of the name taken at creation, so renaming never renames tools. The composer's tools menu switches connectors per chat, and **Tool access** (Auto / On demand) decides whether third-party tools are loaded up front or found through `tool_search`. A chat pins the tool definitions a remote MCP server first showed it (a server must not silently rewrite what a tool does), so after a server upgrade the changed tools stay off in long-lived chats: the chat's **Tools** panel marks them *Changed on the server*, Health lists a finding, and the owner accepts the new definitions with **Accept & reload** (one chat), **Reload tools** (every chat of an agent) or **Accept new definitions in all chats** on the connection. Reloading clears the library's MCP pins (`mcp:<name>:pins`) from the stored session states; see `docs/specs/09-tools-and-mcp.md`.
 - **Channels** (Telegram bot): the **Channels** page lists your connected channels as cards; open one for its own pages (overview, chats, people, inbox, activity, reminders, delivery, settings): connect a bot (token from @BotFather) or a Telegram account; it runs and records on its own, agents allowed on the Connectors page use its tools, and an optional answering agent replies to DMs and mentions; see the chats it was added to with a policy each (wake on mention, always, or observe only; reply or post-by-tool; retention), the people who wrote (link them to a team member, or ignore them; strangers get silence), the conversations with their logs, an activity feed and the outbound queue, all as searchable, sortable, paged tables. Groups, forum topics, channels and DMs; approvals with buttons. See [Telegram bot](#telegram-bot).
-- **Persona**: who an agent is is editable and versioned, from the agent dialog's **Persona** tab or by asking the agent in a chat: identity, voice and preferences, admin-only operating rules, per-chat overlays (Channels page) and notes on how people like to be addressed. Owners and admins confirm a change (a button in the chat); members can only propose it; every version has its author, source and diff and can be reverted. A persona never weakens the rules: roles and approvals stay code. See [the walkthrough](../../docs/guides/walkthrough-server.md#28f-the-persona-of-an-agent-editable-versioned-never-above-the-rules-p42).
+- **Persona**: who an agent is is editable and versioned, from the agent dialog's **Persona** tab or by asking the agent in a chat: identity, voice and preferences, admin-only operating rules, per-chat overlays (Channels page) and notes on how people like to be addressed. Owners and admins confirm a change (a button in the chat); members can only propose it; every version has its author, source and diff and can be reverted. A persona never weakens the rules: roles and approvals stay code. See [the walkthrough](https://viandwi24.github.io/eharness/examples/team-walkthrough/).
 - **Agent runtimes (Claude Code, Codex, Antigravity, OpenCode)**: part of Settings > Providers, next to the model providers. How to use Claude Code: (1) Settings > Providers > **New > Claude Code**, pick a version, log in (or give an API key), press **Test**; (2a) create an agent and pick that profile as its **Model** (every turn runs through Claude Code on this server, with the CLI's own tools); or (2b) connect the **Agent runtimes** connector and let an agent delegate tasks to it. A personal login (CLI login, token, system) answers only the owner. Any other runtime profile follows Settings > Limits > **Runtime agents** (`runtimeAgentsFor`: owner, owner and admins (default), or everyone): the web app is the owner, a chat follows the requester's role, a sub-agent follows its parent, and a script or API run with no requester is refused unless the setting is everyone. See [docs/operations.md](docs/operations.md#agent-runtimes-claude-code-codex-antigravity-opencode).
 - **Cost controls**: a per-workspace USD budget on a shared ledger and a cap on concurrent
   delegations. Multi-agent runs cost many times a chat, see the
-  [lead and role agents guide](../../docs/guides/lead-and-role-agents.md).
+  [lead and role agents guide](https://viandwi24.github.io/eharness/guides/agents/lead-and-role-agents/).
 
 Screenshots (to be added under `docs/img/`): `chat.png` (chat with the context panel),
 `board.png` (tasks board with an approval drawer), `library.png`,
@@ -617,7 +617,7 @@ docker run -d --name team -p 4000:4000 --env-file examples/team/.env -v team-dat
 ## Browser
 
 The **Browser** page (admin) and the **Browser** connector give agents a real browser
-([guide](../../docs/guides/browser-agents.md), [spec 35](../../docs/specs/35-browser.md),
+([guide](https://viandwi24.github.io/eharness/guides/integrations/browser-agents/), [spec 35](../../docs/specs/35-browser.md),
 [P48](../../docs/plans/P48-browser.md)). A **profile** is a named browser with its own logins.
 
 - `TEAM_BROWSER_DRIVER`: `local` (default when the root is writable) lets this server download and run
@@ -653,7 +653,7 @@ by default): an agent writes an HTML document or slides into the library and pri
 browsing is not touched). The print runs in its own browser context (none of the profile's logins or
 cookies) and every request it makes is checked against the profile's domain rules and the private-host
 block, redirects and iframes included; `file:` is never loaded. Details and the slide recipe: the built-in `documents` skill and the
-[browser guide](../../docs/guides/browser-agents.md).
+[browser guide](https://viandwi24.github.io/eharness/guides/integrations/browser-agents/).
 
 Create a profile and give it to an agent:
 
@@ -828,7 +828,7 @@ cannot change what they test. `bun run dev`, `dev:server` and `start` read `exam
   survives a restart, known limits
 - [docs/api.md](docs/api.md): OpenAPI at `/docs`, auth, errors, the streaming endpoints
 - [docs/operations.md](docs/operations.md): several instances, swapping the database, tuning, backups
-- [Lead and role agents](../../docs/guides/lead-and-role-agents.md): the pattern this app uses
+- [Lead and role agents](https://viandwi24.github.io/eharness/guides/agents/lead-and-role-agents/): the pattern this app uses
 
 ## Integrating into your own system
 

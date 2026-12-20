@@ -41,7 +41,7 @@ export const OPENAPI_AUTO_DEFER_THRESHOLD = 20
 /**
  * What the filters, `names` and `risk` functions see of one operation.
  *
- * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: docs/guides/openapi-tools.md#deprecated-removed-in-10. Removed in 1.0 (ADR-0062).
+ * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/. Removed in 1.0 (ADR-0062).
  */
 export interface OperationInfo {
   /** Lowercase HTTP method. */
@@ -58,7 +58,7 @@ export interface OperationInfo {
 /**
  * Selects operations. Specified fields must all match; list fields match any entry.
  *
- * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: docs/guides/openapi-tools.md#deprecated-removed-in-10. Removed in 1.0 (ADR-0062).
+ * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/. Removed in 1.0 (ADR-0062).
  */
 export type OperationFilter =
   | {
@@ -75,7 +75,7 @@ export type OperationFilter =
 /**
  * Options of {@link openApiSource}.
  *
- * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: docs/guides/openapi-tools.md#deprecated-removed-in-10. Removed in 1.0 (ADR-0062).
+ * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/. Removed in 1.0 (ADR-0062).
  */
 export interface OpenApiSourceOptions {
   /** The OpenAPI 3.x document: an object or a JSON string. */
@@ -219,7 +219,7 @@ function specServer(doc: Json, at: string): string {
  * })
  * ```
  * @see docs/specs/17-openapi-plugin.md
- * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: docs/guides/openapi-tools.md#deprecated-removed-in-10. Removed in 1.0 (ADR-0062).
+ * @deprecated Write the tools with `tool()` (or a `ToolSource`) over your own HTTP client, or expose the API through MCP (`eharness/mcp`); migration: https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/. Removed in 1.0 (ADR-0062).
  */
 export function openApiSource(options: OpenApiSourceOptions): ToolSource {
   if (typeof options !== 'object' || options === null) {

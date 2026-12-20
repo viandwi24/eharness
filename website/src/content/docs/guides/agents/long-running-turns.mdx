@@ -1,0 +1,263 @@
+---
+title: Long-running turns
+description: Let an agent work for hundreds of steps, stop it when it stops making progress, and run jobs that outlive one turn.
+sidebar:
+  order: 18
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+An agent that migrates a code base or researches a topic may need hundreds of steps in one turn.
+eharness does not cap turns at a small step count. It bounds them by **progress**: a turn may run as
+long as it keeps doing something new, and stops when it repeats itself, fails over and over, or runs
+out of its step, token, time or USD budget.
+
+Use this page when a turn must run unattended, when you need to know why a turn ended, or when a job
+is too long for any single turn.
+
+## The loop configuration
+
+Most agents need none of this: the defaults are shown below. This sample sets the common limits
+explicitly, adds a `turn.beforeEnd` hook that keeps a turn going, and reads the stop reason.
+
+```ts title="long-running.ts" sample="guide-long-running.ts"
+import { defineHarnessAgent, definePlugin } from 'eharness'
+
+// Keeps a turn going: more steps at the budget, one more push before a "done" without proof.
+const checks = definePlugin({
+  name: 'checks',
+  setup: () => ({
+    hooks: {
+      'turn.beforeEnd': (_ctx, e) => {
+        if (e.stop === 'max-steps') return { extendSteps: 50 }
+        if (e.stop === 'complete' && !e.lastText.includes('All tests pass')) {
+          return { continue: { reason: 'Run the tests and fix failures before you finish.' } }
+        }
+        return undefined
+      },
+    },
+  }),
+})
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  loop: {
+    maxSteps: 500, // the default
+    wrapUp: true, // the default: one tool-less summary step when the budget runs out
+    progress: {
+      repeats: 3,
+      window: 20,
+      errorStreak: 5,
+      toolErrorStreak: 8,
+      nudges: 1,
+      ignoreTools: ['wait_for_ci'], // tools that may repeat legitimately (polling)
+    },
+    turnTimeoutMs: 30 * 60_000, // wall clock, default none: stop 'timeout'
+  },
+  plugins: [checks],
+})
+
+declare function notifyOwner(message: string): Promise<void> // yours
+
+const result = await agent.session('job-1').send('Migrate the test suite').result
+switch (result.stop) {
+  case 'complete':
+    break
+  case 'max-steps': // the last text is the model's wrap-up summary
+  case 'stuck': // the model was reminded once and kept repeating itself
+  case 'cost-cap':
+    await notifyOwner(`Turn ended: ${result.stop} after ${result.steps} steps`)
+    break
+  default:
+    console.log(result.stop, result.error?.message)
+}
+```
+
+`loop.progress: false` switches the progress guard off. `loop.persistEachStep` (default `true`) saves
+the assistant message after every step, so a long turn is never lost as a whole.
+
+## How a long turn ends
+
+After every step the first matching rule decides:
+
+| Stop | When |
+|---|---|
+| `'error'` | The provider or stream failed. Tool errors do **not** end the turn. |
+| `'length'`, `'content-filter'` | The provider's finish reason. |
+| `'complete'` | The model answered without tool calls. |
+| `'tool-pending'` | A call waits for approval or a client-side tool. |
+| `'plugin:<name>:<reason>'` | A `step.end` hook returned `{ stop }`. |
+| `'max-steps'` | The step budget is used up (after the wrap-up step, below). |
+| `'cost-cap'` | `loop.maxTurnOutputTokens` exceeded, or a USD `budget` used up ([models and cost](/guides/integrations/models-and-cost/)). |
+| `'stuck'` | The progress guard found the turn stuck and the reminder did not help. |
+| `'context-thrash'` | The context filled up again right after a compaction ([compaction](/guides/agents/compaction/#when-a-turn-thrashes)). |
+
+Outside a step: `'aborted'` (`run.abort()`, `session.abort()`, your `abortSignal`), `'timeout'`
+(`loop.turnTimeoutMs` or a per-step `settings.timeout`), `'blocked'` (an `input.submit` hook) and
+`'interrupted'` (the process died; set by crash recovery). A step in flight is never cut short by the
+step, token or USD limits, so the final numbers can exceed a limit by one step.
+
+## The progress guard
+
+After every step the core records each tool call as *(tool name, input, output)*, compared as JSON
+with sorted keys. Denied calls and `ignoreTools` are skipped.
+
+| Rule | Default | Catches |
+|---|---|---|
+| Repeat | `repeats: 3` within the last `window: 20` tool steps | The same call with the same result again and again, also A, B, A, B cycles. |
+| Error streak | `errorStreak: 5` | Steps in a row whose tool calls all returned errors. |
+| Tool error streak | `toolErrorStreak: 8` | Failed results in a row of one tool, whatever the inputs. |
+
+The first time, the next step gets a built-in reminder ("You are not making progress ... Try a
+different approach, or stop and explain what blocks you.") and `W_LOOP_STUCK` is raised with
+`details: { kind, toolName?, count, stepIndex }`. The window is cleared. If the model gets stuck
+again, the turn stops with `'stuck'`. The reminder is a step reminder: it is never stored and never
+in the system prompt, so the prompt cache is unaffected. `nudges: 0` stops at once.
+
+Tools that legitimately return the same thing (polling a job, waiting) belong in `ignoreTools`. A
+tool that returns an error **string** (`ERROR: ...`, the recommended style) is an ordinary output for
+the error streak, but still counts for repeats when the same call keeps producing it.
+
+## The wrap-up step
+
+When the step budget runs out, and no `turn.beforeEnd` hook extended it, the loop runs **one** more
+step with tools disabled (`toolChoice: 'none'`) and a built-in reminder. The model summarizes what
+was done, what is left and how to continue. The turn still ends with `'max-steps'`, but the user
+gets a useful last message instead of a half-finished tool call. `loop.wrapUp: false` stops
+immediately, and a used-up USD budget skips the wrap-up step too.
+
+## Keeping a turn going
+
+A `turn.beforeEnd` hook runs when the loop is about to stop with `'complete'`, `'max-steps'` or
+`'length'`, and can ask for more (see the sample above).
+
+- `continue` delivers its reason as a `data-eh.input` part, stored where the model saw it, and runs
+  one more step. `extendSteps` raises the step budget, only for `'max-steps'`.
+- Continuations are bounded by progress. The event carries `continues` (so far in this turn) and
+  `idleContinues` (continuations in a row after which no new successful tool result appeared). After
+  `loop.maxIdleContinues` (3) idle continuations in a row, further ones are refused with
+  `W_CONTINUE_LIMIT` (`details.reason: 'no-progress'`). `loop.maxContinues` adds an absolute cap
+  (`details.reason: 'max'`). A used-up budget or an abort always wins.
+- The [todos plugin](/guides/agents/todos/) with `enforce: true` is a ready-made `turn.beforeEnd` user.
+
+## Talking to a long turn
+
+- `session.send(text, { ifBusy: 'steer' })` delivers input at the next step boundary, and
+  `ifBusy: 'queue'` runs it as the next turn ([approvals and interaction](/guides/agents/approvals-and-interaction/)).
+- `session.inject(kind, data, { deliver: 'next-step' })` hands background events to the running turn.
+- `session.attach()` lets a reconnecting client replay and follow the running turn. `session.events()`
+  reports `turn-start`, `turn-end` and `status` for "agent is working" UIs.
+- `run.abort()` and `session.abort()` stop it. Partial output is saved with `stop: 'aborted'`.
+
+## Stopping a turn from another instance
+
+Behind a load balancer the Stop request often reaches a different server than the one running the
+turn. `session.abort()` handles that too: when no turn of the session runs in this process, it writes
+an abort request into the session state. The owning instance stops the turn at its next step
+boundary, or mid-tool through the tool's `abortSignal`, with `stop: 'aborted'`, exactly like a local
+abort (partial output saved, queue dropped, waiting steers reported as `input-dropped`).
+
+```ts
+// yours: `agent` and `chatId`
+const { target } = await agent.session(chatId).abort('user pressed stop')
+// 'local'       the turn ran in this process and was aborted
+// 'remote'      the turn runs in another instance; it stops within `abortPollMs`
+// 'idle'        no turn runs anywhere (nothing written)
+// 'unsupported' the StateAdapter has no setIf, or recovery: false (W_ABORT_UNSUPPORTED)
+```
+
+- The `StateAdapter` must implement `setIf` atomically (compare-and-set on `rev`), see [writing a
+  storage adapter](/guides/production/writing-a-storage-adapter/). Without it nothing is written: a blind write would
+  overwrite the owner's state.
+- The owner reads the state at most once per `recovery.abortPollMs` (default 2000 ms) while a turn
+  runs. Turns shorter than that read nothing. `abortPollMs: 0` turns the poll off.
+- The request names the turn, so a late Stop never stops the next turn.
+
+## Background subagents
+
+A background child started by the [subagent plugin](/guides/agents/subagents/) is bounded by default.
+`background.timeoutMs` is one hour (`Number.POSITIVE_INFINITY` removes the bound) and
+`background.stopOnTimeout` is `true`, so a child that outlives it gets one "timed out" report and is
+stopped. Set `stopOnTimeout: false` to only report it. `reconcileEveryMs` (default
+`min(60 000, timeoutMs / 4)`, at least 1000) is how often the session checks while it is open.
+
+## Budgets for unattended runs
+
+Nothing limits spending by default. For agents that run without a person watching, combine:
+
+- `budget: { maxTurnUsd, maxSessionUsd }` with `models` pricing ([models and cost](/guides/integrations/models-and-cost/));
+- `loop.turnTimeoutMs` for a wall-clock limit;
+- `loop.maxTurnOutputTokens` if you think in tokens rather than dollars;
+- `settings.maxRetries` for provider rate limits (AI SDK retries 429 and 5xx; the default is 2);
+- `settings.timeout` (`firstChunkMs` and `chunkMs`, default 120 000 each; `timeout: false` turns it
+  off) so a model stream that goes silent cannot hang a step.
+
+Long turns also grow the context. Compaction summarizes older turns and, mid-turn, older steps of the
+running turn, and `toolOutput.maxChars` keeps single tool results bounded.
+
+## Jobs that outlive a turn: `longRun`
+
+For work that takes hours, such as an audit of weeks of chat history, one turn is the wrong unit: a
+restart loses it and a step cap ends it with "ran out of steps". `longRun()` from `eharness/limits`
+runs the job as a chain of bounded turns (chunks) on the durable inbox.
+
+```ts title="long-run.ts" sample="guide-long-run.ts"
+import { defineHarnessAgent, type MessageAdapter, type StateAdapter, type InboxAdapter } from 'eharness'
+import { longRun, longRunState } from 'eharness/limits'
+
+declare const messages: MessageAdapter // yours
+declare const state: StateAdapter // yours: needs an atomic setIf
+declare const inbox: InboxAdapter // yours: the durable inbox carries the continuations
+
+const jobs = longRun({
+  sessions: () => agent, // continuations are enqueued through the agent
+  state,
+  chunkSteps: 80,
+  maxCostUsd: 20,
+  maxDurationMs: 6 * 3_600_000,
+  onEvent: (e) => console.log(e.type, e.sessionId, e.state.chunk),
+})
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  storage: { messages, state, inbox },
+  plugins: [jobs],
+})
+
+await agent.session('audit-1').send('Audit the last 3 weeks of the group') // chunk 0
+// at its 80th step the model writes a checkpoint note, the turn ends, chunk 1 is enqueued ...
+
+await jobs.stop('audit-1', 'enough') // a person stops it
+console.log(await longRunState(state, 'audit-1')) // { status, chunk, steps, costUsd, checkpoint, ... } for a UI
+await jobs.resume('audit-1') // at boot: continue a running job whose turn died
+```
+
+- The job ends when the model finishes (a turn ends without a checkpoint), when the progress guard
+  says it is stuck, when the cost or duration budget is spent, or when a person stops it. It never
+  ends with a step cap.
+- A restart interrupts the turn that was running. Its in-flight tool calls are not re-executed. Call
+  `jobs.resume(sessionId)` for the sessions of your running jobs at boot (it is idempotent). The
+  continuation tells the model to check the last results before repeating anything.
+- A background subagent child that runs as a job reports to its parent only when the job ends. Its
+  `timeoutMs` bounds one chunk.
+- To hand work over instead (a chat turn that hits its cap), give `stepBudget` an `onCap`:
+  `stepBudget({ cap: 120, onCap: { reminder: 'Hand the rest to the background worker now.' } })` adds
+  4 steps once, with that reminder, when the turn reaches the cap while it still progresses.
+
+For work over big data, see [chunked work](/guides/agents/chunked-work/).
+
+## Common mistakes
+
+- **Polling tools without `ignoreTools`.** A tool that legitimately returns the same result trips the
+  repeat rule and ends the turn with `'stuck'`.
+- **Treating `'max-steps'` as a failure.** The last text is a useful wrap-up. Surface it.
+- **Relying on a step cap for cost.** Set a `budget`, or the turn can spend freely.
+- **Running `longRun` without a durable inbox and state.** A restart then cannot continue the job.
+
+## Related
+
+- Guides: [external waits](/guides/agents/external-waits/), [chunked work](/guides/agents/chunked-work/), [compaction](/guides/agents/compaction/)
+- Module: [limits](/modules/limits/)
+- API: [`longRun`](/api/eharness-limits/functions/longrun/), [`stepBudget`](/api/eharness-limits/functions/stepbudget/)

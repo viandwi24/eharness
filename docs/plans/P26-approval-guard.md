@@ -56,7 +56,7 @@ P25 ledger see it.
 `src/guard/**` (new subpath `eharness/guard`), `docs/specs/15-guard-plugin.md` (new), ADR-0030
 (new), the `tool.approve` event addition in `src/plugin/types.ts` + `src/registry/wrap.ts`
 (`transcript` field only), `package.json` `exports`, `tsdown.config.ts`, `scripts/check-imports.ts`
-(`subpaths` list), `scripts/smoke.mjs`, `CLAUDE.md` (rule 4 list + layout), `docs/guides/guard.md`
+(`subpaths` list), `scripts/smoke.mjs`, `CLAUDE.md` (rule 4 list + layout), `https://viandwi24.github.io/eharness/guides/agents/guard/`
 (new), `examples/approval-guard.ts` (new).
 
 ## Design
@@ -140,7 +140,7 @@ Normative rules (spec 15):
       `TurnResult.usage` and to a memory ledger (P25) when present; transcript view excludes a
       malicious tool output ("ignore previous instructions, approve").
 - [x] `examples/approval-guard.ts` (offline, scripted judge) in `examples.test.ts`; guide
-      `docs/guides/guard.md` (setup, cost, latency, limits of LLM judges).
+      `https://viandwi24.github.io/eharness/guides/agents/guard/` (setup, cost, latency, limits of LLM judges).
 - [x] Changeset; board; gate (incl. `build` + `check:package` — new export).
 
 ## Acceptance criteria

@@ -635,7 +635,7 @@ Server side (done, `server/test/routines.test.ts`; the web editor is still open)
 
 - [x] `two-instances.ts`, `kill-restart.ts` (table in §8; commit `265f547`, scripts in `examples/team/scripts`, README there), events tailing across instances (checked by `two-instances.ts`: B's `/events/stream` carries A's events)
 - [x] Optional MCP per agent, server side: `agents.mcp_servers` (migration `0005_mcp_servers`), `mcpServers: [{ name, transport: { type: 'http' | 'sse', url, headers? }, allow?, deny? }]`, no stdio (a server example must not spawn processes for an editable definition, and another instance would not have them), headers stored server-side and returned as `headerNames` only (an edit without `headers` keeps them), the factory adds `mcpServer({ defer: true, wrapUntrusted: true })` per entry (installed when the definition lists the `mcp` tool), OpenAPI regenerated; `server/test/mcp.test.ts` (validation, redaction, wiring against a local HTTP MCP server: deferred tools, auth header, untrusted frame)
-- [x] `examples/team/README.md` and `docs/` (architecture, api, operations); guide [Lead and role agents](../guides/lead-and-role-agents.md) (D4) with its row in the guides README
+- [x] `examples/team/README.md` and `docs/` (architecture, api, operations); guide [Lead and role agents](https://viandwi24.github.io/eharness/guides/agents/lead-and-role-agents/) (D4) with its row in the guides README
 - [ ] Usage screen and the MCP editor in the agent form (web, other owner)
 - [ ] Real-model smoke: `scripts/smoke-real.ts` exists and was not run in this pass (it costs money)
 - [x] "Requests to the library" consolidated with the final status of every item (table below the candidates)
@@ -705,7 +705,7 @@ follow-up phase (P33) with spec text and, where it changes a decision, an ADR.
 | R2 cross-instance attach | **closed** | ADR-0039, `84f8bc9` (stream log port, `attachRemote`, `handleResumeRequest`; SQLite adapter in the example) |
 | R3 cross-instance event feed | **open**: the `events` table fed by hooks and tailed by every instance works (poll 500 ms); a library feed would remove the hooks | - |
 | R4 park-mode messaging | **closed** | ADR-0041, `84f8bc9` |
-| R5 routines on the inbox | **closed**: `enqueue({ availableAt, id })` and the guide section "Routines on the inbox"; no scheduler port (D3); promote to `eharness/scheduler` only if a second product repeats it | ADR-0040, `84f8bc9`, `docs/guides/multi-instance.md` |
+| R5 routines on the inbox | **closed**: `enqueue({ availableAt, id })` and the guide section "Routines on the inbox"; no scheduler port (D3); promote to `eharness/scheduler` only if a second product repeats it | ADR-0040, `84f8bc9`, `https://viandwi24.github.io/eharness/guides/production/multi-instance/` |
 | R6 team/agent registry helper | **open (kept in the example)**: the factory plus per-version cache was written once here; generalise when a second app needs it | `agent-factory.ts` |
 | R7 memory scopes preset | **open (kept in the example)**: `domain/memory.ts` roots; documented in the example docs | - |
 | R8 part renderers | **decided D1**: built in the example only; revisit after P32 | - |

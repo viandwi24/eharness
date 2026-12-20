@@ -9,14 +9,14 @@ shipped modules (`eharness/filesystem`, `filesystem/node`, `shell`, `permissions
 answered in process.
 
 **How it is built, module by module:** the guide
-[A coding agent on eharness](../../docs/guides/coding-agent.md) (modules used, permissions, sandbox,
+[A coding agent on eharness](https://viandwi24.github.io/eharness/guides/integrations/coding-agent/) (modules used, permissions, sandbox,
 resume and compaction, how to extend it).
 
-**Read the walkthrough:** [Building a single-process CLI agent](../../docs/guides/walkthrough-cli.md)
+**Read the walkthrough:** [Building a single-process CLI agent](https://viandwi24.github.io/eharness/examples/coder-walkthrough/)
 maps every piece (workspace, shell, permissions and the approval loop, compaction, todos, subagents,
 skills, MCP, resume and crash recovery, Ink rendering) to the code that wires it, with why it exists
 and what breaks without it. For a server, see the
-[server walkthrough](../../docs/guides/walkthrough-server.md).
+[server walkthrough](https://viandwi24.github.io/eharness/examples/team-walkthrough/).
 
 ## Built on the library
 

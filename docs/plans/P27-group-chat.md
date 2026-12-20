@@ -45,7 +45,7 @@ stay in the app.
 `src/group/**` (new subpath `eharness/group`), `docs/specs/16-group-plugin.md` (new), ADR-0031
 (only if a core rule changes; otherwise none), `package.json` `exports`, `tsdown.config.ts`,
 `scripts/check-imports.ts`, `scripts/smoke.mjs`, `CLAUDE.md` (rule 4 list + layout),
-`docs/guides/group-chat.md` (new), `examples/group-chat.ts` (new).
+`https://viandwi24.github.io/eharness/guides/agents/group-chat/` (new), `examples/group-chat.ts` (new).
 
 ## Design
 
@@ -123,7 +123,7 @@ Normative rules (spec 16):
       instances sharing storage; `ifBusy: 'collect'` merges a burst; speaker metadata kept with
       `acceptClientMetadata`, warning without.
 - [x] `examples/group-chat.ts` (offline: two humans and a bot) in `examples.test.ts`; guide
-      `docs/guides/group-chat.md` (Telegram / Slack wiring sketches, multi-bot channels).
+      `https://viandwi24.github.io/eharness/guides/agents/group-chat/` (Telegram / Slack wiring sketches, multi-bot channels).
 - [x] Changeset; board; gate (incl. `build` + `check:package`).
 
 ## Acceptance criteria

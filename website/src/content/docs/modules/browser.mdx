@@ -1,0 +1,314 @@
+---
+title: eharness/browser
+description: Let agents drive a real browser through accessibility snapshots and refs, while people watch it live and take over.
+sidebar:
+  order: 12
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/browser` lets an agent open pages, read them as an accessibility snapshot with element refs,
+act on those refs, and see screenshots in its next step. A person can watch the same browser live and
+take over (click and type remotely) for a login, a CAPTCHA or a 2FA prompt, then hand it back. It never
+solves CAPTCHAs and never spoofs fingerprints.
+
+There are two entry points:
+
+- `eharness/browser` is runtime neutral (global `WebSocket`, `fetch` and Web Streams only): adapters, profiles, the manager with leases and live view, the CDP client, and the `browser()` plugin.
+- `eharness/browser/node` is **Node-only**: managed runtimes that download, start and stop a Chrome or Lightpanda process.
+
+```ts
+import { browser, createBrowserManager, createBrowserRegistry, chromeAdapter, memoryBrowserProfileStore } from 'eharness/browser'
+import { chromeRuntime } from 'eharness/browser/node'
+```
+
+Both are **experimental** (Draft): they may change in a minor release before 1.0. There is no runtime
+dependency. Engines are separate processes reached over a protocol (CDP), and binaries are downloaded at
+runtime, never bundled.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import {
+  browser,
+  chromeAdapter,
+  createBrowserManager,
+  createBrowserRegistry,
+  memoryBrowserProfileStore,
+} from 'eharness/browser'
+import { chromeRuntime } from 'eharness/browser/node'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+
+const registry = createBrowserRegistry([
+  chromeAdapter({ managed: chromeRuntime({ root: '/var/lib/my-harness/browsers' }) }),
+])
+const profiles = memoryBrowserProfileStore()
+const manager = createBrowserManager({ registry, profiles, autoInstall: true })
+
+const profile = await profiles.create({ name: 'default', adapter: 'chrome', mode: 'managed', settings: {} })
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    filesystem({ fs: inMemoryFs() }), // screenshots are written here
+    browser({ manager, profile: profile.id }),
+  ],
+})
+```
+
+## Features
+
+### Concepts
+
+| Piece | What it is |
+|---|---|
+| **Adapter** | One engine family and its protocol (`chrome`, `lightpanda`). Declares settings per mode and capabilities. |
+| **Profile** | A stored, named configuration: adapter, mode and the adapter's settings. Where the mode keeps it, also the engine's data (cookies, local storage). |
+| **Mode** | `manual`: connect to an endpoint someone else runs. `managed`: the app downloads, prepares and starts the engine. |
+| **Runtime** | What makes a managed profile run: download, verify, start, stop. Node-only, or remote. |
+| **Connection** | An open browser for one lease. Operation level, so non-CDP engines fit. |
+| **Manager** | Leases (one holder per profile), idle shutdown, the controller flag and live view. One per process. |
+
+### Adapters and the registry
+
+[`defineBrowserAdapter({ id, label, description?, manual?, managed?, capabilities, connect, test? })`](/api/eharness-browser/functions/definebrowseradapter/)
+defines an engine family. `manual` carries a zod settings schema and an `endpoint(settings)` function.
+`managed` carries a settings schema, a `runtime`, and optional `runtimeSettings` and `endpoint`. An
+adapter needs at least one mode, and a mode is offered only when present: an app that passes no runtime
+gets a manual-only `chrome`.
+
+[`createBrowserRegistry(adapters)`](/api/eharness-browser/functions/createbrowserregistry/) returns a
+`BrowserRegistry`:
+
+| Method | Meaning |
+|---|---|
+| `get(id)`, `list()` | Adapters, with id, label, modes and default capabilities per mode. |
+| `forms(id)` | A form spec per mode, for a profile UI (labels, groups, secret fields). |
+| `validate(id, mode, settings)` | Apply defaults and validate. Throws `EH_CONFIG_INVALID` without echoing values. |
+| `merge(id, mode, stored, patch)` | Edit without resending secrets, then validate. |
+| `publicProfile(profile)` | A browser-safe profile. |
+
+Capabilities are `{ snapshot, screenshot, liveView, takeover, tabs, persistentProfile, pdf? }`, where
+`liveView` is `'screencast'`, `'poll'`, `'external'` or `'none'`. They are a function of the mode and
+settings, because the plugin fixes its tool list when the session opens.
+
+Shipped adapters:
+
+| Adapter | Manual settings | Managed settings | Capabilities |
+|---|---|---|---|
+| [`chromeAdapter({ managed? })`](/api/eharness-browser/functions/chromeadapter/): Chrome, Chromium, Edge, any CDP service (Browserbase, Kernel, Steel, Anchor, Browserless, a container) | `cdpUrl` (secret), `headers` (secret values), `liveUrl` | `headless?`, `windowSize` (default `1280x800`), `proxy?`, `locale?`, `extraArgs?` | All true, `liveView: 'screencast'`. `persistentProfile` only in managed mode. |
+| [`lightpandaAdapter({ managed? })`](/api/eharness-browser/functions/lightpandaadapter/): Lightpanda over CDP | `cdpUrl` (secret) | none yet | `snapshot`, `screenshot` (PNG only), `liveView: 'poll'`, `takeover`, no tabs, no persistent profile. Lower rendering fidelity than Chrome. |
+
+The registry is open: add your own adapters. A non-CDP engine can ship as a separate package.
+
+### Profiles and stores
+
+A `BrowserProfile` is `{ id, name, adapter, mode, settings, allowDomains?, trusted?, createdAt, updatedAt, metadata? }`.
+`name` is unique per store, case-insensitive. `trusted` lowers `browser_act` and `browser_eval` from
+`external` to `write` risk. `allowDomains` limits where the profile may go.
+
+`BrowserProfileStore` is an async port: `create`, `get`, `list({ limit?, cursor? })`,
+`update(id, patch, ifUpdatedAt?)` and `delete`. `memoryBrowserProfileStore()` ships; check your own with
+`browserProfileStoreConformance` from [`eharness/testing`](/api/eharness-testing/).
+
+[`sealedBrowserProfiles({ store, vault, registry })`](/api/eharness-browser/functions/sealedbrowserprofiles/)
+seals secret fields at rest with a `SecretVault` from `eharness/providers`; each blob is bound to the
+profile id and the field path. [`publicProfile(...)`](/api/eharness-browser/functions/publicprofile/)
+redacts secrets.
+
+A CDP URL is a credential, because a hosted service's key sits in it. Leave it out of a patch to keep
+it, and sending a new URL drops the stored secrets, since they would go to a new host.
+
+### The manager
+
+[`createBrowserManager(options)`](/api/eharness-browser/functions/createbrowsermanager/):
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `registry` | `BrowserRegistry` | required | Adapters. |
+| `profiles` | `BrowserProfileStore` | required | Wrap with `sealedBrowserProfiles` for secrets at rest. |
+| `limits` | `Partial<BrowserLimits>` | see below | Lease and engine limits. |
+| `autoInstall` | `boolean \| (profile) => boolean` | `false` | Download a missing managed engine on the first lease, in the background. |
+| `systemMemory` | `() => SystemMemory` | none | `systemMemory` from `eharness/browser/node`, for `usage()`. |
+| `now`, `log` | | | Clock, logger. |
+
+`BrowserLimits` (`DEFAULT_BROWSER_LIMITS`): `idleMs` `300000`, `maxLeases` `8`, `startTimeoutMs`
+`60000`, `denyDomains` `[]`, `allowPrivateHosts` `false`, `stopOnIdle` `true`, plus the CDP limits
+`snapshotChars` `20000`, `readChars` `30000`, `waitMs` `10000`, `timeoutMs` `30000`, `navigateMs`
+`30000`, `settleMs` `2000`, `quietMs` `300` and `shotMaxHeight` `8000`.
+
+| Method | Meaning |
+|---|---|
+| `profile(id)`, `capabilities(profile)`, `rules(profile)` | Read a profile, its capabilities and its domain rules. |
+| `lease(profileId, holder)` | Take a lease. Returns a `Lease` or a `LeaseRefusal` (`busy`, `limit` or `error`, with a `BUSY:` or `ERROR:` text). |
+| `runtime(adapterId)` | The runtime, for install, status and uninstall UIs. |
+| `start(profileId)`, `stop(profileId)` | Start a managed engine without a lease (it runs until `stop`), or release and stop it. |
+| `test(profileOrDraft)` | `{ ok: true, version }` or `{ ok: false, error }`. A form's "Test connection". |
+| `live(profileId, viewer)` | A `LiveChannel` for watching and taking over. |
+| `handBack(profileId, by)` | A person hands back without a channel (a decision card). |
+| `status()`, `usage()` | Leases with holder, controller, page and viewers. Resource use (RSS, CPU) per managed profile. |
+| `on(listener)` | Events: lease, release, request-human, takeover, handback. |
+| `close()` | Release all leases and stop the engines this manager started. |
+
+Lease rules:
+
+- **One holder per profile.** A second session gets `BUSY: profile "<name>" is used by another session.`
+- **Release.** A lease ends when idle for `idleMs` (every tool call and live input resets it), by the holder, or when the connection ends by itself. It is never released at the end of a turn, so a long-running job keeps its logged-in browser across checkpoints. A lease is not released while a viewer is attached or a person controls.
+- **First lease of a managed engine.** With `autoInstall` the download starts in the background and the lease is refused with a `BUSY:` text that carries the progress. The agent calls the tool again later.
+- **Idle stop.** With `stopOnIdle`, a managed engine stops when its idle lease is released. Logins stay in the profile's data.
+
+### The `browser()` plugin
+
+[`browser(options)`](/api/eharness-browser/functions/browser/) adds the tools. The lease is taken
+lazily on the first tool call and lives with the session, not the turn.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `manager` | `BrowserManager` | required | The manager. |
+| `profile` | `string \| (ctx) => string \| undefined` | required | The profile this session uses. `undefined` registers no tools. |
+| `choose` | `{ list(ctx) => BrowserProfileChoice[] }` | none | Adds `browser_profiles` and `browser_use` so the agent picks a profile. The pick is kept in session state and wins over `profile`. |
+| `screenshots.folder` | `string` | `/.browser/shots/` (`BROWSER_SHOTS_FOLDER`) | Needs the filesystem plugin. |
+| `screenshots.auto` | `'changed' \| 'always' \| 'off'` | `'changed'` | Attach a screenshot to open and act results. |
+| `screenshots.inModel` | `number` | `3` | Newest screenshots sent to the model as images. |
+| `screenshots.keep` | `number` | `50` | Files kept per session. |
+| `autoSnapshot` | `'changed' \| 'off'` | `'changed'` | Attach a fresh snapshot to open and act results when the page changed. |
+| `allowEval` | `boolean` | `false` | Registers `browser_eval`. |
+| `requestHuman` | `(input, ctx) => WaitStart \| undefined` | none | Called when the model asks for a person. Without it `browser_request_human` is not registered. |
+| `images` | `boolean \| (ctx) => boolean` | `true` | Whether the model accepts images. Without images there is no screenshot tool. |
+| `risk` | `Partial<Record<BrowserToolName, ToolRisk>>` | see below | Per-tool `metadata.risk`. |
+| `limits` | `{ denyDomains?, allowPrivateHosts? }` | none | Added to the profile's and the manager's rules. |
+| `pdf` | `{ folder? }` | `/outputs/` | Where a PDF without an explicit `output` goes. |
+| `liveLink` | `(profileId) => string \| undefined` | none | Your live view page. Added to `BUSY:` answers and to the human wait. |
+| `toolNames` | `Partial<Record<BrowserToolName, string>>` | none | Rename tools. |
+
+The plugin also provides a `browser` service: `profileId()`, `status()` and `release()`.
+
+### Tools
+
+Fixed order: `browser_open`, `browser_snapshot`, `browser_act`, `browser_screenshot`, `browser_read`,
+`browser_tabs`, `browser_request_human`, `browser_eval`, then optional `browser_profiles` and
+`browser_use`, then `browser_scroll` and `browser_pdf`. A tool is registered only when the adapter's
+capabilities allow it, decided at session open, so the list is stable.
+
+| Tool | Input | Default risk |
+|---|---|---|
+| `browser_open` | `{ url?, action? }` (`back`, `forward`, `reload`) | `read` |
+| `browser_snapshot` | `{ scope?, interactive?, offset? }` | `read` |
+| `browser_act` | `{ ref?, kind, text?, key?, values?, direction?, amount?, ms?, untilText? }` | `external` (`write` for a trusted profile) |
+| `browser_screenshot` | `{ fullPage?, ref? }` | `read` |
+| `browser_read` | `{ offset? }` | `read` |
+| `browser_tabs` | `{ action, tab?, url? }` (`list`, `open`, `switch`, `close`) | `read` |
+| `browser_request_human` | `{ reason }` | `read` |
+| `browser_eval` | `{ expression }` | `external` (`write` for a trusted profile) |
+| `browser_scroll` | `{ direction?, amount?, pages?, ref?, waitMs? }` | `read` |
+| `browser_pdf` | `{ html? \| path? \| url?, output?, paper?, landscape?, margin?, scale?, background?, scripts?, preview? }` | `write` |
+
+`browser_act` kinds: `click`, `double_click`, `hover`, `fill`, `type`, `press`, `select`, `check`,
+`uncheck`, `scroll`, `wait`. Pointer actions scroll the element into view, hit-test the centre point and
+answer `BLOCKED: <role> "<name>" covers e5 ...` when something covers it.
+
+`browser_pdf` needs the filesystem plugin and an engine that prints (Chrome). It prints in its own tab,
+so refs on the working page stay valid, and it works while a person controls the browser.
+
+### Snapshots and refs
+
+A snapshot is an indented outline of the accessibility tree, one node per line:
+`- button "Submit" [ref=e5]`. Interactive roles always get refs. Elements with a pointer cursor but no
+role are added as `clickable`. Each snapshot has an id `s<n>`, and a ref `e<n>` stays valid while its
+frame's document is the same. A ref from an older document answers
+`STALE: the page changed since snapshot s3. Take a new snapshot.` A snapshot is capped at `snapshotChars`
+and ends with a pointer to `offset` when truncated. `scope: 'e12'` snapshots a subtree. A ref inside a
+cross-site iframe answers `ERROR: ... not supported yet.`
+
+### Screenshots in the model's next step
+
+A screenshot is written through the filesystem plugin and the tool result is a media reference
+(`type: 'media-ref'` plus `seq`). Storage holds no base64, and the UI can show the file. `toModelOutput`
+reads the bytes again when the history is projected, so the model sees the image in its next step.
+Only the newest `inModel` screenshots are sent as images. Older ones become their text line plus
+`[older screenshot omitted]` (`OLDER_SCREENSHOT_TEXT`). A model that does not accept images gets text
+only. Helpers: `isBrowserShotRef(value)`.
+
+Screenshots are JPEG quality 70 by default (PNG on engines without JPEG), `maxWidth` 1280, capped at
+`shotMaxHeight` for full pages.
+
+### Human takeover and live view
+
+The manager's `live(profileId, viewer)` returns a [`LiveChannel`](/api/eharness-browser/): `info`
+(size, `liveView`, `liveUrl?`), `frames` (a `ReadableStream` of JPEG frames, newest wins), `controller()`,
+`takeOver()`, `handBack()`, `input(event)` and `close()`.
+
+- **Frames.** `screencast` streams `Page.startScreencast` frames with backpressure. `poll` takes a screenshot every 500 ms when the image changed. `external` has no frames, only `info.liveUrl`.
+- **Input.** `{ type: 'mouse' | 'key' | 'text' | 'navigate', ... }`, in CSS pixels of the frame. A `navigate` obeys the domain rules.
+- **Controller.** While a person controls, `browser_act`, `browser_open`, `browser_tabs` and `browser_eval` answer `BUSY: a person is controlling the browser ...`. Read-only tools still work. A viewer that closes the live view while in control hands back.
+- **`browser_request_human`** is an external wait: it takes the lease, sets the controller to `human`, calls your `requestHuman` (typically creating a [handoff](/modules/handoff/)), and parks the turn. When the person hands back, resolve the wait with `formatHandBack(state)` (`<by> handed the browser back · page "<title>" <url>`). The agent then takes a new snapshot.
+
+### Domain rules
+
+[`checkUrl`](/api/eharness-browser/functions/checkurl/) and
+[`matchesHost`](/api/eharness-browser/functions/matcheshost/) are the shared checks. `allowDomains`
+(profile) and `denyDomains` (manager and plugin) are checked before navigation, new tabs and live
+`navigate`, and again after every action on the top-level URL. A page that ended on a blocked host is
+replaced by `about:blank` and the result says why. Private, loopback and link-local hosts are blocked
+unless `allowPrivateHosts` is set. Sub-resources are not filtered.
+
+### Node runtimes: `eharness/browser/node`
+
+A `BrowserRuntime` has `status()`, `install(opts?)`, `start(profile, settings?)`, `stop(profileId)`, and
+optional `removeProfileData`, `uninstall`, `usage` and `reapOrphans`. Call `reapOrphans()` once at boot to
+kill engines an earlier process left running.
+
+[`chromeRuntime(options)`](/api/eharness-browser-node/functions/chromeruntime/):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `root` | required | `<root>/chrome/<version>/` and `<root>/profiles/<id>/`. |
+| `channel` | `'Stable'` | Chrome for Testing channel: `Stable`, `Beta`, `Dev`, `Canary`. |
+| `executablePath` | none | Skip the download: a system Chrome or another Chromium build. |
+| `headless` | `true` | A profile's setting can override it. |
+| `xvfb` | `false` | Headed on Linux without `DISPLAY`: wrap in `xvfb-run -a`. |
+| `inContainer` | detected | Override container detection. `--no-sandbox` is added only inside a container. |
+| `startTimeoutMs`, `stopGraceMs` | `60000`, `5000` | Start timeout. Wait after `Browser.close` before SIGTERM. |
+| `fetch`, `launcher`, `verify`, `platform`, `arch`, `os` | | Test seams. |
+
+It downloads from Chrome for Testing, starts one process per profile with its own `--user-data-dir`
+(never the default profile) and `--remote-debugging-port=0` bound to `127.0.0.1`, and starts with
+`--mute-audio`. It refuses `extraArgs` that move or expose the debugging port.
+
+[`lightpandaRuntime({ root, version?, executablePath?, ... })`](/api/eharness-browser-node/functions/lightpandaruntime/)
+downloads the Lightpanda release binary (`version` defaults to `nightly`) and starts `lightpanda serve`
+on loopback. It is not available on Windows. The binary is AGPL-3.0, downloaded by your server and run
+unmodified as a separate process.
+
+Helpers: `chromePlatform()`, `lightpandaAsset(...)`, `detectContainer()`, `checkExtraArgs(...)`,
+`systemMemory()`, `processUsage(...)`, and the constants `CHROME_VERSIONS_URL` and
+`LIGHTPANDA_RELEASES_URL`.
+
+A remote runtime (a sandbox server reachable over HTTP) implements the same `BrowserRuntime` interface in
+your app.
+
+## Behaviour and guarantees
+
+- **Errors are strings.** Expected failures are `ERROR:`, `STALE:`, `BLOCKED:` or `BUSY:` strings, never throws. A runtime that cannot install or start throws `EH_CONFIG_INVALID`, and the manager turns it into `ERROR: the browser could not start (...)` with secrets scrubbed.
+- **Page text is untrusted.** Snapshot, read, titles and eval output are framed with `untrustedContent()`. Instructions on a page never change permissions.
+- **`browser_act` is `external` by default**, so the permissions plugin asks or judges. Mark a profile `trusted` or set `risk` to lower it.
+- **Eval is off** by default and `external` when on.
+- **Endpoints are full control.** Treat a CDP URL as a credential, keep it in a secret field, bind runtimes to loopback, and use `extraArgs` only for the allowed flags.
+- **No evasion.** The supported path for a CAPTCHA or 2FA is `browser_request_human` and takeover. No engine avoids detection reliably.
+
+<Aside type="caution">
+In a container, Chrome needs `--no-sandbox`, and the OS sandbox of `eharness/shell` may not work. Run
+the browser in its own container or a remote service, and keep `allowPrivateHosts` off so an agent
+cannot reach your internal network.
+</Aside>
+
+## Related
+
+- [Browser agents guide](/guides/integrations/browser-agents/)
+- [`eharness/handoff`](/modules/handoff/) for the human takeover wait.
+- [`eharness/filesystem`](/api/eharness-filesystem/): screenshots and PDFs are written through it.
+- [Permissions](/guides/agents/permissions/) for approving `browser_act`.
+- [API reference: `eharness/browser`](/api/eharness-browser/) and [`eharness/browser/node`](/api/eharness-browser-node/)

@@ -1,0 +1,119 @@
+---
+title: eharness/limits
+description: Step budgets that extend while a turn makes progress, readable notices when a spending limit stops a turn, and long jobs as a chain of bounded turns.
+sidebar:
+  order: 26
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/limits` has three small plugins that long-running products end up writing. `stepBudget` lets a turn grow past the small base step limit up to a hard cap you choose. `budgetNotice` turns a refused spending reservation into a message people can read. `longRun` runs a big job as a chain of bounded turns with checkpoints, a cost limit and a time limit. Every symbol is experimental.
+
+```ts
+import { stepBudget, budgetNotice, trackRefusals, longRun } from 'eharness/limits'
+```
+
+The module is runtime neutral and has no dependency. It imports the core only through its public API.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { inMemoryBudgetLedger } from 'eharness/storage/memory'
+import { budgetNotice, stepBudget, trackRefusals } from 'eharness/limits'
+
+const refusals = trackRefusals(inMemoryBudgetLedger({ limits: { 'user:ada': 5 } }))
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  loop: { maxSteps: 10 }, // the small base budget of a turn
+  budget: { ledger: { adapter: refusals.ledger, scopes: () => ['user:ada'] } },
+  plugins: [
+    stepBudget({ cap: 60, chunk: 20, wrapUp: true }),
+    budgetNotice({ refusals }),
+  ],
+})
+```
+
+## Features
+
+### `stepBudget`
+
+A turn starts with the small `loop.maxSteps` of the agent. When it stops with `max-steps` and is still making progress, the plugin extends it by `chunk` steps, never past `cap`. A turn that repeats itself is stopped by the core's progress guard long before the cap, so the cap is about runaway length, not cost.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `cap` | `number \| (ctx) => number` | required | Hard cap of total steps in a turn. `0` or less means never extend. |
+| `chunk` | `number` | `30` | Steps added per extension. |
+| `wrapUp` | `boolean \| string` | `false` | A reminder in the last 3 steps before the cap. `true` uses `STEP_BUDGET_WRAP_UP`, a string replaces it. |
+| `onCap` | `{ reminder, extraSteps? }` | none | When the turn reaches the cap while still making progress, give it `extraSteps` more (default `4`), once, with a reminder in each. Use it to hand the rest over, for example to a background worker. |
+
+`cap` can depend on the session, for example by session kind. Extensions count as continuations, so `loop.maxContinues` still applies. The core's tool-less wrap-up step (`loop.wrapUp`) still runs when the budget is finally spent.
+
+### `budgetNotice` and `trackRefusals`
+
+When a budget ledger refuses a reservation, the core stops the turn with `cost-cap` before the model call and stores an empty assistant message. A chat shows nothing. These two parts fix that.
+
+| Export | What it does |
+|---|---|
+| `trackRefusals(ledger)` | Wraps a ledger. Returns `{ ledger, take(sessionId), peek(sessionId) }`. Give `ledger` to `budget.ledger.adapter`. It remembers the last refusal (`scope`, `limitUsd`, `spentUsd`) per session, for up to 500 sessions. |
+| `budgetNotice({ refusals?, text? })` | On `turn.end` with stop `cost-cap`, stores an `eh.notice` with level `warning` and code `EH_COST_CAP`. |
+| `defaultBudgetText(refusal)` | The default text: which scope, how much is used, what to do. |
+
+`text(refusal, sessionId)` replaces the message. Return an empty string for no notice, for example in a session that is not a chat. Without `refusals` the text is generic. A failure to store the notice is logged, never thrown.
+
+### `longRun`
+
+A job is a chain of bounded turns (chunks) on the durable inbox. At the last step of a chunk the model calls the `long_run_checkpoint` tool (`LONG_RUN_CHECKPOINT_TOOL`) with a note. The turn ends with stop reason `plugin:long-run:checkpoint`, and a continuation is enqueued with an idempotent id.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `sessions` | agent or `() => agent` | required | Where continuations are enqueued. A function works because agents are built after plugins. |
+| `state` | `StateAdapter` | none | The agent's `storage.state`. Needed for `state()`, `resume()` and `stop()` of a session not open in this process. |
+| `match` | `(ctx) => boolean` | all sessions | Which sessions run as jobs. |
+| `chunkSteps` | `number` | `80` (min `2`) | Steps per chunk. |
+| `maxCostUsd` | `number \| (ctx) => number \| undefined` | none | Stop the job when its estimated cost reaches this. |
+| `maxDurationMs` | `number \| (ctx) => number \| undefined` | none | Stop the job this long after it started. |
+| `checkpointPrompt` | `string` | `LONG_RUN_CHECKPOINT_PROMPT` | The reminder of the last step of a chunk. |
+| `continuePrompt` | `string \| (info) => string` | `defaultContinueText` | Text of the continuation turn. |
+| `onEvent` | `(event) => void` | none | Called for every `LongRunEvent`. A throwing handler is logged. |
+| `now` | `() => number` | `Date.now` | Clock, epoch ms. |
+
+The returned plugin has three controls:
+
+| Method | What it does |
+|---|---|
+| `stop(sessionId, reason?)` | Aborts the running turn, or blocks the queued continuation. Returns `false` when no job is running. Works in the process that holds the session. |
+| `resume(sessionId)` | Boot or reconcile: continue a running job whose turn died or whose continuation was lost. Idempotent. Returns `{ resumed: true, chunk, duplicate }` or `{ resumed: false, reason }` (`no-job`, `not-running`, `live`). |
+| `state(sessionId)` | The stored `LongRunState`. Needs `state`. |
+
+`longRunState(state, sessionId)` reads the same job state for a UI, without the plugin.
+
+#### Job state and events
+
+`LongRunState` has `status` (`running`, `finished`, `stopped`), `chunk`, `steps`, `costUsd`, `startedAt`, `updatedAt`, and optionally `checkpoint`, `stopReason` and `activeChunk`. It lives in the persisted session state under `plugins['long-run'].job`. Events are `started`, `checkpoint`, `resumed`, `finished` and `stopped` (with a `reason`). Each carries the session id and a copy of the state.
+
+#### When a job ends
+
+- It finishes when a turn ends `complete`. If the model passes `done: true` at a checkpoint, the turn goes on and its final answer is the job's report.
+- It stops with a reason when the progress guard says `stuck`, when `maxCostUsd` is reached (`cost`), when `maxDurationMs` is reached (`duration`), when a turn ends `aborted`, `error`, `timeout` or any other stop, or when `stop()` was called.
+- A turn that ends `tool-pending` keeps the job running.
+
+## Behaviour and guarantees
+
+- `stepBudget` only raises a step count up to an app-set cap. Every step still reserves against the ledger, so it never widens authority.
+- Extension needs progress: with `idleContinues > 0` the plugin does not extend.
+- A finished or stopped job never enqueues. A queued continuation of a job that is not running is blocked.
+- Chunk numbers never repeat within a session.
+- After a crash the job stays `running` and the interrupted turn is recovered like any stale turn. Interrupted tool calls are never re-executed. `resume()` adds a restart note to the continuation so the model checks results before repeating side effects.
+- A background subagent whose turn ends at a checkpoint is not reported as finished. Its `timeoutMs` bounds one chunk, not the job. Bound the job with `maxDurationMs` and `maxCostUsd`.
+
+<Aside type="tip">
+Call `resume()` for each open job at boot. Two calls enqueue once.
+</Aside>
+
+## Related
+
+- Guides: [Long-running turns](/guides/agents/long-running-turns/), [Chunked work](/guides/agents/chunked-work/), [Models and cost](/guides/integrations/models-and-cost/)
+- API reference: [`eharness/limits`](/api/eharness-limits/), [`stepBudget()`](/api/eharness-limits/functions/stepbudget/), [`longRun()`](/api/eharness-limits/functions/longrun/), [`budgetNotice()`](/api/eharness-limits/functions/budgetnotice/)

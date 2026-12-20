@@ -11,7 +11,7 @@
  * (docs/engineering/api-stability.md).
  *
  * @experimental
- * @deprecated Use the `auto` mode of `eharness/permissions` (docs/guides/guard.md). Removed in 1.0 (ADR-0062).
+ * @deprecated Use the `auto` mode of `eharness/permissions` (https://viandwi24.github.io/eharness/guides/agents/guard/). Removed in 1.0 (ADR-0062).
  * @see docs/specs/15-guard-plugin.md
  */
 export { type GuardOptions, type GuardVerdict, guard } from './plugin.ts'

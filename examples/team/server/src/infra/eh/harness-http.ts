@@ -14,7 +14,7 @@
  *  - `DomainError` keeps its status and code (`onError`).
  *
  * The order a request meets the hooks (authorize, validate, session/peek, attention hooks) and
- * why each exists: docs/guides/walkthrough-server.md section 14.
+ * why each exists: https://viandwi24.github.io/eharness/examples/team-walkthrough/ section 14.
  */
 import { HarnessError, isRecord } from 'eharness'
 import type { ActivityStore, AttentionAnswer } from 'eharness/activity'

@@ -28,7 +28,7 @@ memory adapter and a conformance suite; a Postgres adapter (`FOR UPDATE SKIP LOC
 - `docs/plans/P16-cross-process-abort.md` (abort request semantics reused)
 - `src/session/interaction/inbox.ts`, `queue.ts` (existing **internal** `InboxItem` / `TurnInbox`
   names — see open questions)
-- `examples/postgres-storage.ts`, `docs/guides/writing-a-storage-adapter.md`
+- `examples/postgres-storage.ts`, `https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/`
 
 **AI SDK:** none (storage port). Postgres facts used by the example (verify against the Postgres
 17 docs while writing it): `SELECT … FOR UPDATE SKIP LOCKED`
@@ -40,7 +40,7 @@ memory adapter and a conformance suite; a Postgres adapter (`FOR UPDATE SKIP LOC
 `src/session/**` (new `inbox/` folder: drain loop, collect timer, dedupe), `src/agent/types.ts`
 (`storage.inbox`), `src/storage/memory.ts` (`memoryInbox()`), `src/testing/inbox-adapter.conformance.ts`
 (new) + `src/testing/index.ts`, specs 05 / 11 / 04 / 03 / 10, ADR-0024,
-`docs/guides/multi-instance.md` (new), `docs/guides/writing-a-storage-adapter.md`,
+`https://viandwi24.github.io/eharness/guides/production/multi-instance/` (new), `https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/`,
 `examples/postgres-inbox.ts` (+ CI Postgres service already present), `examples/inbox.ts`.
 
 ## Design
@@ -144,7 +144,7 @@ Normative rules (spec 05 new §12 "Inbox", spec 11 §6 updates):
 - [x] Example `examples/postgres-inbox.ts` (table, `SKIP LOCKED` claim, `LISTEN/NOTIFY`
       `subscribe`), conformance-tested on the CI Postgres service like `postgres-storage.ts`;
       offline example `examples/inbox.ts` (two agents in one process) in `examples.test.ts`.
-- [x] Guide `docs/guides/multi-instance.md` (lock, `setIf`, `lastId`, inbox, abort, sweeper with
+- [x] Guide `https://viandwi24.github.io/eharness/guides/production/multi-instance/` (lock, `setIf`, `lastId`, inbox, abort, sweeper with
       `pending()`); adapter guide section; `reference.md`; changeset; board.
 
 ## Acceptance criteria

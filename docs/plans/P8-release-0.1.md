@@ -121,7 +121,7 @@ Handled in P8:
   from `output-denied` later, one cache miss), deterministic `tool.before`, side-effect-free
   approval logic, exactly-once across instances (`SessionLock` / `setIf`), the continuation resume
   caveat (re-fetch `session.messages()` at `turn-end`) and `ifBusy: 'steer'` in the route — all in
-  `docs/guides/approvals-and-interaction.md` and `examples/next-route.ts`.
+  `https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/` and `examples/next-route.ts`.
 - P2: `EH_NOT_IMPLEMENTED` is gone from `src/`, specs and scripts (removed from
   `HarnessErrorCode` in P7; repo grep finds only plan history).
 - P3: `scriptedModel` answers `doGenerate` from the same script (recorded in `calls` /

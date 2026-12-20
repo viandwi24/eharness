@@ -1,0 +1,293 @@
+---
+title: eharness/http
+description: Serve an agent as a fetch-style HTTP module - chat with resume, session reads, the attention queue and the activity feed behind one authorize hook.
+sidebar:
+  order: 24
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`createHarnessHttp` turns an agent into one `fetch` handler: a `useChat`-compatible chat endpoint with
+resume, steering and interrupt, session reads, the attention queue and the activity feed. It speaks
+`Request` in and `Response` out, so mounting it in Bun, Node, Hono or Next.js is one line. One
+`authorize` hook guards every route.
+
+```ts
+import { createHarnessHttp, openAccess } from 'eharness/http'
+```
+
+Web APIs only: no `Bun.*`, no Node built-ins. It imports core and `eharness/activity` only. It is
+**experimental** (Draft): every symbol may change in a minor release before 1.0. Its browser
+counterpart is [`eharness/client`](/modules/client/).
+
+## Minimal example
+
+```ts title="http.ts" sample="modules-http.ts"
+import { defineHarnessAgent } from 'eharness'
+import { activity, inMemoryActivityStore } from 'eharness/activity'
+import { createHarnessHttp } from 'eharness/http'
+
+declare function userFromRequest(request: Request): Promise<{ id: string } | undefined> // yours
+declare function sessionIdsOf(userId: string): Promise<string[]> // yours
+
+const store = inMemoryActivityStore()
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [activity({ store })],
+})
+
+// Session ids are "<userId>:<chat>", so ownership is a prefix check
+const owns = (user: { id: string }, sessionId: string): boolean => sessionId.startsWith(`${user.id}:`)
+
+export const http = createHarnessHttp<{ id: string }>(agent, {
+  basePath: '/api',
+  authorize: async ({ request, sessionId }) => {
+    const user = await userFromRequest(request)
+    if (user === undefined) return { deny: 401 }
+    if (sessionId !== undefined && !owns(user, sessionId)) return { deny: 404 }
+    return user
+  },
+  chat: {
+    ifBusy: ['reject', 'steer'],
+    defaultIfBusy: 'reject',
+    actorOf: (user) => ({ id: user.id }),
+  },
+  sessions: {
+    list: async ({ principal }) => ({
+      sessions: (await sessionIdsOf(principal.id)).map((id) => ({ id })),
+    }),
+  },
+  attention: {
+    roots: async ({ principal }) => await sessionIdsOf(principal.id),
+    peek: (id) => agent.peek(id),
+    open: (id) => agent.session(id),
+    store,
+  },
+  activity: {
+    store,
+    bootId: crypto.randomUUID(),
+    filter: (user) => (record) => record.sessionId === null || owns(user, record.sessionId),
+  },
+})
+
+// Mount it in any framework that speaks Request and Response, for example
+// Bun.serve({ fetch: (request) => http.fetch(request) }) or a Next.js catch-all route:
+export const GET = (request: Request): Promise<Response> => http.fetch(request)
+export const POST = (request: Request): Promise<Response> => http.fetch(request)
+```
+
+## Features
+
+### `createHarnessHttp`
+
+[`createHarnessHttp(agent, options)`](/api/eharness-http/functions/createharnesshttp/) returns a
+[`HarnessHttp`](/api/eharness-http/interfaces/harnesshttp/):
+
+| Member | Meaning |
+|---|---|
+| `fetch(request)` | Routing plus the whole pipeline. Never rejects. |
+| `match(request)` | Which route a request is for, as `{ action, params }`, or `null`. |
+| `handlers` | One handler per action (authorize included, routing excluded). Never reject. |
+| `routes` | The routes **in effect**. A route whose option is not configured is absent. |
+
+`agent` supplies the defaults of `session(id, ctx)` (`agent.session(id)`) and `peek(id, ctx)`
+(`agent.peek(id)`). It may be `undefined`; then a route whose hook you did not give is not mounted
+(404). Hooks may return another agent's session, for multi-agent apps.
+
+### Options
+
+[`HarnessHttpOptions`](/api/eharness-http/interfaces/harnesshttpoptions/):
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `authorize` | `Authorize<P>` | **required** | Runs before anything else of a route. Missing means `EH_CONFIG_INVALID` at creation. |
+| `session` | `(id, ctx) => HarnessSession` | `agent.session(id)` | The live session of a request. |
+| `peek` | `(id, ctx) => SessionPeek` | `agent.peek(id)` | A read handle. |
+| `basePath` | `string` | none | Prefix of every route, such as `/api`. A trailing slash on the request path is ignored. |
+| `maxBodyBytes` | `number` | 4 MiB | Limit of every request body. |
+| `headers` | `HeadersInit` | none | Added to every response, denials, errors and 404 included. The place for CORS. |
+| `chat` | `HttpChatOptions<P>` | see below | Chat options. |
+| `sessions` | `HttpSessionsOptions<P>` | none | Enables `GET /sessions`. |
+| `attention` | `HttpAttentionOptions<P>` | none | Enables `/attention*`. |
+| `activity` | `HttpActivityOptions<P>` | none | Enables `/activity*`. |
+| `onError` | `(error, { request, action? }) => Response \| undefined` | none | Runs first for every thrown error. May return a `Response`. |
+| `onFailure` | `(error, { request, action? }) => void` | none | Observes every 5xx. The response never carries the real error. |
+
+`openAccess` allows everything with an empty principal. Use it in development and tests only: it puts
+every session, answer and event of the process in front of anyone who can reach the server.
+
+### Routes
+
+Paths are relative to `basePath`. `:id` is URL-decoded (`dm%3Aabc` is `dm:abc`).
+
+| Method and path | Action | Answer |
+|---|---|---|
+| `GET /health` | `health` | `{ ok: true, boot }` (`boot` is `activity.bootId`, else a random id per `createHarnessHttp`). |
+| `GET /sessions?limit&cursor` | `session.list` | `{ sessions, next? }`. `limit` 1 to 200, default 50. |
+| `GET /sessions/:id` | `session.read` | `SessionSnapshot`. |
+| `GET /sessions/:id/messages?before&limit&clip` | `session.messages` | `MessagesPage`, oldest first. `limit` 1 to 200 (default 50). `nextBefore` is the id to pass as `before`. |
+| `GET /sessions/:id/messages/:messageId` | `session.message` | One stored `UIMessage`, never clipped. `404` when absent or hidden. |
+| `POST /sessions/:id/chat?ifBusy=` | `chat` | `200` UI message stream, or `202 ChatQueued`. |
+| `GET /sessions/:id/chat/stream?from=` | `chat.resume` | `200` stream of the active turn, `204` when none. `Last-Event-ID` is accepted. A malformed cursor is `400`. |
+| `POST /sessions/:id/interrupt` | `chat.interrupt` | `{ target: 'local' \| 'remote' \| 'idle' \| 'unsupported' }`. Optional body `{ reason? }`, at most 200 characters. |
+| `GET /attention` | `attention.list` | `{ items }`. |
+| `POST /attention/:id/answer` | `attention.answer` | `AnswerResponse`. `404` when not found. |
+| `GET /activity/stream?after=` | `activity.stream` | SSE, via `handleActivityStream`. |
+| `GET /activity?after&limit` | `activity.page` | `ActivityPage`. `limit` 1 to 500, default 100. |
+
+A known path with the wrong method is `405` with `Allow`. An unknown path is `404`. There is no
+`OPTIONS` handling and no CORS: set `headers` and answer preflight in your framework.
+
+Session routes need a session source (chat) or a peek source (reads). `GET /sessions` exists only
+with `sessions.list`, `/attention*` only with `attention`, `/activity*` only with `activity`.
+
+A `SessionSnapshot` is `{ id, running, busy, activeTurn, pending, usage, info? }`. `running` means a
+turn runs in any instance. `pending` lists approvals, client tools and external waits. A session
+that does not exist reads as an empty snapshot, not 404: an app that must hide existence denies in
+`authorize`.
+
+**Clipped reads.** `?clip=<chars>` (200 to 100000) replaces every tool `input` and `output`, and
+every `data-*` part's `data`, whose JSON is longer than `clip`, with
+`{ "eharnessClipped": true, "chars": n, "preview": "..." }`. `text` parts are never clipped, and
+parts under the limit are byte-identical. Storage and the model never see clipped data. Fetch the
+full message from `GET /sessions/:id/messages/:messageId`. An out-of-range `clip` is
+`400 EH_INVALID_INPUT`.
+
+### Authorization
+
+`authorize({ request, action, sessionId?, attentionId? })` runs once per request, **before the body
+is read** and before any session is opened. It returns a principal object, or a denial:
+a `Response`, or `{ deny: 401 | 403 | 404, code?, message? }`. Do not throw for a denial.
+
+**Fail closed.** The principal must be an object. Anything else (`undefined`, `null`, a string, an
+array) is answered with `401 EH_HTTP_UNAUTHORIZED`. So `authorize: ({ request }) => userOf(request)`
+denies anonymous callers instead of opening every route. A principal object must not have a numeric
+`deny` key.
+
+Two more hooks run later: `chat.authorizeKind` after the chat body is classified, and
+`chat.validate` right after sanitising. See below.
+
+### Chat
+
+[`HttpChatOptions`](/api/eharness-http/interfaces/httpchatoptions/):
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `ifBusy` | `Array<'reject' \| 'steer' \| 'wait'>` | `['reject']` | Busy policies a client may ask for with `?ifBusy=`. |
+| `defaultIfBusy` | `'reject' \| 'steer' \| 'wait'` | `'reject'` | Policy when `?ifBusy=` is absent. |
+| `clientTools` | `false \| ClientToolsOptions` | `false` | Accept request-declared client tools. |
+| `pageContext` | `false \| PageContextOptions` | `false` | Accept page context. |
+| `actorOf` | `(principal) => ApprovalActor \| undefined` | none | The actor of approval answers. |
+| `authorizeKind` | `({ principal, kind, sessionId, request }) => undefined \| HttpDeny` | none | Second authorization, by kind (`send`, `respond`, `regenerate`, `edit`). |
+| `validate` | `({ body, kind, principal, request }) => undefined \| HttpDeny \| { body }` | none | Attachment allowlists, quotas. Return `{ body }` to continue with a normalised body (not sanitised again). |
+| `sendOptions` | `(ctx) => options` | none | Server-side `SendOptions` of every turn (`runtime`, `model`). Never read from the body. |
+| `maxParts` | `number` | `32` | Parts of a user message. |
+| `maxTextBytes` | `number` | 64 KiB | UTF-8 bytes of one text part. |
+| `allowFileUrls` | `boolean \| (url: URL) => boolean` | `false` | File part URLs. Default is `data:` URLs only, because a provider may download other URLs server-side (SSRF). |
+
+**Body whitelist.** The body is sanitised before anything else. Only the **last** message is kept. A
+user message keeps `{ id, role, parts }` with `text` and `file` parts only. An assistant message (a
+`respond`) is reduced to the decision fields of tool parts. `clientTools` and `pageContext` are read
+only when you enabled them. These are never read from the body: `actor`, `runtime`, `toolsContext`,
+`ifBusy`, `maxSteps`, `model`, `settings`, `output`, `endTurn`.
+
+**Pipeline.** `authorize`, content type and body, sanitise, `authorizeKind`, `validate`, idempotency
+key, stale-answer check, remote-busy check, busy policy, then `handleChatRequest`. Stream responses
+carry `x-eharness-turn-id`, `x-eharness-session-id`, `cache-control: no-cache, no-transform` and
+`x-accel-buffering: no`.
+
+- **Idempotency.** The key is the `Idempotency-Key` header (`[A-Za-z0-9_.:-]{1,128}`), else the id of the user message. A repeated **send** is `409 EH_HTTP_DUPLICATE_REQUEST` with `details { messageId, turnId?, active }`. When `active` is true, the client reconnects with the resume route.
+- **Stale answer.** A `respond` whose ids are all answered or no longer pending is `409 EH_HTTP_ALREADY_ANSWERED` and starts no turn. A partly stale answer proceeds.
+- **Busy policy** (send only). `reject` is `409 EH_SESSION_BUSY`. `wait` queues behind the running turn. `steer` joins the running turn on this instance (`200`, the stream follows it), or, for a turn on another instance, enqueues the message and answers `202 ChatQueued { inboxId, delivered: 'steer', target, duplicate? }`. `respond`, `regenerate` and `edit` are always `409` when busy.
+- **Resume.** The reader aborting never aborts the turn. It works when another instance runs the turn.
+
+### Sessions
+
+`sessions.list({ principal, request, query: { cursor?, limit } })` returns `{ sessions, next? }`
+and backs `GET /sessions`. `sessions.describe(id, { principal, request })` adds an `info` record to
+`GET /sessions/:id`.
+
+### Attention
+
+[`HttpAttentionOptions`](/api/eharness-http/interfaces/httpattentionoptions/) wires
+[`eharness/activity`](/modules/activity/) behind HTTP. The server decides the roots. The client never
+names them.
+
+| Option | Meaning |
+|---|---|
+| `roots({ principal, request })` | Sessions to list from. Children are walked. |
+| `peek` | `AttentionPeekFn`: a read handle of a session of the walk. |
+| `open(sessionId, { principal, request })` | The live session that owns an item. |
+| `canAnswer?` | May this principal answer an item of `sessionId`? Default: the session is a root or a descendant of one. `false` answers `404` so existence is not revealed. "See everything" is an explicit `() => true`. |
+| `parseAnswer?` | Replace the answer whitelist for app-specific shapes. Return `undefined` or `defaultParse()` to fall back. |
+| `decorate?` | Enrich an item. A returned record is sent as `item.extra`. `null` hides the item. |
+| `onSettled?` | Runs when a `resumed` answer's continuation ends. An error goes to `onFailure`. |
+| `waits?`, `maxDepth?` | As in `listAttention`. |
+| `store?`, `agentId?` | Emit `attention-answered` events. `agentId` is a string or `(sessionId) => string \| undefined`. |
+| `allowRemember` | Accept `remember` on approval answers. Default `false`. |
+| `maxNoteChars` | Approval note limit. Default `2000`. |
+
+`POST /attention/:id/answer` takes `{ sessionId, answer }`. The answer is whitelisted:
+`{ kind: 'approval', approved, reason?, note?, remember? }`, or
+`{ kind: 'client-tool' | 'wait', output }`, or `{ ..., errorText }`. `endTurn` is never read.
+
+### Activity
+
+`activity: { store, bootId, filter(principal), pollMs?, keepAliveMs?, retryMs? }`.
+`filter` returns `'all'` or a predicate applied to every record the principal receives. The stream
+cursor still advances over filtered records. `GET /activity/stream` is `handleActivityStream`, and an
+invalid `after` is `400`.
+
+### Errors
+
+Every error is `{ "error": { "code", "message", "details"? } }`.
+
+| Code | Status |
+|---|---|
+| `EH_INVALID_INPUT`, `EH_INVALID_MESSAGE`, `EH_PENDING_RESPONSE`, `EH_HTTP_INVALID_JSON`, `EH_HTTP_INVALID_BODY` | 400 |
+| `EH_HTTP_UNAUTHORIZED` | 401 |
+| `EH_HTTP_FORBIDDEN` | 403 |
+| `EH_HTTP_NOT_FOUND` | 404 |
+| `EH_HTTP_METHOD_NOT_ALLOWED` | 405 (with `Allow`) |
+| `EH_SESSION_BUSY`, `EH_SESSION_CLOSED`, `EH_HTTP_ALREADY_ANSWERED`, `EH_HTTP_DUPLICATE_REQUEST` | 409 |
+| `EH_HTTP_PAYLOAD_TOO_LARGE` | 413 |
+| `EH_HTTP_UNSUPPORTED_MEDIA_TYPE` | 415 |
+| `EH_COMPACTION_FAILED` | 502 |
+| `EH_STORAGE` | 503 |
+| other `EH_*`, `EH_INTERNAL` | 500 |
+
+A thrown `HarnessError` below 500 keeps its message and details. A 5xx answer has a generic message
+and no details, and the real error goes to `onFailure`. Failures after a stream started stay in the
+stream. A `Response` returned by `authorize` is passed through, plus `headers`.
+
+### Wire types
+
+Every JSON shape is a type you can import: `SessionSnapshot`, `SessionSummary`, `SessionListResponse`,
+`MessagesPage`, `ChatQueued`, `InterruptResult`, `PendingSnapshot`, `AttentionListResponse`,
+`AttentionItemWire`, `AnswerRequest`, `AttentionAnswerWire`, `AnswerResponse`, `HealthResponse`,
+`HttpErrorBody`, `HttpErrorCode`, `HttpLayerErrorCode` and `HttpAction`. They carry no runtime code:
+[`eharness/client`](/modules/client/) imports them with `import type`.
+
+## Behaviour and guarantees
+
+- **Authorize first.** It runs before the body is read, before a session is opened, and before any hook.
+- **Body limits.** A `content-length` over `maxBodyBytes` is `413` without reading. Otherwise the stream is counted, so a missing or false header cannot pass the limit. A body that does not parse is `400`. A content type that is not `application/json` (or `+json`) is `415`.
+- **Nothing is trusted from the client.** Server-generated ids, rebuilt `metadata.eharness`, and the whitelist above.
+- **Multi-instance safe.** Busy checks, idempotency keys, steering and resume work when another instance runs the turn.
+- **Runtime neutral.** Hono, Bun, Node and Next.js recipes are in the guide.
+
+<Aside type="caution">
+Never ship `openAccess`. Authenticate in `authorize`, and decide per session in the same hook, so a
+user cannot read or answer another user's session.
+</Aside>
+
+## Related
+
+- [HTTP server guide](/guides/integrations/http-server/)
+- [Web client guide](/guides/integrations/web-client/)
+- [`eharness/client`](/modules/client/) is the typed browser counterpart.
+- [`eharness/activity`](/modules/activity/)
+- [Production checklist](/guides/production/production-checklist/)
+- [API reference: `eharness/http`](/api/eharness-http/)

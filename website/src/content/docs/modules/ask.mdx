@@ -1,0 +1,156 @@
+---
+title: eharness/ask
+description: A multiple-choice question tool for the model that works with a human, in a split web app, or headless.
+sidebar:
+  order: 11
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`ask()` adds the `ask_user_question` tool. The model asks one to four multiple-choice questions,
+each with two to four options, and the answers come back as the tool result. Use it when the model
+should gather requirements or resolve an ambiguity instead of guessing.
+
+```ts
+import { ask, pendingQuestions, answerOutput, ASK_TOOL } from 'eharness/ask'
+```
+
+Runtime neutral, no extra dependency. **Experimental** (Draft): it may change in a minor release
+before 1.0.
+
+## Minimal example
+
+The default is a client tool: the turn stops with `tool-pending`, you ask the person, then you
+continue with `respond()`.
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { answerOutput, ask, pendingQuestions } from 'eharness/ask'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [ask()],
+})
+
+const session = agent.session('s1')
+const result = await session.send('Set up my project.').result
+
+if (result.stop === 'tool-pending') {
+  const calls = pendingQuestions(result.pending)
+  // show call.questions in your UI, collect the answers, then:
+  const toolOutputs = calls.map((call) =>
+    answerOutput(call, { answers: [{ selected: ['TypeScript'] }] }),
+  )
+  await session.respond({ toolOutputs }).result
+}
+```
+
+## Features
+
+### Options
+
+[`ask(options)`](/api/eharness-ask/functions/ask/) takes
+[`AskOptions`](/api/eharness-ask/interfaces/askoptions/).
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `toolName` | `string` | `'ask_user_question'` | Name of the tool. `ASK_TOOL` holds the default. |
+| `maxQuestions` | `number` | `4` | Most questions per call, an integer from 1 to 4. |
+| `interactive` | `boolean \| (ctx) => boolean` | `true` | Whether a person can answer. A function runs once per session. |
+| `whenNoHuman` | `'dismiss' \| 'error' \| (questions) => QuestionResult \| Promise<QuestionResult>` | `'dismiss'` | The fallback when `interactive` is false. |
+
+### The question shape
+
+The tool input is `{ questions: Question[] }`, checked by a zod schema.
+
+| Field | Rule |
+|---|---|
+| `question` | The full question text. |
+| `header` | A short label, 1 to 12 characters. |
+| `options` | 2 to 4 entries of `{ label, description? }`. |
+| `multiSelect` | `true` allows several options, `false` exactly one. |
+
+"Other" and free-form notes are always offered by your UI. The tool description tells the model not
+to add an "Other" option itself, to put the recommended option first, and not to use the tool for
+approvals (the approval system does that).
+
+An answer is `Answer = { selected?: string[], other?: string, notes?: string }`. A
+`QuestionResult` is `{ answers: Answer[] }` (one per question, same order) or `null` for a
+dismissal.
+
+### Three deployment profiles
+
+| Profile | Configuration | What happens |
+|---|---|---|
+| Autonomous server, no human | `interactive: false` (and `whenNoHuman`) | The tool has an `execute` and returns the fallback in the same step. The turn never stops. |
+| Single-process CLI | default | The turn stops with `tool-pending`. You ask in process and call `respond({ toolOutputs })`. |
+| Split web and server | default | Same stop. The pending state goes to the browser (`result.pending` or the `tool-pending` stream part), the browser answers, your app calls `respond({ toolOutputs })`. |
+
+Pick the profile per session with a function:
+
+```ts
+ask({ interactive: (ctx) => ctx.runtime.human === true })
+```
+
+### Fallbacks when no human is there
+
+| `whenNoHuman` | Result the model sees |
+|---|---|
+| `'dismiss'` | "The user dismissed the questions without answering. Proceed with your best judgment or ask in plain text." |
+| `'error'` | `ERROR: no user is available to answer questions. Decide yourself and state your assumption.` |
+| a function | Your answers, or `null` to dismiss. A thrown error becomes an `ERROR:` text. |
+
+### Reading pending questions
+
+[`pendingQuestions(pending, options?)`](/api/eharness-ask/functions/pendingquestions/) reads
+`PendingState.clientTools`, keeps the calls of this tool and parses their input. It returns
+[`PendingQuestion[]`](/api/eharness-ask/type-aliases/pendingquestion/): each entry has either
+`questions` or an `error` text.
+
+| Option | Meaning |
+|---|---|
+| `toolName` | The tool name, when you changed it. |
+| `maxQuestions` | The limit you configured. |
+| `storedInputs` | Inputs by `toolCallId`, for calls whose input was too large to copy (`inputTruncated`, over 16 KB). Without it such a call becomes an error entry. |
+
+Invalid input becomes an error entry with text the model can correct itself from, for example
+`Invalid ask_user_question input: questions.0.header: ...`.
+
+### Turning an answer into a tool output
+
+[`answerOutput(call, result, note?)`](/api/eharness-ask/functions/answeroutput/) returns the
+`toolOutputs` entry for `respond()`: `{ toolCallId, output }`, or `{ toolCallId, errorText }` for
+an error entry. `note` is appended to the text (for example a timeout note).
+
+The model reads a stable text:
+
+```text
+The user answered:
+- <header>: <label>, <label>; other: "<text>"
+  notes: <notes>
+```
+
+An unanswered question reads `(no answer)`.
+
+## Behaviour and guarantees
+
+- **Every pending call must be answered** in one `respond()` (spec 11 §6). `pendingQuestions` plus `answerOutput` gives you one entry per call.
+- **Nothing is thrown for expected failures.** Bad model input becomes an error text the model can read. An out-of-range `maxQuestions` is a programmer error and throws `EH_CONFIG_INVALID`.
+- **`interactive` is evaluated once per session**, at tool resolution. A client tool cannot turn into an executed tool halfway through a session.
+- **A question is not a risk.** The tool carries no risk metadata and is a session tool (resolved once per session).
+- **Text stability.** Changing the answer text above is a minor change. The tool description is internal wording and may change in any release.
+- Through `eharness/activity`, an answer can travel as `{ kind: 'client-tool', output }` from `answerOutput`.
+
+<Aside type="tip">
+Headless agents (schedulers, channel bots) should set `interactive: false`. The model then
+proceeds on its own judgment instead of parking the turn forever.
+</Aside>
+
+## Related
+
+- [Ask the user a question](/guides/agents/ask/)
+- [Client tools](/guides/agents/client-tools/)
+- [Approvals and interaction](/guides/agents/approvals-and-interaction/)
+- [`eharness/activity`](/modules/activity/) lists and answers waiting items across sessions.
+- [API reference: `eharness/ask`](/api/eharness-ask/)

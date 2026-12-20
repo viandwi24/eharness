@@ -15,7 +15,7 @@ it standardises the parts every harness reimplements and stays out of the rest.
 
 **Status.** The contracts in [`docs/specs`](docs/specs) are implemented and tested. Before 1.0,
 breaking changes ship only in minor versions with a migration note in the
-[changelog](CHANGELOG.md) and in [Upgrading](docs/guides/upgrading.md)
+[changelog](CHANGELOG.md) and in [Upgrading](https://viandwi24.github.io/eharness/guides/production/upgrading/)
 ([API stability](docs/engineering/api-stability.md)). Modules marked *Draft* below may change in a
 minor release.
 
@@ -104,7 +104,7 @@ console.log(`${(await session.messages()).length} messages stored`)
 The model string goes through the [AI Gateway](https://vercel.com/docs/ai-gateway)
 (`AI_GATEWAY_API_KEY`); any AI SDK provider model (`anthropic('claude-sonnet-4-6')`, ...) works too.
 This code is [`examples/quick-start.ts`](examples/quick-start.ts); `bun examples/quick-start.ts`
-runs it offline with a scripted model. Walkthrough: [getting started](docs/guides/getting-started.md).
+runs it offline with a scripted model. Walkthrough: [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/).
 Terms such as *turn*, *step*, *kind message* and *commit point* are in the
 [glossary](docs/concept.md#glossary).
 
@@ -147,8 +147,8 @@ export async function GET(
 
 On the client: `useChat<InferHarnessUIMessage<typeof agent>>()` types every data part, tool and
 message kind. Runnable: [`examples/next-route.ts`](examples/next-route.ts) (offline demo:
-`bun examples/next-route.demo.ts`). Guides: [HTTP server](docs/guides/http-server.md),
-[getting started](docs/guides/getting-started.md#6-serve-it-to-usechat).
+`bun examples/next-route.demo.ts`). Guides: [HTTP server](https://viandwi24.github.io/eharness/guides/integrations/http-server/),
+[getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/).
 
 **Which one: `handleChatRequest` or `createHarnessHttp`?**
 
@@ -192,8 +192,8 @@ const agent = defineHarnessAgent({
 })
 ```
 
-Guides: [getting started](docs/guides/getting-started.md#5-tools-that-use-the-running-chat),
-[rendering data parts](docs/guides/rendering-data-parts.md). Runnable:
+Guides: [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/),
+[rendering data parts](https://viandwi24.github.io/eharness/guides/integrations/rendering-data-parts/). Runnable:
 [`examples/tool-context.ts`](examples/tool-context.ts).
 
 ### Risk-based approvals
@@ -226,8 +226,8 @@ await session.respond({
 ```
 
 With `useChat`, approvals need no server code: `handleChatRequest` calls `respond()`. Guides:
-[approvals and interaction](docs/guides/approvals-and-interaction.md),
-[permissions](docs/guides/permissions.md), [approval guard](docs/guides/guard.md).
+[approvals and interaction](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/),
+[permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/), [approval guard](https://viandwi24.github.io/eharness/guides/agents/guard/).
 
 ### Long turns, cost and budgets
 
@@ -250,8 +250,8 @@ const result = await agent.session('job-1').send('Migrate the test suite').resul
 console.log(result.stop, result.usage.costUsd) // 'complete' | 'stuck' | 'max-steps' | 'cost-cap' | ...
 ```
 
-Guides: [long-running turns](docs/guides/long-running-turns.md),
-[models and cost](docs/guides/models-and-cost.md), [todos](docs/guides/todos.md).
+Guides: [long-running turns](https://viandwi24.github.io/eharness/guides/agents/long-running-turns/),
+[models and cost](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/), [todos](https://viandwi24.github.io/eharness/guides/agents/todos/).
 
 ### Storage and several instances
 
@@ -274,11 +274,11 @@ await session.enqueue('One more thing...', { mode: 'collect' }) // any instance
 await session.abort() // stops the turn even when another instance runs it
 ```
 
-Guides: [writing a storage adapter](docs/guides/writing-a-storage-adapter.md),
-[several instances](docs/guides/multi-instance.md),
-[production patterns](docs/guides/production-patterns.md). More snippets (external waits, browser
+Guides: [writing a storage adapter](https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/),
+[several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/),
+[production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/). More snippets (external waits, browser
 tools, guard, ledger, memory, background events) are in
-[getting started](docs/guides/getting-started.md#7-more-capabilities).
+[getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/).
 
 ## Entry points
 
@@ -368,28 +368,28 @@ need `DATABASE_URL` and skip otherwise) and the two apps, `team/` and `coder/`.
 
 ## Guides
 
-Start with [which module do I need?](docs/guides/start-here.md) (the 33 entry points in three groups,
-with stability labels), then [getting started](docs/guides/getting-started.md) and the
+Start with [which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) (the 33 entry points in three groups,
+with stability labels), then [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/) and the
 [guide index](docs/guides/README.md) (every guide, one line each). Often needed:
 
-- Build: [instructions, tools and MCP](docs/guides/tools-and-mcp.md) ·
-  [writing a plugin](docs/guides/writing-a-plugin.md) ·
-  [writing a storage adapter](docs/guides/writing-a-storage-adapter.md) ·
-  [skills](docs/guides/skills.md) · [filesystem](docs/guides/filesystem.md)
-- Interactive and safe: [approvals and interaction](docs/guides/approvals-and-interaction.md) ·
-  [permissions](docs/guides/permissions.md) · [approval guard](docs/guides/guard.md) ·
-  [LLM judge](docs/guides/llm-judge.md)
-- Long-running and scaled: [long-running turns](docs/guides/long-running-turns.md) ·
-  [models and cost](docs/guides/models-and-cost.md) ·
-  [several instances](docs/guides/multi-instance.md) ·
-  [observability](docs/guides/observability.md)
-- Serve and render: [HTTP server](docs/guides/http-server.md) ·
-  [web client](docs/guides/web-client.md) ·
-  [rendering data parts](docs/guides/rendering-data-parts.md)
-- Ship: [production patterns](docs/guides/production-patterns.md) ·
-  [production checklist](docs/guides/production-checklist.md) ·
-  [testing](docs/guides/testing.md) · [reference](docs/guides/reference.md) ·
-  [upgrading to 0.7 and 0.8](docs/guides/upgrading.md)
+- Build: [instructions, tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) ·
+  [writing a plugin](https://viandwi24.github.io/eharness/guides/agents/writing-a-plugin/) ·
+  [writing a storage adapter](https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/) ·
+  [skills](https://viandwi24.github.io/eharness/guides/agents/skills/) · [filesystem](https://viandwi24.github.io/eharness/guides/integrations/filesystem/)
+- Interactive and safe: [approvals and interaction](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/) ·
+  [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/) · [approval guard](https://viandwi24.github.io/eharness/guides/agents/guard/) ·
+  [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)
+- Long-running and scaled: [long-running turns](https://viandwi24.github.io/eharness/guides/agents/long-running-turns/) ·
+  [models and cost](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/) ·
+  [several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/) ·
+  [observability](https://viandwi24.github.io/eharness/guides/production/observability/)
+- Serve and render: [HTTP server](https://viandwi24.github.io/eharness/guides/integrations/http-server/) ·
+  [web client](https://viandwi24.github.io/eharness/guides/integrations/web-client/) ·
+  [rendering data parts](https://viandwi24.github.io/eharness/guides/integrations/rendering-data-parts/)
+- Ship: [production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/) ·
+  [production checklist](https://viandwi24.github.io/eharness/guides/production/production-checklist/) ·
+  [testing](https://viandwi24.github.io/eharness/guides/production/testing/) · [reference](docs/guides/reference.md) ·
+  [upgrading to 0.7 and 0.8](https://viandwi24.github.io/eharness/guides/production/upgrading/)
 
 Reference: [concept](docs/concept.md) (incl. glossary) · [architecture](docs/architecture.md) ·
 [specs](docs/specs) (the contracts) · [decisions (ADRs)](docs/decisions) ·
@@ -401,7 +401,7 @@ eharness checks message shapes, approvals and file paths; identity and authoriza
 Check session ownership in every route (including the resume `GET`), pass per-request identity
 in `SendOptions.runtime`, add per-user quotas on top of the per-session budgets, and set
 `toolErrorText` and `logger` before production. The full list of design-level risks, defaults and
-what to do: [production patterns → security](docs/guides/production-patterns.md#security).
+what to do: [production patterns → security](https://viandwi24.github.io/eharness/guides/production/production-patterns/).
 
 ## Compatibility
 

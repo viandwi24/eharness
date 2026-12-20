@@ -13,19 +13,19 @@ Reading order for a new contributor (human or agent):
    from other frameworks.
 
 Using eharness (not contributing)? Start with the [README](../README.md), then
-[which module do I need?](guides/start-here.md) (the 33 entry points in three groups with stability
+[which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) (the 33 entry points in three groups with stability
 labels), then the [guides](guides/README.md) (index of every guide), beginning with
-[getting started](guides/getting-started.md); for production read
-[production patterns](guides/production-patterns.md) and the
-[production checklist](guides/production-checklist.md). Runnable code is in
-[examples](../examples). Moving between versions: [upgrading](guides/upgrading.md) and the
+[getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/); for production read
+[production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/) and the
+[production checklist](https://viandwi24.github.io/eharness/guides/production/production-checklist/). Runnable code is in
+[examples](../examples). Moving between versions: [upgrading](https://viandwi24.github.io/eharness/guides/production/upgrading/) and the
 [changelog](../CHANGELOG.md). Unfamiliar term (turn, step, kind message, commit point, runtime)?
 See the [glossary](concept.md#glossary).
 
 Building a real harness? Read the two walkthroughs of the benchmark apps, in this order:
-[multi-user server](guides/walkthrough-server.md) (`examples/team`) or
-[single-process CLI](guides/walkthrough-cli.md) (`examples/coder`), then review your work against the
-[production checklist](guides/production-checklist.md). They explain what each piece does, why it
+[multi-user server](https://viandwi24.github.io/eharness/examples/team-walkthrough/) (`examples/team`) or
+[single-process CLI](https://viandwi24.github.io/eharness/examples/coder-walkthrough/) (`examples/coder`), then review your work against the
+[production checklist](https://viandwi24.github.io/eharness/guides/production/production-checklist/). They explain what each piece does, why it
 is needed and what breaks without it, pointing at real code.
 
 ## Specs index

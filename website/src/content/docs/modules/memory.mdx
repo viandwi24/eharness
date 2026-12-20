@@ -1,0 +1,134 @@
+---
+title: eharness/memory
+description: File-based long-term memory with roots you choose per turn, pinned files in the turn reminder and a safe edit protocol.
+sidebar:
+  order: 28
+---
+
+`memory()` gives the model small text files it can keep across sessions: notes about a user, a project, a company. You decide which directories ("roots") the model may see in each turn, and which of them it may write. Pinned files appear in the turn reminder, so the model sees them without calling a tool. The plugin decides nothing about who may read whose memory. Your `roots` function does. Every symbol is experimental.
+
+```ts
+import { memory } from 'eharness/memory'
+```
+
+The module is runtime neutral and needs the `fs` service, so list it after [`filesystem()`](/api/eharness-filesystem/) or any plugin that provides `fs`. Without it, boot fails with `EH_SERVICE_MISSING` or `EH_PLUGIN_ORDER`. Nothing is stored outside the file system.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+import { memory } from 'eharness/memory'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    // provides `fs`; hide the memory directory from the general file tools
+    filesystem({ fs: inMemoryFs(), hiddenPrefixes: ['/memories'] }),
+    memory({
+      roots: (ctx) => [
+        { path: `/memories/users/${ctx.principal?.id ?? 'anonymous'}`, write: true, label: 'this user' },
+        { path: '/memories/org', label: 'company knowledge' },
+      ],
+      pinned: (ctx) => [`/memories/users/${ctx.principal?.id ?? 'anonymous'}/profile.md`],
+    }),
+  ],
+})
+```
+
+## Features
+
+### Options
+
+Invalid options throw `EH_CONFIG_INVALID` when you call `memory()`.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `roots` | `(ctx) => MemoryRoot[] \| Promise<MemoryRoot[]>` | required | The memory roots of the turn. Called once per turn. |
+| `pinned` | `(ctx) => string[] \| Promise<string[]>` | none | Files shown (trimmed) in the turn reminder. Must lie inside the roots. |
+| `maxPinnedChars` | `number` | `2000` | Characters of pinned content per turn, total over all files. `0` disables pinned content. |
+| `maxFileChars` | `number` | `20000` | Maximum characters of a file after `create` or an edit. |
+| `protocol` | `string \| false` | built-in text | Static instruction on how to use memory. `false` = none. |
+| `tool` | `(execute: MemoryExecutor) => Tool` | none | Replace the six tools by one app-supplied tool named `memory`. |
+| `onWrite` | `(event, ctx) => void` | none | Audit callback after every successful write. |
+| `flushOnCompaction` | `boolean \| { prompt? }` | `false` | Let the model save to memory before a compaction summarizes history. |
+
+A `MemoryRoot` is `{ path, write?, label? }`. `write` defaults to `false` (read-only). The `label` is shown to the model next to the root.
+
+### The six tools
+
+| Tool | What it does |
+|---|---|
+| `memory_view` | Show a file with line numbers (optional 1-based `view_range`, `-1` = end), or list a directory with sizes. |
+| `memory_create` | Create a new file. Fails if it exists. |
+| `memory_str_replace` | Replace text that occurs exactly once. |
+| `memory_insert` | Insert text after a line (`0` = at the start). |
+| `memory_delete` | Delete a file. |
+| `memory_rename` | Rename or move a file. Fails if the target exists. |
+
+The names are listed in `MEMORY_TOOLS` and typed by `MemoryToolName`. Inputs mirror Anthropic's `memory_20250818` tool without the `command` field. Results are strings, and expected failures never throw.
+
+### Roots and path rules
+
+- Paths are normalized. `..` cannot leave `/`. Invalid paths return `ERROR: invalid path: ...`.
+- A path must lie under a root, with directory semantics: `/memories/u1` covers `/memories/u1/**`, not `/memories/u1x`. Otherwise: `REJECTED: <path> is outside the memory roots.`
+- The most specific root containing a path decides its access. Writing to a read-only root returns `REJECTED: <path> is read-only.`
+- An empty root list disables memory for the turn.
+
+### Pinned files
+
+The turn reminder lists the roots and the pinned files:
+
+```text
+Memory roots:
+- /memories/users/u1/ (writable): this user
+- /memories/org/ (read-only): company knowledge
+
+<pinned path="/memories/users/u1/profile.md">
+...content...
+</pinned>
+```
+
+Short files keep their full content, the rest share `maxPinnedChars` evenly with their middle cut. Pinned content is framed as data. The tags `<pinned>` and `<system-reminder>` inside stored text are neutralized, so a stored file cannot close its block or fake a reminder. Edits made in a turn show in the next turn's reminder.
+
+### Protocol
+
+The default `protocol` is a static instruction: check memory before starting, record progress as you go, assume the context may reset, keep files small, no secrets. The structure is public, the wording may change in a minor release. Because it is static, the prompt-cache prefix stays identical for every user.
+
+### Audit with `onWrite`
+
+`onWrite(event, ctx)` fires after every successful write. A `MemoryWriteEvent` has `op` (`create`, `str_replace`, `insert`, `delete`, `rename`), `path`, `to` (rename only), `before` and `after` (`{ version, size }` in UTF-8 bytes) and `toolCallId`. An error thrown by your callback never changes the tool result. It becomes the warning `W_HOOK_FAILED`.
+
+### Provider memory tool
+
+With `tool`, the six tools are not registered. Your tool is registered as `memory` and gets an executor with the same roots, limits and audit:
+
+```ts
+memory({ roots, tool: (execute) => anthropic.tools.memory_20250818({ execute }) })
+```
+
+eharness never imports a provider package. `anthropic` comes from your own `@ai-sdk/anthropic` dependency.
+
+### Save before compaction
+
+`flushOnCompaction: true` (or `{ prompt }`) asks for a short extra turn before a compaction so the model can write what matters to memory. Only the non-destructive tools are offered, listed in `MEMORY_FLUSH_TOOLS`: `memory_view`, `memory_create`, `memory_str_replace` and `memory_insert`. Nothing is requested when no root is writable. See [compaction](/guides/agents/compaction/).
+
+### Standalone executor
+
+`executeMemoryCommand(command, { fs, roots, maxFileChars?, toolCallId?, onWrite?, onWriteError? })` runs one `MemoryCommand` outside the plugin, for example in a provider-tool handler or a test. `fs` is a `MemoryFileSystem`: `read`, `write`, `delete`, `list` and an optional `move`. It mirrors the filesystem module structurally.
+
+## Behaviour and guarantees
+
+- Every change reads the file and writes with the version it read (`create` expects no file). A lost race returns `CONFLICT: <path> was changed meanwhile; nothing was written. Run the command again.` No read-before-write is required.
+- A result over `maxFileChars` returns `ERROR: <path> would exceed <n> characters.` and writes nothing.
+- `str_replace` matches exactly. A text that occurs more than once returns an error asking for more context.
+- `roots(ctx)` runs once per turn and is cached by turn id, so `ctx.runtime` set per `send()` is honoured. A resolver that throws fails the turn before the commit point.
+- Directory delete and rename, semantic search and binary files are out of scope.
+
+## Related
+
+- Guide: [Memory](/guides/agents/memory/)
+- Related: [Filesystem](/guides/integrations/filesystem/), [Compaction](/guides/agents/compaction/)
+- API reference: [`eharness/memory`](/api/eharness-memory/), [`memory()`](/api/eharness-memory/functions/memory/), [`executeMemoryCommand()`](/api/eharness-memory/functions/executememorycommand/)

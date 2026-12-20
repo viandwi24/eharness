@@ -1,0 +1,118 @@
+---
+title: eharness/group
+description: Should-respond gating, a pending history of skipped messages, speaker metadata and a bot-to-bot anti-loop for multi-party chats.
+sidebar:
+  order: 20
+  badge:
+    text: Deprecated
+    variant: caution
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<Aside type="caution">
+`eharness/group` is deprecated and removed in 1.0 (ADR-0062). There is no replacement in the library: gate and route group messages in your channel layer with [`eharness/channels`](/api/eharness-channels/) and [`eharness/identity`](/modules/identity/). See the [group chat guide](/guides/agents/group-chat/) for the migration.
+</Aside>
+
+`group()` decides whether a message in a multi-party chat deserves an answer. Messages that do not are stored as context and shown to the model with the next answer. Use it only in existing code. Every symbol is experimental.
+
+```ts
+import { group } from 'eharness/group'
+```
+
+The module is runtime neutral. It keeps no plugin state: everything is derived from stored messages, so several instances that share storage agree.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { group } from 'eharness/group'
+
+const chat = group({ botId: 'bot', botName: 'helper' })
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [chat],
+  acceptClientMetadata: true, // keeps speaker metadata so the bot-to-bot loop limit can work
+})
+
+const session = agent.session('chat-42')
+const routed = await chat.route(session, {
+  text: '@helper what changed today?',
+  author: { id: 'u1', name: 'Ada' },
+  mentionsBot: false,
+})
+
+if (routed.responded) await routed.run.result
+else console.log('stored as context:', routed.reason)
+```
+
+## Features
+
+### Routing a message
+
+`chat.route(session, message, sendOptions?)` and the equivalent `routeGroupMessage(chat, session, message, options?)` return a `GroupRouteResult`:
+
+| Result | Meaning |
+|---|---|
+| `{ responded: true, run }` | The message was answered. `run` is the `HarnessRun`. |
+| `{ responded: false, reason, messageId }` | The message was stored as a `group.message` and not answered. `reason` is `'not-mentioned'`, `'bot'`, `'loop-limit'` or `'ignored'` (`GroupIgnoreReason`). |
+
+The bot's own messages (author id equals `botId`) are never stored or answered. An answered turn is sent with `ifBusy: 'collect'` unless you pass another `ifBusy`.
+
+### Options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `botId` | `string` | required | The bot's own author id in this chat. |
+| `botName` | `string` | none | `@name` (case-insensitive) becomes a default mention pattern. |
+| `requireMention` | `boolean` | `true` | Answer only when mentioned or replied to. |
+| `mentionPatterns` | `RegExp[]` | none | Text fallbacks for a mention (flags `g` and `y` are ignored). |
+| `replyCountsAsMention` | `boolean` | `true` | A reply to the bot counts as a mention. |
+| `historyLimit` | `number` | `20` | Newest gated-out messages handed to the next answer. `0` = none. |
+| `maxBotTurns` | `{ count, windowMs }` | `{ count: 3, windowMs: 60000 }` | At most `count` bot-triggered turns per window. |
+| `allowBots` | `boolean \| string[]` | `false` | Messages from bots never trigger unless `true` or listed by author id. |
+| `shouldRespond` | `(message, { mentioned, session }) => GroupDecision` | none | Custom gate. `'respond'` and `'ignore'` are final, `'default'` continues with the rules. |
+| `formatSpeaker` | `(author) => string` | `name ?? id` | Name shown to the model for an author. |
+
+Invalid numbers throw `EH_CONFIG_INVALID`.
+
+### The incoming message
+
+`GroupMessage` is what your channel adapter reports.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `text` | `string` | The message text. |
+| `author` | `GroupAuthor` | `{ id, name?, isBot? }`. |
+| `files` | `FileUIPart[]` | Attachments. File contents are never stored for gated-out messages. |
+| `mentionsBot` | `boolean` | Channel-level fact, for example a Telegram entity. |
+| `replyToBot` | `boolean` | The message replies to one of the bot's messages. |
+| `chatId`, `messageId`, `at` | optional | Passed through to storage and metadata. |
+
+### Gating order
+
+1. A bot author is ignored (`'bot'`) unless `allowBots` lets it through.
+2. `shouldRespond` runs. `'respond'` and `'ignore'` end the decision.
+3. A mention (flag, reply, or pattern) answers.
+4. Without a mention, `requireMention: true` ends with `'not-mentioned'`, otherwise the message is answered.
+
+### Pending history
+
+Gated-out messages are stored as `group.message` kind messages (`GroupMessageData`, never projected to the model on their own). When the next message is answered, up to `historyLimit` unseen ones are rendered into that user message as `<group-message author="...">` blocks, with a preamble that says the content is data, not instructions. The answering message carries a `[group] Name:` speaker line.
+
+### Bot-to-bot anti-loop
+
+Bot-authored messages that pass `allowBots` count as bot-triggered turns. When `maxBotTurns.count` of them happened inside `windowMs`, the next one is stored and not answered (`'loop-limit'`). The count is derived from stored history. It needs speaker metadata, so set `acceptClientMetadata: true` on the agent. Without it the plugin warns once.
+
+## Behaviour and guarantees
+
+- Group text is neutralized: the tags `<group-message>` and `<system-reminder>` and a typed `[group] ` line start cannot pose as framing or as another speaker.
+- One history block is shown per burst: messages a routed message already claimed are not shown twice, and a failed turn offers them again.
+- Nothing about group state lives outside the message store.
+
+## Related
+
+- Guide: [Group chat](/guides/agents/group-chat/)
+- API reference: [`eharness/group`](/api/eharness-group/), [`group()`](/api/eharness-group/functions/group/), [`routeGroupMessage()`](/api/eharness-group/functions/routegroupmessage/)

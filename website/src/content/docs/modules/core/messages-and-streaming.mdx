@@ -1,0 +1,239 @@
+---
+title: Messages and streaming
+description: HarnessUIMessage, metadata, data parts, message kinds, the turn stream, HarnessRun, handleChatRequest and stream resume.
+sidebar:
+  order: 4
+---
+
+eharness invents no message or stream types. Messages are AI SDK `UIMessage` values, and a turn
+streams as an AI SDK UI message stream. The core adds a few conventions on top: a reserved metadata
+key, namespaced data parts and message kinds.
+
+## The message type
+
+`HarnessUIMessage` is a `UIMessage` with `HarnessMetadata`. Use `InferHarnessUIMessage<typeof agent>`
+for the exact type of one agent, with its plugin data parts and tools.
+
+Message ids are UUIDv7, so they sort by creation time, and storage adapters rely on it. The server
+generates every id. Use `uuidv7()` and `isUuidV7()` when you need your own.
+
+### Metadata
+
+`metadata.eharness` is reserved and rebuilt by the server. Client-supplied values are discarded. Apps
+add their own top-level keys next to it. `metadata.app` is where `enqueue({ metadata })` writes.
+
+| Field | On | Meaning |
+|---|---|---|
+| `v`, `createdAt` | every message | schema version and epoch ms |
+| `kind` | kind messages | the kind name. Absent means an ordinary chat message |
+| `turnId` | turn messages | the turn that made or received it |
+| `parentId` | every message | the previous message on the active path |
+| `tokens` | messages | cached token estimate of the projection |
+| `clientId` | user | the id the client used |
+| `augmented` | user | trailing text parts added by `input.submit` `context` |
+| `inboxId`, `collected`, `inboxKey` | user | inbox origin and dedupe keys |
+| `deliveredIn`, `key` | kind | delivery into a running turn, `inject` dedupe key |
+| `model` | assistant | gateway string, or `<provider>/<modelId>` |
+| `usage` | assistant | tokens, cache reads and writes, `nested`, `costUsd` |
+| `stop`, `steps`, `durationMs` | assistant | how the turn ended |
+| `error` | assistant | `{ code?, message }` |
+| `pending` | assistant | the pending state while a turn waits, `null` once resolved |
+| `output` | assistant | `{ ok, attempts }` for a turn with structured output |
+
+## Data parts
+
+A data part is a typed `data-<name>` part. `defineDataPart` describes it.
+
+```ts
+import { defineDataPart, defineHarnessAgent } from 'eharness'
+import { z } from 'zod/v4'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  dataParts: {
+    invoice: defineDataPart({
+      schema: z.object({ id: z.string(), total: z.number() }),
+      model: 'text',
+    }),
+  },
+})
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `schema` | required | validates `data` (zod, Standard Schema or `jsonSchema()`) |
+| `transient` | `false` | streamed but never stored or projected |
+| `model` | `'omit'` | how the model sees a stored part: `'omit'`, `'text'` (JSON in a `<data>` tag) or a function returning a text or file part |
+| `upgrade` | none | converts older stored data before validation |
+
+Names: app parts match `^[a-z][a-zA-Z0-9-]*$` (no dot) and do not start with `eh`. A plugin's keys are
+prefixed, so `change` of `filesystem` is `data-filesystem.change`. Collisions fail at boot with
+`EH_DUPLICATE_DATA_PART`. Parts with the same `type` and `id` are reconciled (last data wins, first
+position stays). Write a new `id` to show a new version at the end.
+
+Write from a tool or hook with `ctx.stream.data(name, data, { id?, transient? })`. A persistent write
+while no turn runs is dropped (`W_WRITE_OUTSIDE_TURN`), and an unregistered name is dropped
+(`W_UNKNOWN_DATA_PART`).
+
+### Core data parts
+
+| Type | Persisted | Meaning |
+|---|---|---|
+| `data-eh.status` | no | `{ state: 'thinking' \| 'tool' \| 'compacting' \| 'idle', step?, tool? }` for a spinner |
+| `data-eh.usage` | no | cumulative `{ inputTokens, outputTokens, totalTokens, steps, costUsd? }` |
+| `data-eh.context` | no | `ContextStats`, after each step, for a context meter |
+| `data-eh.warning` | no | `{ code, message }` |
+| `data-eh.input` | yes | input the model saw mid-turn: `{ source, text, files?, clientId?, inboxId?, approvalNote? }` |
+| `data-eh.output` | yes | the validated structured answer `{ value, mode, attempts }` |
+| `data-eh.compaction`, `data-eh.notice`, `data-eh.event`, `data-eh.rewind`, `data-eh.flush` | yes | kind payloads (below) |
+
+Transient parts are never stored and never reach the model. Final numbers (usage, model, stop) live
+in metadata, not in parts.
+
+## Message kinds
+
+A kind is a message the model did not write: a compaction marker, a notice, an injected event, a
+report. It is an ordinary `UIMessage` with `metadata.eharness.kind` and exactly one `data-<kind>`
+part. There are no side tables.
+
+```ts
+import { defineMessageKind } from 'eharness'
+
+const report = defineMessageKind({
+  role: 'user',
+  schema: z.object({ text: z.string() }),
+  model: (data) => `<report>${data.text}</report>`,
+})
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `role` | required | `'user'` or `'assistant'` when stored |
+| `schema` | required | payload schema |
+| `model` | `'omit'` | projection to the model: a function returns text or parts, or `null` to omit |
+| `boundary` | `false` | the newest boundary starts the model context |
+| `upgrade` | none | schema evolution |
+
+| Core kind | Role | Model sees | Payload |
+|---|---|---|---|
+| `eh.compaction` | user | `<conversation-summary>` (boundary) | summary, trigger, token counts |
+| `eh.notice` | assistant | nothing | `{ level, code?, message }` |
+| `eh.event` | user | `<event name="...">text</event>` | `{ name, text }` |
+| `eh.rewind` | user | nothing | `{ afterId, reason }`. Hides messages between `afterId` and itself |
+| `eh.flush` | assistant | nothing | audit record of a memory flush |
+
+Create kind messages with `session.inject(kind, data, { deliver?, wake?, key? })`. Default delivery
+puts the message into the model context at the next turn. `deliver: 'next-step'` delivers it into a
+running turn, `wake: true` starts a turn if idle, and `key` makes it idempotent. `createKindMessage`
+builds the stored shape, and `isKindMessage(message, kind?)` checks it. Input that arrives during a
+turn is written as `data-eh.input` at the step boundary where the model saw it, so stored order
+equals model order.
+
+## Projection to the model
+
+A stored view becomes `ModelMessage[]` through a fixed projection: the newest boundary first, hidden
+(rewound) messages removed, persisted data parts mapped by their `model` setting, tool parts turned
+into calls and results, and dangling calls answered with an `Interrupted:` error. Transient parts are
+never projected. Stored messages never change. Validation on load follows `onInvalidMessage`
+(`'drop'` default, `'keep'`, `'throw'`).
+
+`stripLeakedToolMarkup(text)` removes tool-call markup that some models emit as plain text.
+
+## The turn stream
+
+A turn streams as an AI SDK UI message stream: `start` with the assistant metadata, then per step the
+usual text, reasoning and tool chunks, data parts, and finally `finish`. Copy step streams with
+`for await ... writer.write`, never `writer.merge`, because chunk order is public API. Tool errors keep the
+`HarnessToolError` text, so the UI, storage and the model see the same words.
+
+Failures before the commit point leave storage untouched. After the stream has started, failures
+stay in the stream as `error` chunks.
+
+## `HarnessRun`
+
+Every turn operation returns a `HarnessRun` at once, before any I/O.
+
+| Member | Meaning |
+|---|---|
+| `turnId`, `kind` | identity and `'send'`, `'respond'`, `'regenerate'`, `'edit'`, `'queued'` and so on |
+| `messageId` | promise of the assistant message id, resolved when `start` is written |
+| `stream` | the UI message stream. Single consumer: `tee()` for more |
+| `result` | promise of the `TurnResult`. Never rejects |
+| `delivery` | `send(..., { ifBusy: 'steer' })` only: `'step'`, `'turn'` or `'dropped'` |
+| `accepted` | resolves `undefined` once the turn passed its commit point, or the error of a turn that failed before it |
+| `abort(reason?)` | stop the turn |
+| `toResponse(init?)` | the safe HTTP answer: waits for `accepted`, and a pre-commit failure becomes a status code (409, 400, 503) with `{ error: { code, message } }` |
+| `toStreamResponse(init?)` | the stream at once, always 200. A pre-commit failure is an in-stream `error` chunk |
+| `pipeTo(response)` | pipe into a Node `ServerResponse` |
+
+`TurnResult` fields: `turnId`, `kind`, `messageId?`, `stop`, `pending?`, `partial?`, `messages`,
+`usage` (`inputTokens`, `outputTokens`, `totalTokens`, cache fields, `costUsd?`), `steps`,
+`durationMs`, `error?` and `output?`.
+
+Headless use:
+
+```ts
+import { readUIMessageStream } from 'ai'
+
+const run = session.send('Refactor the parser')
+for await (const message of readUIMessageStream({ stream: run.stream })) render(message)
+const { stop, usage } = await run.result
+```
+
+## `handleChatRequest`
+
+The adapter for `useChat` and similar clients. It dispatches one request body to the right operation:
+
+1. `trigger: 'regenerate-message'` calls `regenerate({ messageId })`.
+2. A last message with role `assistant` calls `respond()` with its decision fields (approval answers and client tool outputs).
+3. A `messageId` with a last user message calls `edit()`.
+4. Otherwise it calls `send(lastMessage)`.
+
+```ts
+import { handleChatRequest } from 'eharness'
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json()
+  const session = agent.session(body.id, { runtime: { userId: 'u1' } })
+  return handleChatRequest(session, body, { clientTools: false }).toResponse()
+}
+```
+
+The server owns history. It reads only the last message and, from an assistant message, only the
+decision fields. The user message is rebuilt server-side, so a client cannot rewrite history by
+sending old messages. Authenticate the request and choose the session yourself.
+
+`ChatRequestOptions` extends `SendOptions` (without the request-scoped fields) and adds:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `clientTools` | `false` | accept `body.clientTools`. `{}` accepts valid declarations within default limits. See [Interaction](/modules/core/interaction/) |
+| `pageContext` | `false` | accept `body.pageContext`, framed as data in the turn reminder |
+| `actor` | none | who answers approvals. Reaches `approval.decided`. Never sent to the model |
+| `ifBusy` | `'reject'` | `'wait'` waits for the running turn instead of failing (send and respond only) |
+
+A busy session is a failed run that answers 409. `output` is never read from the body, it is a
+server-side option. It throws only `EH_SESSION_CLOSED`.
+
+## Resume
+
+Reconnecting clients need the running turn again. Two levels exist:
+
+- `session.attach()` replays and follows a turn of this process from the turn buffer.
+- `session.attachRemote({ from?, signal? })` does the same from the stream log (`storage.streams`), also when another instance runs the turn. It resolves `undefined` when nothing is active.
+
+`handleResumeRequest(session, request, { from?, signal?, headers? })` is the `GET` handler for
+`useChat({ resume: true })`. It answers 204 when no stream is active, otherwise the SSE stream from the
+cursor (`?from=`, `Last-Event-ID`, or `options.from`). A malformed cursor answers 400. A reader that
+disconnects never aborts the turn. It is experimental. A `respond()` continuation replays the
+continued message first, so `resumeStream()` rebuilds it.
+
+`session.events()` is the long-lived session channel (data, warnings, turn starts and ends,
+`input-dropped`). A reader that falls over 1 000 events behind is errored with `EH_EVENTS_OVERFLOW`.
+
+## Related
+
+- [HTTP server](/guides/integrations/http-server/), [Web client](/guides/integrations/web-client/), [Rendering data parts](/guides/integrations/rendering-data-parts/)
+- [Long-running turns](/guides/agents/long-running-turns/)
+- [Sessions and storage](/modules/core/sessions-and-storage/)
+- API: [`HarnessRun`](/api/eharness/interfaces/harnessrun/), [`TurnResult`](/api/eharness/interfaces/turnresult/), [`handleChatRequest`](/api/eharness/functions/handlechatrequest/), [`defineDataPart`](/api/eharness/functions/definedatapart/), [`defineMessageKind`](/api/eharness/functions/definemessagekind/)

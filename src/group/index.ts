@@ -10,7 +10,7 @@
  * (docs/engineering/api-stability.md).
  *
  * @experimental
- * @deprecated No replacement in the library (docs/guides/group-chat.md). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library (https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  * @see docs/specs/16-group-plugin.md
  */
 export {

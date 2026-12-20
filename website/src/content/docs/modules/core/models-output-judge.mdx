@@ -1,0 +1,288 @@
+---
+title: Models, output and judge
+description: The model catalog, pricing and cost, budgets and the ledger, structured final answers, the shared LLM judge engine and model call observation.
+sidebar:
+  order: 9
+---
+
+Four loosely related parts of the core: knowing what a model can do and costs, limiting spend, asking
+for a typed final answer, and reviewing tool calls with a small model. Model catalog, cost and budgets,
+`createJudge` and `observe` are experimental and may change in a minor release.
+
+## Model catalog
+
+The `models` option tells the core about model limits and prices. It is a record keyed by model id, or a
+function from a `LanguageModel` to its `ModelInfo`.
+
+```ts
+import { defineHarnessAgent, modelsDevCatalog } from 'eharness'
+
+const data = await fetch('https://models.dev/api.json').then((r) => r.json())
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  models: modelsDevCatalog(data),
+})
+```
+
+| `ModelInfo` field | Meaning |
+|---|---|
+| `contextWindow` | total window in tokens |
+| `maxOutputTokens` | output limit |
+| `pricing` | `ModelPricing`, USD per 1M tokens |
+| `inputModalities` | `'text'`, `'image'`, `'pdf'`, `'audio'`, `'video'`. Absent means unknown |
+| `thinking` | `{ levels?, mandatory?, defaultLevel? }` using `'none'` to `'max'`. Tells an app which `settings.reasoning` values make sense. The core does not act on it |
+
+`lookupModel(catalog, model)` resolves an entry in this order: the model description
+(`anthropic/claude-sonnet-4.6`, or `anthropic.messages/claude-sonnet-4-6` for a provider instance),
+then `<provider family>/<modelId>`, then `<modelId>`. A catalog function that throws counts as unknown.
+
+The context window comes from `contextWindow` first, then the catalog, then 128k with
+`W_DEFAULT_CONTEXT_WINDOW`.
+
+**Catalog loaders** are pure: they convert data you fetched and cached. They never fetch.
+
+| Function | Input | Maps |
+|---|---|---|
+| `modelsDevCatalog(data)` | the models.dev `api.json` | context and output limits, rates (input, output, cache read and write, reasoning), context tiers, input modalities, `thinking: {}` for reasoning models. Keys are `<provider>/<model>` and `<model>` (first provider wins) |
+| `openRouterCatalog(data)` | OpenRouter `GET /api/v1/models` | `context_length`, max completion tokens, per-token prices converted to per 1M, modalities (`file` counts as `pdf`), reasoning efforts. A negative price leaves the model unpriced |
+
+### Input modalities
+
+When the catalog knows a model's modalities, the new input's file parts are checked after
+`turn.prepare` and before the commit point. A file the model cannot read fails the turn with
+`EH_INVALID_INPUT` and `details: { reason: 'unsupported-modality', modality, model }`. Nothing is
+stored. Text-like files are never checked, and an unknown model never blocks. Input nobody waits on
+(`enqueue`, steers) is stored whole. History is projected with a note in place of a file the current
+model cannot see, so a session survives a model switch.
+
+## Pricing and cost
+
+```ts
+interface TokenRates { input: number; output: number; cacheRead?: number; cacheWrite?: number; reasoning?: number }
+interface ModelPricing extends TokenRates { tiers?: Array<TokenRates & { above: number }> }
+```
+
+Rates are USD per 1M tokens. `cacheRead` defaults to `input`, `cacheWrite` to `input x 1.25` and
+`reasoning` to `output`. A tier reprices the **whole call** when the prompt is above `above`. The
+highest matching tier wins.
+
+| Function | Meaning |
+|---|---|
+| `computeCost(usage, pricing)` | the estimate for one call from AI SDK usage. Reasoning tokens are not counted twice |
+| `estimateStepCostUsd({ models, model, contextTokens, maxOutputTokens? })` | an upper bound before the call: context as uncached input plus `maxOutputTokens` (default 4 096) as output. `undefined` when unpriced |
+| `providerReportedCost(providerMetadata)` | the billed cost a provider reports (`<provider>.usage.cost` for OpenRouter, `<provider>.cost` for the AI Gateway) |
+| `settledCostOf(models, model, usage, providerMetadata)` | `{ costUsd, source: 'provider' \| 'estimate' }`: the reported figure first, else the estimate |
+
+Each step is priced with its own model. An unpriced step adds no cost. `ctx.turn.addUsage(usage, { model?, costUsd?, source? })` adds nested usage. A known `costUsd` wins, else `model` is priced.
+Compaction and flush calls are charged the same way. Cost appears as `costUsd` in `TurnResult.usage`,
+`metadata.eharness.usage`, `data-eh.usage`, `StepEndEvent` and `SessionUsage`, and it is absent when
+nothing was priced. These are estimates. Do not bill end users from them.
+
+## Budgets
+
+```ts
+const agent = defineHarnessAgent({
+  model,
+  models,
+  budget: { maxTurnUsd: 0.5, maxSessionUsd: 5, warnAt: 0.8 },
+})
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `maxTurnUsd` | none | per turn, including `addUsage` |
+| `maxSessionUsd` | none | all earlier turns plus the running one |
+| `warnAt` | `0.8` | `W_BUDGET` once per turn and budget at this share |
+| `ledger` | none | cross-session limits |
+
+A budget is checked after every step. When it is used up the turn stops with `'cost-cap'`. A step in
+flight is never cut, so the final cost can exceed the limit by one step. A session budget already used
+up stops a new turn before its first model call. A used-up budget also suppresses `turn.beforeEnd`
+continuations and the wrap-up step, and skips compaction. A step whose model has no pricing raises
+`W_MODEL_UNPRICED` once per model, and its usage does not count. Token caps stay available as
+`loop.maxTurnOutputTokens`.
+
+### Budget ledger
+
+Limits across sessions (per user, tenant, month) go through a `BudgetLedger` port. Scopes, periods,
+prices and limits are your policy. The core treats scope strings as opaque.
+
+```ts
+budget: {
+  ledger: {
+    adapter: ledger,
+    scopes: (ctx) => [`user:${ctx.principal?.id ?? 'anon'}`],
+  },
+}
+```
+
+| `ledger` option | Default | Meaning |
+|---|---|---|
+| `adapter` | required | a `BudgetLedger` |
+| `scopes(ctx)` | required | the scopes of a turn, resolved once per turn. An empty list leaves the turn unlimited |
+| `estimate(event)` | `estimateStepCostUsd` | USD to reserve before a model call. The event has `ctx`, `model`, `contextTokens`, `maxOutputTokens` |
+| `reservationTtlMs` | `loop.turnTimeoutMs`, else 600 000 | expiry of a reservation whose process died |
+| `onError` | `'stop'` | `'stop'` fails closed with `'error'` and `EH_STORAGE`. `'continue'` warns and runs the step unreserved |
+
+| `BudgetLedger` method | Meaning |
+|---|---|
+| `reserve({ scopes, amountUsd, ttlMs, key })` | atomic over all scopes: all or nothing. Refused returns `{ ok: false, scope, limitUsd, spentUsd }`. The same `key` of an open reservation returns it |
+| `commit(reservationId, actualUsd)` | replace the reservation by the real cost. Idempotent |
+| `release(reservationId)` | drop it with no cost |
+| `record({ scopes, amountUsd, key })` | charge once per `key` |
+| `check(scopes)` | read-only limits, spent and reserved per scope |
+
+The core reserves before every model call (the step, further steps and the wrap-up step, not the
+compaction summariser), commits the real cost afterwards, and releases an open reservation when the
+turn ends. A refusal stops the turn with `'cost-cap'` before the call and raises `W_BUDGET` with
+`scope: 'ledger'`. Nested usage with a known price is recorded with `record` at the next step boundary.
+`inMemoryBudgetLedger({ limits })` in [`eharness/storage/memory`](/modules/storage-memory/) and
+`sqliteBudgetLedger` in [`eharness/sqlite`](/modules/sqlite/) implement it. Test yours with
+`budgetLedgerConformance`.
+
+## Structured output
+
+`SendOptions.output` asks one turn for a typed final answer. The result is typed from the schema.
+
+```ts
+import { z } from 'zod/v4'
+
+const run = session.send('Classify this ticket: the app crashes on login', {
+  output: {
+    schema: z.object({ label: z.enum(['bug', 'question']), confidence: z.number() }),
+  },
+})
+const { stop, output } = await run.result // output is typed, or undefined
+```
+
+| `OutputSpec` field | Default | Meaning |
+|---|---|---|
+| `schema` | required | zod, `jsonSchema()` or a Standard Schema that implements Standard JSON Schema |
+| `mode` | `'tool'` | `'tool'` adds a `final_answer` tool for this turn, and a successful call ends the turn. Works with every tool-calling model. `'native'` uses AI SDK `Output.object` on every step |
+| `maxRetries` | `2` | retries after an invalid or missing answer (at most 3 answers are checked) |
+| `toolName` | `'final_answer'` | name of the output tool, or the native name. Must not collide with a tool of the turn |
+| `description` | built in | tool or object description |
+
+How it behaves:
+
+- A schema that cannot become JSON Schema fails the turn with `EH_INVALID_INPUT` (`details.reason: 'output-schema'`) before anything is stored.
+- Tool mode appends the output tool after `tool_search` and adds an instruction to the turn reminder. The tool never asks for approval and always stays active. The tool list differs from other turns, so the cached tool prefix misses once.
+- A failed answer feeds the validation error back to the model as `data-eh.input { source: 'plugin:eh.output' }` and counts as a continuation. Tool mode forces the retry step to call the tool.
+- After more than `maxRetries` failures the turn ends `'output-invalid'` with `W_OUTPUT_INVALID` (`details: { attempts, lastError }`). Any other stop keeps its reason and `output` is `undefined`.
+- A valid answer is stored as `data-eh.output { value, mode, attempts }` (never shown to the model again), and `metadata.eharness.output = { ok, attempts }` is set.
+- The spec is not carried over a `'tool-pending'` stop. Pass it again to `respond()`. `ifBusy: 'steer'` or `'collect'` with `output` fails with `EH_INVALID_INPUT` (`'output-with-steer-or-collect'`). `handleChatRequest` never reads `output` from a request body.
+
+## LLM judge engine
+
+`createJudge` is the shared engine behind permissions auto mode and the guard. It asks a small model
+for a verdict on one tool call and fails closed. It is experimental.
+
+```ts
+import { createJudge } from 'eharness'
+
+const judge = createJudge({
+  model: 'anthropic/claude-haiku-4.5',
+  role: 'tighten',
+  instructions: 'You review one tool call. Answer allow, ask or deny.',
+  policy: 'Never send customer data to outside addresses.',
+})
+
+const result = await judge.judge({ toolName: 'send_email', input }, { transcript })
+console.log(result.outcome, result.reason)
+```
+
+**Roles.** `'tighten'` never approves. An allow means no objection, and the rest of the approval chain
+decides. `'decide'` approves, so an allow replaces asking a person.
+
+| `JudgeOptions` field | Default | Meaning |
+|---|---|---|
+| `model` | required | the judge, a cheap fast model |
+| `role` | required | `'tighten'` or `'decide'` |
+| `instructions` | required | the rules, sent as `instructions`, never mixed with the transcript |
+| `policy` | none | application policy in a `<policy>` block |
+| `environment` | none | what is trusted here, in an `<environment>` block |
+| `transcript` | `{ maxMessages: 20, maxChars: 12 000 }` | the transcript view |
+| `maxCallChars` | `8000` (`DEFAULT_JUDGE_MAX_CALL_CHARS`) | longest input judged in full. A longer one is never judged and asks a person |
+| `maxSummaryChars` | `2000` | longest summary judged in full |
+| `timeoutMs` | `15 000` | judge timeout |
+| `maxRetries` | `1` | AI SDK retries |
+| `maxOutputTokens` | `1024` | output cap |
+| `temperature` | `0` | sampling |
+| `maxConsecutiveDenials` | `3` for tighten, off for decide | the circuit breaker: after N denials in a row the next would-be denial becomes `ask` |
+| `cache` | on for tighten, off for decide | `false` or `{ maxEntries: 200, ttlMs: 3 600 000 }`. Keyed by tool, input hash and rule set |
+| `name` | `'judge'` | prefix of configuration errors |
+
+`judge.judge(call, ctx?)` returns a `JudgeResult`:
+
+| Field | Meaning |
+|---|---|
+| `outcome` | `'approve'` (decide only), `'no-objection'` (tighten only), `'ask'`, `'deny'` |
+| `verdict` | the model's opinion: `'allow'`, `'ask'`, `'deny'` |
+| `reason` | the model's reason, trimmed |
+| `key`, `cached` | the cache key and whether the verdict came from the cache |
+| `truncated` | the call was too long to review, so it was not judged (fail closed) |
+| `breaker`, `denials` | the circuit breaker fired, and consecutive denials before this call |
+| `maxCallChars` | the review window |
+| `tighten` | set when judged together with `ctx.alongside` |
+
+`JudgeContext` fields: `transcript` (user messages and earlier tool calls only), `abortSignal`, `store`
+(cache and breaker state, default memory), `observeModel` (for example `ctx.observeModel`),
+`onUsage`, `alongside` and `precomputed`. When no usable verdict arrives (provider error, timeout,
+abort, an unreadable answer), `judge()` throws `JudgeUnavailableError` with `kind: 'unavailable'` or
+`'unreadable'` and `code: 'EH_PROVIDER'`. Callers fail closed.
+
+Other members: `judge.limits`, `judge.role`, `cachedVerdict(call, store?)`, `key(call)`,
+`resetBreaker(store?)` and `combinable(participant)`.
+
+**One call, two reviews.** A `decide` judge and a `tighten` judge that share a model and view limits
+can answer both questions in one call. A tighten judge registers a `JudgeParticipant` with
+`judgeCoordinator(scope)` (`register`, `participants`, `put`, `take`), and the decide judge passes it
+as `alongside`. The coordinator is experimental.
+
+## Model call observation
+
+The `model.call` hook and `observeModel` expose every provider call, for activity logs and generation
+inspectors.
+
+```ts
+const logCalls = definePlugin({
+  name: 'call-log',
+  setup: () => ({
+    hooks: {
+      'model.call': (ctx, e) => {
+        ctx.log.info('model call', { kind: e.kind, ms: e.durationMs, cost: e.costUsd })
+      },
+    },
+  }),
+})
+```
+
+`ModelCallEvent` extends `ModelCallRecord` with `kind` (`'step'`, `'compaction'`, `'flush'`, `'other'`),
+`sessionId`, `turnId?`, `stepIndex?`, `messageId?`, `costUsd?` and `costSource?`.
+
+| `ModelCallRecord` field | Meaning |
+|---|---|
+| `id`, `startedAt` | UUIDv7 and ISO time |
+| `model` | `{ provider, modelId }` |
+| `firstChunkMs`, `durationMs` | timing. `firstChunkMs` for streamed calls |
+| `status`, `finishReason` | `'ok' \| 'error' \| 'aborted'`, and the unified finish reason |
+| `usage` | AI SDK usage with cache and reasoning details |
+| `request` | `{ options, body? }`. Headers redacted, binary replaced by `[binary N bytes]` |
+| `response` | `{ id?, modelId?, timestamp?, headers?, body? }`. Sensitive headers dropped |
+| `output` | `{ text, reasoning, toolCalls }` |
+| `providerMetadata`, `upstreamProvider` | provider data, and who served an OpenRouter call |
+| `error` | `{ name, message }` for `status: 'error'` |
+
+- One event per `doStream` or `doGenerate`. AI SDK retries are separate events.
+- The hook fires after the call ended, in plugin order, and is not awaited, so it never delays chunks. A throwing listener is `W_HOOK_FAILED` and has no other effect.
+- The core observes steps, the compaction summariser, the flush and the guard judge. Wrap your own models with `ctx.observeModel(model, { kind? })`. Code without a session uses `observeModel(model, report)`.
+- Without a listener nothing is wrapped. These events do not charge budgets.
+- Bodies can be hundreds of KB per call, since the prompt repeats every step. The core keeps none of it. You decide retention.
+
+## Related
+
+- [Models and cost](/guides/integrations/models-and-cost/), [Structured output](/guides/agents/structured-output/), [LLM judge](/guides/agents/llm-judge/)
+- [Guard](/guides/agents/guard/), [Permissions](/guides/agents/permissions/)
+- [Observability](/guides/production/observability/)
+- API: [`createJudge`](/api/eharness/functions/createjudge/), [`OutputSpec`](/api/eharness/interfaces/outputspec/), [`ModelInfo`](/api/eharness/interfaces/modelinfo/), [`BudgetConfig`](/api/eharness/interfaces/budgetconfig/), [`BudgetLedger`](/api/eharness/interfaces/budgetledger/), [`observeModel`](/api/eharness/functions/observemodel/)

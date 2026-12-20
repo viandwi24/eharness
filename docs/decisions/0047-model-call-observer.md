@@ -49,4 +49,4 @@ shipped plugins are model calls no hook sees at all.
 
 ## Amendment note (2026-10-11)
 
-Update (0.8, P39): `config.observe(event)` is the lightweight companion to this observer: phase durations (`span`) and counters (`count`) for metrics and tracing, with no payloads (`docs/guides/observability.md`). `observeModel` and the `model.call` hook stay the way to capture raw requests and responses; both are Draft (`@experimental`).
+Update (0.8, P39): `config.observe(event)` is the lightweight companion to this observer: phase durations (`span`) and counters (`count`) for metrics and tracing, with no payloads (`https://viandwi24.github.io/eharness/guides/production/observability/`). `observeModel` and the `model.call` hook stay the way to capture raw requests and responses; both are Draft (`@experimental`).

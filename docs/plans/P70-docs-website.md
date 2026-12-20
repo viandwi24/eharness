@@ -37,16 +37,16 @@ Foundation:
 
 Content (pending):
 
-- [ ] Guides: move the task guides from `docs/guides/` into `website/src/content/docs/guides/` one by one, with compiled samples
-- [ ] Modules: one page per module (what it adds, setup, options, links to the API reference)
-- [ ] Examples: a page per example app and the main single-file examples
+- [x] Guides: move the task guides from `docs/guides/` into `website/src/content/docs/guides/` one by one, with compiled samples
+- [x] Modules: one page per module (what it adds, setup, options, links to the API reference)
+- [x] Examples: a page per example app and the main single-file examples
 - [ ] TSDoc gaps (see "Open questions") closed so the API reference reads well
 - [ ] Enable Pages (Settings, Pages, Source: GitHub Actions) and check the first deploy
 
 ## Acceptance criteria
 
-- [ ] `cd website && bun run build` passes with no broken links
-- [ ] `bun run lint && bun run typecheck` and `bun run check:package` at the root stay green
+- [x] `cd website && bun run build` passes with no broken links
+- [x] `bun run lint && bun run typecheck` and `bun run check:package` at the root stay green
 - [ ] The first deploy of `docs.yml` publishes the site at the configured URL
 
 ## Open questions
@@ -56,6 +56,23 @@ Content (pending):
 - Copy Markdown is off for generated API pages (case mismatch between the plugin's copied file names
   and the lower-cased URLs).
 - Mobile has no search icon in the header: search is in the menu drawer. Revisit if it hurts.
+
+### Spec vs code drift found while writing the module pages (follow-up, not fixed)
+
+- Spec 18 §12: `AutoVerdict.decision` also has `ask` in code.
+- Spec 15 §1: `GuardOptions` lacks `combineWithAutoMode` (only §7 names it).
+- Spec 30 §3: `personStoreConformance` is already exported.
+- TSDoc names non-exported symbols: `mergeSecretPatch` (providers), `safeEnv` (shell); `FireResult` (scheduler) and `SubagentDataParts` (subagent) are not re-exported.
+- Spec 31 §5: flood-storm detection is implemented; channels throws `HarnessError` `EH_INVALID_INPUT`, not `RangeError`.
+- Spec 21 §6: `ask()` validates `maxQuestions` (1–4) and throws `EH_CONFIG_INVALID`.
+- Spec 34 §1 omits `clock()` `label` and `description`.
+- Spec 24 §8 contradicts itself on the `run_python` default (code: run allow, install ask).
+- Spec 37 lacks `progressIntervalMs`, `unbound` and the `createCliDriver` signature; spec 35's default hand-back text is shorter than the code's.
+- Spec 28 §1 types `installer` as `Sandbox` (code: `CodeSandbox`); spec 27 §2 omits `sessions.message()` and list options.
+- Spec 36 examples use a nonexistent `createAgent`.
+- Spec 08: `DEFAULT_TOOL_MEDIA_DIR`/`DEFAULT_TOOL_MEDIA_KEEP` are not exported, `DEFAULT_CHECKPOINT_KEEP_TURNS` is; `mountFs` throws `TypeError` for a bad `virtual`.
+- Spec 10 §3: `describeError` is not exported from the core.
+- Spec 01 §1.2 under-lists `HarnessSession` members; spec 11 §6 `ifBusy` scope differs from `ChatRequestOptions`.
 
 ## Requests to other phases
 

@@ -1,4 +1,4 @@
-/** The eval harness itself, offline: scripted replay of recorded transcripts (docs/guides/coding-agent.md). */
+/** The eval harness itself, offline: scripted replay of recorded transcripts (https://viandwi24.github.io/eharness/guides/integrations/coding-agent/). */
 import { describe, expect, test } from 'bun:test'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'

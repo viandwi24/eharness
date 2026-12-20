@@ -1,0 +1,255 @@
+---
+title: Sessions and storage
+description: The session API, SessionOptions, the storage ports (messages, state, lock, inbox, stream log), the turn lifecycle, recovery, fork and child sessions.
+sidebar:
+  order: 6
+---
+
+A session is one conversation: ordered messages plus a small state document. You get it from the
+agent with `agent.session(id, options)`. The library ships in-memory adapters only. Real storage is
+yours (see [`eharness/storage/memory`](/modules/storage-memory/) and
+[`eharness/sqlite`](/modules/sqlite/)).
+
+## `agent.session(id, options)`
+
+`session()` returns the cached live session when one exists and does no I/O until first use. There
+is never more than one live writer per id in an agent.
+
+| `SessionOptions` field | Meaning |
+|---|---|
+| `storage` | `{ messages?, state?, inbox?, streams? }` overrides for this session |
+| `runtime` | your context (tenant id, user id, flags) exposed as `ctx.runtime` |
+| `principal` | the default principal: who asks, unless a turn says otherwise |
+| `toolsContext` | AI SDK `toolsContext`, keyed by final tool name |
+| `lock` | a `SessionLock` for cross-process exclusion |
+| `onInvalidMessage` | `'drop'` (default), `'keep'` or `'throw'` for invalid stored messages |
+| `acceptClientMetadata` | keep app metadata keys sent by clients on user messages. Default `false` |
+| `parent` | marks a child session (`ParentInfo`). Depth above 8 is `EH_CONFIG_INVALID` |
+
+Options passed to an already cached session are merged: `runtime` is replaced, the others are ignored
+with `W_SESSION_OPTIONS_IGNORED` when they differ. An idle session is evicted after
+`sessionIdleMs` (30 minutes by default), skipped while a turn runs, a queue is waiting, a collect burst
+or inbox drain is pending, or an `events()` reader is open. After eviction a held reference throws
+`EH_SESSION_CLOSED`, so call `agent.session(id)` again.
+
+## The session API
+
+| Method | Meaning |
+|---|---|
+| `id`, `running` | identity and whether a turn runs in this process |
+| `ready()` | open now and surface config errors. Idempotent |
+| `send(input?, options?)` | start a turn. No input continues from history |
+| `respond(response, options?)` | answer approvals, client tools, externals and continue |
+| `regenerate(options?)`, `edit(options)` | re-answer, or replace a user message |
+| `attach()`, `attachRemote(options?)` | replay and follow the running turn |
+| `onRun(listener)` | called with every run, also queued and background ones. Returns an unsubscribe function |
+| `abort(reason?)` | stop the turn, also one running in another instance (needs `setIf`). Returns `'local'`, `'remote'`, `'idle'` or `'unsupported'` |
+| `enqueue(input, options?)` | durable queue, steer or collect through the inbox |
+| `inject(kind, data, options?)` | save a kind message and deliver it |
+| `compact(options?)`, `flush()` | manual compaction and flush (idle only) |
+| `recover()` | repair a crashed turn without running one |
+| `clearGrants(principal?)` | forget approval grants |
+| `fork(options?)` | copy a prefix into a new session |
+| `children()`, `parentInfo()` | child sessions and the parent |
+| `resolveWait`, `expireWaits`, `pendingWaits` | external waits |
+| `messages(query?)` | `{ beforeId?, limit?, includeHidden? }`, hidden (rewound) messages excluded by default |
+| `stats()` | context stats (`window`, `tokens`, `instructions`, `tools`, `messages`, `summarizeAt`, `hardLimit`, `lastCompaction`) plus `pending`, `activeTurn`, `usage` |
+| `busy()` | `{ scope: 'local' \| 'remote', turnId, owner?, heartbeatAt? }` or `null` |
+| `tools()` | the tools of the session |
+| `events()` | the session channel as a `ReadableStream<SessionEvent>` |
+| `idle()` | resolves when no turn runs and nothing is queued |
+| `close(options?)` | close this session |
+
+`send` and friends return a `HarnessRun` at once. They throw only `EH_SESSION_BUSY` and
+`EH_SESSION_CLOSED`. Every other problem is a run error, and `run.result` never rejects.
+
+### `SendOptions`
+
+| Option | Meaning |
+|---|---|
+| `ifBusy` | `'reject'` (default), `'queue'`, `'steer'`, `'wait'`, `'collect'`. See [Interaction](/modules/core/interaction/) |
+| `collect` | debounce of `'collect'`: `quietMs` 1 500, `maxWaitMs` 10 000, `maxItems` 20 |
+| `model`, `settings` | per-turn model and settings |
+| `options` | typed call options, validated with `config.callOptions` |
+| `maxSteps` | overrides `loop.maxSteps` for this turn |
+| `abortSignal` | external abort |
+| `runtime` | merged into `ctx.runtime` |
+| `principal` | who asked for this turn |
+| `toolsContext` | tool contexts |
+| `output` | structured final answer (see [Models, output and judge](/modules/core/models-output-judge/)) |
+| `clientTools`, `clientToolsOptions`, `pageContext`, `pageContextOptions` | request-scoped, see [Interaction](/modules/core/interaction/) |
+| `endTurn` | `respond()` only: end without calling the model |
+
+`SendInput` is a string, `{ text?, files? }` or a `UIMessage`. Only `text` and `file` parts are
+accepted: any other part type is `EH_INVALID_INPUT`. File URLs must use a protocol listed in
+`inputFiles.protocols` (default `data:` and `https:`), and a `data:` URL is limited by
+`inputFiles.maxBytes` (20 MB).
+
+### Session events
+
+`events()` emits: `turn-start` (with `queued`), `turn-end` (`stop`), `pending`, `wait-resolved`,
+`input-dropped`, `message`, `data` (warnings and data parts written outside a turn), `status`,
+`inbox-enqueued`, `inbox-drained` and `inbox-dead`.
+
+### Read-only handle
+
+`agent.peek(id)` reads stored state and messages without opening the session. It runs no hooks, no
+recovery and no inbox drain, takes no lock and never writes. It exposes `messages`, `stats`, `busy`,
+`pendingWaits`, `pending`, `children` and `parentInfo`. Create one per read.
+
+## Turn lifecycle
+
+1. Take the lock if configured, open the session, load context.
+2. Check for an active turn (live: `EH_SESSION_BUSY`, stale: recover).
+3. Run operation checks (`respond` against pending state, `onNewInput`, regenerate and edit targets).
+4. Validate `options`, resolve dynamic sources, add the output tool and client tools.
+5. Normalise the input and run `input.submit`.
+6. **Commit point**: save the user message and the first state write. Nothing is persisted before it, so failures leave storage untouched.
+7. Run steps (hooks, model call, tools, `persistEachStep` upserts the same assistant message id).
+8. Write the end state in `onEnd`, release the lock, resolve `run.result`.
+
+Message ids are generated only after the context is loaded, so they order as rewind, notices, user
+message, assistant message. Aborted steps fire no `onStepEnd`, so the final save happens in `onEnd`.
+
+## Storage ports
+
+### `MessageAdapter`
+
+| Method | Contract |
+|---|---|
+| `load({ sessionId, fromId?, beforeId?, limit? })` | ascending ids. `fromId` inclusive, `beforeId` exclusive, `limit` returns the newest N |
+| `save(sessionId, messages)` | upsert by id, idempotent, replaces the whole message |
+| `lastId?(sessionId)` | newest id. Lets multi-instance caches validate cheaply |
+
+Ids sort by creation time (UUIDv7). `persistEachStep` saves the same message many times, so adapters
+must upsert. Test yours with `messageAdapterConformance` from [`eharness/testing`](/modules/testing/).
+
+### `StateAdapter`
+
+A small JSON snapshot per session: `{ v: 1, rev, core, plugins }`. `core` holds the compaction marker,
+usage, `activeTurn`, `pending`, grants, principal, rewinds, abort request, inbox delivery ids, parent,
+children and `forkedFrom`. `plugins[name]` holds each plugin's namespaced state.
+
+| Method | Contract |
+|---|---|
+| `get(sessionId)` | the snapshot or `null` |
+| `set(sessionId, state)` | write |
+| `setIf?(sessionId, state, expectedRev)` | compare-and-set. `expectedRev: null` means "must not exist". Returns whether it wrote |
+
+The core raises `rev` on every write. With `setIf`, a conflicting write is merged or retried. Without
+it, a second instance can race between a read and a write.
+
+### `SessionLock`
+
+`acquire(sessionId, { signal, owner? })` resolves with an async release function. Reject with
+`HarnessError('EH_SESSION_BUSY')` on contention. Any other rejection means the lock service failed and
+becomes `EH_LOCK_UNAVAILABLE`. It must not block forever. `owner` is `recovery.instanceId`, passed only
+when set. A lease lock can use it to treat a lease held by a dead process with the same id as stale.
+The library ships no lock. Test yours with `lockConformance`.
+
+Exactly-once approvals across instances need either a lock or a state adapter with `setIf`.
+
+### `InboxAdapter`
+
+An optional durable queue, so multi-instance deployments can queue, steer, collect, wake and abort
+across processes. Without it, the queue is an in-memory FIFO.
+
+| Method | Required | Meaning |
+|---|---|---|
+| `enqueue(sessionId, item)` | yes | durable before it resolves. Returns a time-sortable id |
+| `claim(sessionId, owner, { limit?, claimTtlMs? })` | yes | atomically claim ready items, oldest first. Claimed items are invisible to others until acked, released or expired. Each claim raises `attempts` |
+| `ack(ids)`, `release(ids, options?)` | yes | finish, or give back with `owner`, `delayMs`, `uncount`, `lastError` |
+| `enqueueOnce(sessionId, item)` | for `enqueue({ id })` | idempotent by `dedupeKey` |
+| `notify`, `subscribe` | no | wake subscribed instances. Without them the holder polls (`inbox.pollMs`) |
+| `pending(options?)` | no | sessions with claimable items, for a sweeper |
+| `deadLetter`, `redrive`, `listDead`, `stats` | no | dead items, replay and metrics |
+
+Item kinds: `send` (with `mode` `'queue' | 'steer' | 'collect'`), `wake`, `abort` and `wait-timeout`.
+Every item can carry `availableAt` (a durable timer) and `dedupeKey`. A retry policy lives in
+`inbox.retry` (`maxAttempts`, `backoff`, `nonRetryable`). Items that exhaust it are dead-lettered
+(`W_INBOX_DEAD_LETTER`).
+
+`session.enqueue(input, { mode, collect, availableAt, id, metadata, principal })` returns
+`{ inboxId, target: 'local' | 'remote', duplicate? }`. `metadata` becomes `metadata.app` (trusted, at
+most 16 KiB). A repeated `id` is a no-op that returns the existing item. Use deterministic ids such as
+`sched:<id>:<scheduledAt>` to make a producer idempotent. Test with `inboxConformance`.
+
+### `StreamLogAdapter`
+
+A short-lived chunk log that lets another process, or a reconnecting client, follow a running turn.
+Methods: `append(key, chunks)`, `close(key, status)`, `read(key, from, { limit? })`, and optionally
+`subscribe` and `expire(key, ttlMs)`. The log is best effort. A failure raises `W_STREAM_LOG_FAILED`
+and never affects the turn. Configure it with the `streams` agent option and
+`handleResumeRequest`.
+
+### `BudgetLedger`
+
+The cross-session spend store, covered in [Models, output and judge](/modules/core/models-output-judge/).
+
+## Concurrency
+
+- In one process: one running turn per session. `compact()` is exclusive too.
+- Across processes without a lock: a stored `activeTurn` with a fresh heartbeat makes a second instance fail with `EH_SESSION_BUSY`. This is best effort.
+- With a lock: exact.
+
+## Crash recovery
+
+While a turn runs, `activeTurn` is stored with `owner`, `startedAt` and `heartbeatAt`. The heartbeat
+is refreshed at `recovery.staleMs / 4` intervals. An active turn is **stale** when it belongs to this
+process but nothing runs here, when a lock was acquired (the old owner lost it), or when
+`now - heartbeatAt > staleMs` (default 120 000 ms). A stale turn is recovered at the next operation:
+
+- dangling tool calls are answered `Interrupted: the process stopped before this tool finished.`
+- open text and reasoning parts are closed,
+- the assistant message gets `stop: 'interrupted'`,
+- an `eh.notice` with `EH_TURN_INTERRUPTED` is saved, and `turn-end` is emitted.
+
+Tools that were running are never executed again. If the process died before the first step was saved,
+a placeholder reply is stored so `regenerate()` has a target. Reads (`messages()`, `stats()`) never
+recover.
+
+`recovery.instanceId` replaces the random per-process owner. A process that restarts with the same id
+recovers its own old turn at once. The id must be unique among live instances of one storage.
+`session.recover()` runs recovery without a turn and returns `{ recovered: true, ... }` or
+`{ recovered: false, reason }` with `reason` `'idle'`, `'live'`, `'locked'`, `'lock-unavailable'` or
+`'disabled'`.
+
+### Cross-process abort
+
+`abort(reason)` ends a local turn directly. For a turn in another instance it writes an abort request
+into the state (compare-and-set, targeted at the `turnId`, so a late Stop never kills the next turn),
+or through the inbox when one exists. The owner checks at step ends and on its heartbeat, reading
+state at most every `recovery.abortPollMs` (2 000 ms). Without `setIf` or with `recovery: false` it
+returns `'unsupported'` with `W_ABORT_UNSUPPORTED`.
+
+## Loading the model context
+
+The loader builds the view as the newest compaction boundary plus the visible messages in id order,
+with rewound messages removed. A hot cache holds the loaded view. Multi-instance deployments with
+`lastId` compare before writing and reload on mismatch. A `respond()` always re-reads the state. See
+[Compaction and skills](/modules/core/compaction-and-skills/) for the boundary.
+
+## Fork
+
+`session.fork({ beforeMessageId?, id?, runtime?, principal?, copyState? })` creates a new session from a
+prefix. Ids are kept (they stay sortable, and storage is keyed by session). `copyState` is `'all'`
+(default) or `'none'`. State copied: usage, grants, plugin state and the compaction marker computed from
+the copied messages. Refusals write nothing: `EH_SESSION_BUSY` while a turn runs,
+`EH_INVALID_INPUT` with `details.reason` `'pending'`, `'active-turn'`, `'exists'`, `'same-id'`, `'id'`,
+`'before-message-id'` or `'copy-state'`. The `session.fork` hook lets plugins copy outside data (file
+checkpoints, for example).
+
+## Parent and child sessions
+
+A subagent runs in a child session opened with `SessionOptions.parent`
+(`{ sessionId, turnId, toolCallId?, depth, agent?, name?, description?, principal? }`). The core
+records the link both ways: the child's `core.parent`, and an entry in the parent's `core.children`
+(append-only, capped at 500). `session.children()` and `parentInfo()` read them. Child usage is
+reported to the parent turn with `ctx.turn.addUsage()` by the plugin that ran the child.
+
+## Related
+
+- [Writing a storage adapter](/guides/production/writing-a-storage-adapter/), [Multi-instance](/guides/production/multi-instance/)
+- [`eharness/storage/memory`](/modules/storage-memory/), [`eharness/sqlite`](/modules/sqlite/), [`eharness/testing`](/modules/testing/)
+- [Subagents](/guides/agents/subagents/)
+- API: [`HarnessSession`](/api/eharness/interfaces/harnesssession/), [`SessionOptions`](/api/eharness/interfaces/sessionoptions/), [`MessageAdapter`](/api/eharness/interfaces/messageadapter/), [`StateAdapter`](/api/eharness/interfaces/stateadapter/), [`SessionLock`](/api/eharness/interfaces/sessionlock/), [`InboxAdapter`](/api/eharness/interfaces/inboxadapter/)

@@ -1,0 +1,147 @@
+---
+title: eharness/clock
+description: A datetime tool, a sleep tool and pure time-zone arithmetic, so the model stops guessing dates.
+sidebar:
+  order: 15
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Models get dates, weekdays and time differences wrong when they compute them by hand. The `clock()`
+plugin gives them a read-only `datetime` tool that answers in your time zone. It can also offer a
+`sleep` tool that pauses a turn for minutes without holding a process. The pure helpers behind the
+tool are exported too.
+
+```ts
+import { clock, sleepTool, formatInZone, addToMoment } from 'eharness/clock'
+```
+
+Runtime neutral: it uses `Intl.DateTimeFormat` only, with no date library and no Node-only code.
+**Experimental** (Draft): it may change in a minor release before 1.0.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { clock } from 'eharness/clock'
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [clock({ timezone: 'Asia/Jakarta' })],
+})
+```
+
+## Features
+
+### Options
+
+[`clock(options)`](/api/eharness-clock/functions/clock/) takes
+[`ClockOptions`](/api/eharness-clock/interfaces/clockoptions/).
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `timezone` | `string \| (ctx) => string \| Promise<string>` | required | Default IANA zone. A function is read on every call and receives the context, so the zone can follow the person (`ctx.runtime`, `ctx.principal`). |
+| `toolName` | `string` | `'datetime'` | Tool name. |
+| `label` | `string` | `'Default'` | Word used in the answer lines (`<label> time`, `<label> timezone`). |
+| `description` | `string` | `DATETIME_DESCRIPTION` | Tool description. |
+| `now` | `() => number` | `Date.now` | Test seam, epoch milliseconds. |
+| `sleep` | `boolean \| { toolName?, maxMinutes?, description? }` | off | Also offer the `sleep` tool. The zone is the clock's. |
+
+The tool is one static tool (`metadata.risk: 'read'`), identical for every session, so it sits in
+the cached prompt prefix and never asks for approval. An invalid default zone falls back to `UTC`.
+
+### The `datetime` tool
+
+Input fields: `action`, `time`, `to`, `from_zone`, `zone`, `months`, `weeks`, `days`, `hours`,
+`minutes`.
+
+| `action` | Does |
+|---|---|
+| `now` (default) | The time in the default zone, in `zone` when given, and in UTC. |
+| `convert` | Shows a moment in the default zone, in `zone` and in UTC. |
+| `add` | Adds calendar-aware months, weeks and days in `from_zone`, then exact hours and minutes. The wall clock is kept across a DST change, and Jan 31 plus one month is the last day of February. Negative values subtract. |
+| `diff` | The exact duration (in words and minutes) between `time` and `to`, and the calendar days apart in the default zone. |
+
+A moment is `now`, `YYYY-MM-DD` (local midnight), `YYYY-MM-DD HH:MM[:SS]` in `from_zone`, or ISO 8601
+with an offset or `Z`.
+
+### Per-person zones
+
+Pass a function when each person has their own zone. It runs on every call.
+
+```ts
+clock({ timezone: (ctx) => (ctx.runtime.timezone as string | undefined) ?? 'UTC' })
+```
+
+### The `sleep` tool
+
+Pause a turn for whole minutes without holding a process, so a worker can loop "do a batch, sleep,
+repeat". Turn it on with `clock({ timezone, sleep: true })`, or use
+[`sleepTool(options)`](/api/eharness-clock/functions/sleeptool/) alone.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `timezone` | `string \| () => string \| Promise<string>` | required for `sleepTool` | Zone of the wake-up time in the answer. |
+| `maxMinutes` | `number` | `240` (`SLEEP_MAX_MINUTES`) | Longest single sleep. |
+| `description` | `string` | `SLEEP_DESCRIPTION` | Tool description. |
+| `now` | `() => number` | `Date.now` | Test seam. |
+
+Input is `{ minutes, reason? }`; `minutes` is an integer from 1 to `maxMinutes`, `reason` is at most
+200 characters. A value outside the range is an input error the model reads, and nothing parks.
+
+How it works: `sleep` is an external tool. The call parks the turn (`tool-pending`) with a wait whose
+`timeoutAt` is now plus `minutes`. When the wait is due, the session's wait timer continues the turn.
+After a restart the inbox timer or `session.expireWaits()` does. The model then receives
+"Woke up after sleeping N minutes ... It is now about `<time in zone>`."
+
+- An explicit `send()` to the session cancels the wait, so the sleep ends early.
+- A parked sleep holds no lock and no process.
+- Nothing bounds the number of sleeps. Use step or cost budgets from [`eharness/limits`](/api/eharness-limits/) and `session.abort()` to stop a loop.
+
+### Pure helpers
+
+All pure; instants are epoch milliseconds. Check a zone with `isValidTimeZone` first, because
+`zonedParts` throws `RangeError` for an unknown zone.
+
+| Function | Returns |
+|---|---|
+| [`isValidTimeZone(zone)`](/api/eharness-clock/functions/isvalidtimezone/) | `boolean` |
+| [`zonedParts(at, zone)`](/api/eharness-clock/functions/zonedparts/) | `ZonedParts`: year, month, day, hour, minute, second, weekday (0 is Sunday). |
+| [`fromZoned(date, time, zone)`](/api/eharness-clock/functions/fromzoned/) | The instant at which the zone's wall clock shows that date and time. A DST gap resolves forward, an overlap to the first occurrence. |
+| [`offsetLabel(at, zone)`](/api/eharness-clock/functions/offsetlabel/) | `UTC+07:00` style label. |
+| [`formatInZone(at, zone)`](/api/eharness-clock/functions/formatinzone/) | `Tuesday 2026-10-13 09:41:07 Asia/Jakarta (UTC+07:00)`. |
+| [`nowLine(at, zone)`](/api/eharness-clock/functions/nowline/) | A short line for a turn reminder. |
+| [`parseDate(text)`](/api/eharness-clock/functions/parsedate/) | `LocalDate` or `undefined`. |
+| [`parseMoment(text, zone, now)`](/api/eharness-clock/functions/parsemoment/) | An instant or `undefined`. |
+| [`addDays(date, days)`](/api/eharness-clock/functions/adddays/) | The calendar date `days` later. |
+| [`addToMoment(at, zone, shift)`](/api/eharness-clock/functions/addtomoment/) | The instant plus a calendar-aware `Shift`. |
+| [`diffMoments(from, to, zone)`](/api/eharness-clock/functions/diffmoments/) | `{ ms, minutes, calendarDays }`. |
+| [`durationWords(ms)`](/api/eharness-clock/functions/durationwords/) | `3 days 4 hours 5 minutes`. |
+| [`runDatetime(input, defaultZone, now, label?)`](/api/eharness-clock/functions/rundatetime/) | The text answer of one tool call. |
+
+A common use is a one-line "now" in a turn reminder:
+
+```ts
+import { nowLine } from 'eharness/clock'
+
+const line = nowLine(Date.now(), 'Asia/Jakarta') // e.g. "Tue 2026-10-13 09:41 Asia/Jakarta (UTC+07:00)"
+```
+
+## Behaviour and guarantees
+
+- **Errors are strings.** The tool never throws. Failures (unknown zone, unreadable moment, `add` without a unit) are text starting with `ERROR:`.
+- **Read-only.** No I/O, no secrets. `sleep` changes nothing.
+- **Stable prefix.** Both tools are static, so they do not break the prompt cache.
+
+<Aside type="tip">
+Pair `sleep` with a tracker file or [todos](/modules/todos/) so the model can save its progress
+before it sleeps and pick up where it stopped.
+</Aside>
+
+## Related
+
+- [Long-running turns](/guides/agents/long-running-turns/)
+- [External waits](/guides/agents/external-waits/)
+- [Scheduler](/guides/integrations/scheduler/) for work that fires on a schedule.
+- [API reference: `eharness/clock`](/api/eharness-clock/)

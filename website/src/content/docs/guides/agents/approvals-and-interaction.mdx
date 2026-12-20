@@ -1,0 +1,356 @@
+---
+title: Approvals and interaction
+description: Approve or deny tool calls, answer client tools, regenerate and edit, steer a running agent and wake it from background work.
+sidebar:
+  order: 5
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Everything a user does to a session besides "send a message" lives here: approve tool calls, answer
+client-side tools, regenerate or edit, talk to the agent while it works, and wake it from background
+work. All of it works over `useChat`'s protocol through `handleChatRequest`, and it keeps one
+invariant: **stored history is exactly what the model saw, in that order**.
+
+## A minimal example
+
+Tag tools with a risk, route risks to a decision, and answer the pending approvals from the server:
+
+```ts title="approvals.ts" sample="guide-approvals.ts"
+// Sample: risk-based approvals with a server-side answer. Shown on "Approvals and interaction".
+import { tool } from 'ai'
+import { defineHarnessAgent } from 'eharness'
+import { z } from 'zod/v4'
+
+const readRecord = tool({
+  description: 'Read a record.',
+  inputSchema: z.object({ id: z.string() }),
+  metadata: { risk: 'read' },
+  execute: async ({ id }) => `Record ${id}`,
+})
+
+const deleteRecord = tool({
+  description: 'Delete a record for good.',
+  inputSchema: z.object({ id: z.string() }),
+  metadata: { risk: 'destructive' },
+  execute: async ({ id }) => `Deleted ${id}`,
+})
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  tools: { readRecord, deleteRecord },
+  // 'unknown' covers tools without a risk
+  approval: { risk: { read: 'approved', destructive: 'user-approval', unknown: 'user-approval' } },
+})
+
+const session = agent.session('s1')
+const result = await session.send('Delete record 7').result
+
+if (result.stop === 'tool-pending') {
+  // result.pending lists every waiting call; answer all of them in one respond()
+  const approvals = (result.pending?.approvals ?? []).map((a) => ({
+    id: a.approvalId,
+    approved: false,
+    reason: 'Not now',
+  }))
+  await session.respond({ approvals }).result
+}
+```
+
+The turn stops with `stop: 'tool-pending'` and nothing runs until every pending call is answered.
+
+## Tool approval
+
+The approval policy has the AI SDK `ToolApprovalConfiguration` shape: a per-tool map or one function.
+
+```ts
+defineHarnessAgent({
+  model,
+  approval: {
+    policy: {
+      delete_file: 'user-approval', // always ask
+      write_file: (input: { path: string }) =>
+        input.path.startsWith('/config/') ? 'user-approval' : 'approved',
+    },
+    secret: process.env.APPROVAL_SECRET, // optional: HMAC-signs approval requests
+    onNewInput: 'deny', // default: a new message denies what is still pending
+  },
+})
+```
+
+Plugins add `tool.approve` hooks. The core combines policy, [risk rules](#risk-based-rules), hooks
+and session grants with **most restrictive wins** (`denied` over `user-approval` over `approved`),
+and a throwing hook denies.
+
+<Aside type="caution" title="Two rules, because AI SDK re-validates approved calls">
+`tool.before` hooks must be deterministic (same input, same result), otherwise the approved call is
+rejected as invalid input and never runs. Policies and `tool.approve` hooks must be side-effect
+free: they run again for approved calls.
+</Aside>
+
+## When a call needs approval
+
+The assistant message keeps the tool part in state `approval-requested`. `run.result.pending`,
+`session.stats()` and the `pending` session event list the waiting calls (`approvalId`,
+`toolCallId`, `toolName`, `input`, `risk`) and client tools.
+
+**In a web app** nothing extra is needed on the server: `useChat` sends the answers and
+`handleChatRequest` calls `respond()`.
+
+```tsx
+import { useChat } from '@ai-sdk/react'
+import { DefaultChatTransport, lastAssistantMessageIsCompleteWithApprovalResponses } from 'ai'
+
+// ChatMessage: your UIMessage type
+const { messages, addToolApprovalResponse } = useChat<ChatMessage>({
+  transport: new DefaultChatTransport({ api: '/api/chat' }),
+  sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
+})
+// on a part with part.state === 'approval-requested':
+addToolApprovalResponse({ id: part.approval.id, approved: true })
+```
+
+**On the server** (a Slack button, a CLI prompt), call `respond()`:
+
+```ts
+const run = session.respond({
+  approvals: [
+    {
+      id: 'approval-id', // pending.approvals[i].approvalId
+      approved: false,
+      reason: 'Not in production',
+      remember: 'session',
+      actor: { id: 'u_7', name: 'Ada' }, // optional: who answered (audit only)
+    },
+  ],
+})
+const result = await run.result
+if (result.stop === 'error') console.log(result.error?.details?.reason) // 'unknown-id' | 'incomplete' | 'stale'
+```
+
+- `respond()` **continues the same assistant message**. Approved tools run first, denials are
+  reported, then the model continues. The UI message id does not change.
+- Every pending approval and client tool must be answered in one call. Answers are checked against
+  the server-side pending state and consumed atomically, so a replayed or stale request never runs
+  a tool.
+- `remember: 'session'` records a grant (`always` or `never` for that tool name) for the rest of
+  the session. `session.clearGrants()` forgets them.
+- **Tools without `execute`** (client tools, `externalTool()`): an `'approved'` result from a policy,
+  risk rule, hook or grant means no human is needed, and the call parks as a client call or an
+  external wait. Only `'user-approval'` shows an approval, and once a human approves, the call parks
+  the same way. A denial is the normal denied result.
+- Exactly-once across **several server instances** needs a `SessionLock` or a `StateAdapter` with
+  `setIf`. Within one process it is guaranteed.
+- Check who may approve in your route before calling `respond()` or `handleChatRequest`.
+
+**What the model sees after a denial.** In the continuation's first step, AI SDK sends the denial as
+`execution-denied` with your reason. In later turns the stored `output-denied` part is projected as a
+tool error result carrying the same reason. The information is the same, but the two encodings
+differ, so the prompt cache misses once after a denial. This is expected.
+
+## Risk-based rules
+
+Tag tools with a risk instead of listing every tool name in the policy. The risk goes in
+`metadata: { risk }` (type `ToolRisk`) and the rule in `approval.risk`:
+
+```ts
+approval: { risk: { read: 'approved', destructive: 'user-approval', unknown: 'user-approval' } }
+```
+
+`unknown` covers tools without a risk. Risk rules are one more input of the most-restrictive
+combination: they can require approval or deny, but a stricter policy, hook or grant still wins, and
+a risk rule never loosens one.
+
+### Routing by risk
+
+| Risk | Meaning | Set by the app | Derived from MCP hints (untrusted, tighten-only) |
+|---|---|---|---|
+| `read` | no side effects | `metadata: { risk: 'read' }` | never (`readOnlyHint` is ignored) |
+| `write` | changes data inside your system | `metadata: { risk: 'write' }` | never |
+| `destructive` | deletes or overwrites | `metadata: { risk: 'destructive' }` | `destructiveHint: true` (wins over `openWorldHint`) |
+| `external` | an effect outside the system: email, third-party post, payment | `metadata: { risk: 'external' }` | `openWorldHint: true` |
+| none | `unknown` in `approval.risk` | | no hints, or only `readOnlyHint`, `idempotentHint` or `false` hints |
+
+App metadata wins (it is trusted, so it may be lower than the hints). Hints only tighten. There is
+one risk per tool, and eharness applies **no MCP spec defaults**, so an MCP tool without annotations
+is `unknown`. For servers you do not control, route `unknown` to a person. For a server you trust,
+set the risk yourself with `mcpServerSource({ risk })` (see
+[Tools and MCP](/guides/agents/tools-and-mcp/#risk-from-mcp-annotations)).
+
+`toolTraits(metadata)` returns what the core sees: `{ risk?, idempotent?, hints? }`. `idempotent`
+comes only from your metadata (`tool({ metadata: { idempotent: true } })`); MCP's `idempotentHint`
+is reported in `hints` and never used by the core. `tool.approve` hooks receive `risk`,
+`idempotent` and `hints`.
+
+### Let only admins run destructive tools
+
+The role comes from your request handler through `runtime`:
+
+```ts
+import { defineHarnessAgent, definePlugin } from 'eharness'
+
+const roles = definePlugin({
+  name: 'roles',
+  setup: () => ({
+    hooks: {
+      // deterministic and side-effect free: AI SDK calls it again for approved calls
+      'tool.approve': (ctx, e) =>
+        e.risk === 'destructive' && ctx.runtime.role !== 'admin' ? 'denied' : undefined,
+    },
+  }),
+})
+
+defineHarnessAgent({
+  model,
+  plugins: [roles],
+  approval: {
+    risk: {
+      read: 'approved',
+      write: 'approved',
+      external: 'user-approval',
+      destructive: 'user-approval', // admins still confirm
+      unknown: 'user-approval', // MCP tools without annotations
+    },
+  },
+})
+```
+
+### An approval inbox and an audit log
+
+For approvals outside the chat (a manager approves in a web inbox), keep three pieces in your app:
+
+1. **Requests.** `TurnResult.pending` (or the session `pending` event, or `state.core.pending`) lists
+   each waiting call with `toolName`, `input` and `risk`. Store them with the session id.
+2. **Answers.** Your endpoint calls
+   `agent.session(id).respond({ approvals: [{ id, approved, reason, actor: { id: user.id, name } }] })`.
+3. **Audit.** An `approval.decided` hook receives every decision and writes your audit log. Clear the
+   inbox entry there too.
+
+```ts
+const audit = definePlugin({
+  name: 'audit',
+  setup: () => ({
+    hooks: {
+      'approval.decided': async (ctx, d) => {
+        await db.approvals.insert({ session: ctx.session.id, ...d, at: new Date() }) // `db` is yours
+      },
+    },
+  }),
+})
+```
+
+An [`ApprovalDecision`](/api/eharness/interfaces/approvaldecision/) is `{ toolName, toolCallId, input,
+risk?, approved, by, reason?, actor?, approvalId?, remember? }`:
+
+| `by` | When |
+|---|---|
+| `'policy'`, `'risk'`, `'plugin:<name>'`, `'grant'` | approved or denied automatically; `by` names the winning source (reported once per call) |
+| `'user'` | an answer through `respond()`, with its `reason`, `remember` and `actor` |
+| `'new-input'` | denied because new input arrived while pending (`onNewInput: 'deny'`) |
+
+The `actor` is only passed to the hook. It is never stored in messages and never sent to the model.
+A throwing `approval.decided` hook raises `W_HOOK_FAILED` and never changes a decision.
+
+## Client-side tools
+
+A tool without `execute` runs in the browser, and the turn stops with `tool-pending` until its
+output arrives:
+
+```tsx
+import { useChat } from '@ai-sdk/react'
+import { lastAssistantMessageIsCompleteWithToolCalls } from 'ai'
+
+const { messages, addToolOutput } = useChat<ChatMessage>({
+  sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithToolCalls,
+  onToolCall: ({ toolCall }) => {
+    if (toolCall.toolName === 'get_location') {
+      addToolOutput({ tool: 'get_location', toolCallId: toolCall.toolCallId, output: 'Oslo' })
+    }
+  },
+})
+```
+
+On the server use `session.respond({ toolOutputs: [{ toolCallId, output }] })` (or `errorText`).
+Client outputs pass `tool.after` hooks and output limits like server outputs. For tools the browser
+declares per request, plus a page context block, see [Frontend tools](/guides/agents/client-tools/).
+
+## New input while something is pending
+
+With `onNewInput: 'deny'` (the default), a new `send()`, `regenerate()` or `edit()` first answers
+the pending calls as denied (reason text in `DENIED_NEW_INPUT`) and then runs. The model sees the
+denials followed by the new message. With `'reject'` the run fails with `EH_PENDING_RESPONSE`.
+
+## Regenerate and edit
+
+```ts
+session.regenerate() // answer the last user message again
+session.edit({ messageId: userMessageId, input: 'Actually, use metric units' }) // replace a user message and answer it
+```
+
+`useChat`'s `regenerate()` and editing a message (`sendMessage({ text, messageId })`) reach the same
+operations through `handleChatRequest`. Old messages are not deleted: an `eh.rewind` marker hides
+them from the model and from `session.messages()` (pass `{ includeHidden: true }` to see them).
+Plugin state and external side effects (files written, APIs called) are not rolled back.
+
+## Talking to a running agent
+
+```ts
+session.send('Also check the tests', { ifBusy: 'steer' }) // delivered at the next step boundary
+session.send('Then write docs', { ifBusy: 'queue' }) // runs as its own turn afterwards
+```
+
+| `ifBusy` | What happens |
+|---|---|
+| `'reject'` (default) | `send()` throws `EH_SESSION_BUSY` |
+| `'steer'` | the text is stored as a `data-eh.input` part inside the running assistant message, exactly where the model saw it, and the turn continues even if the model was about to finish |
+| `'queue'` | runs as its own turn afterwards (FIFO per session and process); queued turns wait while approvals are pending |
+| `'wait'` | `send()` and `respond()` wait for the running turn and the queue ahead, then run; `abortSignal` drops a waiting call |
+| `'collect'` | `send()` merges a burst of messages into one queued turn, after `collect.quietMs` without a new one |
+
+- If a steered turn stops first with `tool-pending` or `aborted`, the input is not used and an
+  `input-dropped` event lets the UI put the text back into the input box.
+- When another instance runs the turn, use `session.enqueue(input, { mode })` with a durable
+  `storage.inbox`.
+- In a route: `handleChatRequest(session, body, { ifBusy: 'steer' })`.
+- `session.abort()` stops the running turn (partial output is saved with `stop: 'aborted'`) and
+  drops queued turns.
+
+## Background events and wake-ups
+
+```ts
+await session.inject('eh.event', { name: 'ci.finished', text: 'CI is green on main.' })
+// stored now, the model sees it at the next turn
+
+await session.inject('eh.event', { name: 'ci.failed', text: 'CI failed.' }, { wake: true })
+// idle: starts a turn now; running: delivered into the running turn at the next step
+```
+
+Custom kinds (`defineMessageKind`) work the same way. A wake is never lost: if it cannot be
+delivered inline, a turn is queued and waits for pending approvals. With a durable inbox, a wake
+while the turn runs in another instance is handed to that instance. For job results, scheduled
+heartbeats and the "silent OK" pattern, see [Production patterns](/guides/production/production-patterns/).
+
+## Reconnecting
+
+`session.attach()` replays the running turn's stream from its first chunk and follows it (the `GET`
+route of the Next.js example, or `useChat({ resume: true })`). A `respond()` continuation buffers
+only the continuation, so a client that resumes it should re-fetch the message with
+`session.messages()` when the `turn-end` event arrives.
+
+## Common mistakes
+
+- **Answering only some pending calls.** All approvals and client tools must be answered in one
+  `respond()`.
+- **Side effects in a policy or `tool.approve` hook.** They run again for approved calls.
+- **Forgetting that a new message denies pending approvals.** Set `onNewInput: 'reject'` if that is
+  not what your UI wants.
+- **Reading `output` after `tool-pending`.** The turn is not finished; answer and read the result
+  of `respond()`.
+
+## Related
+
+- Modules: [permissions](/modules/permissions/), [http](/modules/http/), [activity](/modules/activity/), [handoff](/modules/handoff/)
+- API: [`ApprovalDecision`](/api/eharness/interfaces/approvaldecision/), [`handleChatRequest`](/api/eharness/functions/handlechatrequest/), [`SendOptions`](/api/eharness/interfaces/sendoptions/)
+- Guides: [Permissions](/guides/agents/permissions/), [Ask the user](/guides/agents/ask/), [Frontend tools](/guides/agents/client-tools/), [External waits](/guides/agents/external-waits/), [Long-running turns](/guides/agents/long-running-turns/)
+- Contract: [spec 11](https://github.com/viandwi24/eharness/blob/main/docs/specs/11-interaction.md)

@@ -1,0 +1,131 @@
+---
+title: LLM judge
+description: Put a second, cheap model in front of tool calls, either as an approval guard that can only tighten or as auto mode that can approve, on one shared engine.
+sidebar:
+  order: 17
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+eharness can put a second, cheap model in front of tool calls in two places. They look alike but
+answer different questions. Both run on **one engine**, `createJudge` in the core: the same restricted
+transcript (user messages and the agent's earlier tool calls, never tool outputs), the same framed
+prompt (`<policy>`, `<environment>`, `<transcript>` and `<action>` blocks), the same fail-closed
+handling of over-long inputs, verdict cache, circuit breaker, retries and timeouts. The judge call is
+capped at 1024 output tokens and uses temperature 0.
+
+<Aside type="note" title="The judge never approves by failing">
+If the judge is unavailable (outage, timeout, no valid verdict), it never approves. A person decides.
+</Aside>
+
+## The two modes
+
+| | Approval guard ([`eharness/guard`](/guides/agents/guard/)) | Permissions auto mode ([`eharness/permissions`](/guides/agents/permissions/)) |
+|---|---|---|
+| Factory | `guard({ model, policy })` | `modelClassifier({ model })` as the engine's `classifier` |
+| Role | `tighten` | `decide` |
+| Can it approve? | **No.** Allow means "no objection"; the rest of the approval chain decides. | **Yes.** An allow replaces asking a person. |
+| Can it block? | Deny (the model reads why) or ask a person | Block (the model reads why) or ask a person |
+| Use it when | You have any approval setup and want extra safety on top. | The agent runs unattended and nobody can answer prompts. |
+| Cache | On, per session: `cache: { maxEntries: 200, ttlMs: 1 h }` (`ttlMs: Infinity` means no expiry). | Off by default. `cache: { maxEntries, ttlMs }` opts in (engine memory, not per session). |
+| Breaker | 3 denials in a row (`maxConsecutiveDenials`), then a person decides. | 3 blocks in a row or 20 in total pause auto mode. |
+| Your text | `policy`, appended to the built-in judge instructions. | `environment`, appended to the built-in classifier instructions. |
+| Over-long input | Asks a person (input over `maxCallChars`, default 8 000). | Asks a person (summary over 2000 or input over `maxCallChars`, default 8 000). |
+
+## Which one
+
+- **Attended agent, or any agent with an approval policy:** use the guard on a permissive base policy.
+  It can only add friction, never remove it, so it is safe to bolt on.
+- **Unattended agent** (CI, background jobs, nobody to answer `tool-pending`): use permissions `auto`
+  mode. The classifier lets calls that no rule settles run without a person, and stops the dangerous
+  ones.
+- **Both** is allowed. See the next section.
+
+## Combining both
+
+When both are active in one session, a risky call that auto mode sends to its classifier is judged
+with **one model call**, not two. The permissions engine decides first, so list `permissions()`
+before `guard()`. Its classifier sees that the session's guard is registered (`judgeCoordinator`,
+keyed on the session, so sessions never share) and asks both questions in one structured reply.
+
+```ts title="judge.ts" sample="guide-judge.ts"
+import { defineHarnessAgent } from 'eharness'
+import { guard } from 'eharness/guard'
+import { createPermissionEngine, modeCycleFor, modelClassifier, permissions } from 'eharness/permissions'
+
+const judgeModel = 'openai/gpt-5-mini' // one cheap model for both judges: one call per decision
+
+const engine = createPermissionEngine({
+  roots: () => [{ virtual: '/', real: '/work/proj' }],
+  rules: { deny: ['Read(~/.ssh/**)'] }, // hard guarantees stay rules, never judge output
+  classifier: modelClassifier({
+    model: judgeModel,
+    environment: 'Trusted: github.com/acme/app',
+  }),
+  modeCycle: modeCycleFor({ auto: true }),
+})
+engine.setMode('auto')
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  // permissions() first: the engine decides before the guard, so one judge call answers both
+  plugins: [
+    permissions({ engine }),
+    guard({ model: judgeModel, policy: 'Never delete customer data.' }),
+  ],
+})
+```
+
+The two answers stay separate:
+
+| Auto mode says | Guard says | Result (same as two calls) |
+|---|---|---|
+| allow | no objection | Approved. |
+| allow | deny | Denied with the guard's reason (the model reads it). |
+| allow | ask | A person approves (`tool-pending`). |
+| block | any | Blocked by auto mode (the guard still records its half). |
+| judge fails | | Auto fails closed. The guard warns `W_GUARD_UNAVAILABLE` and asks a person. Still one call. |
+
+The guard then records its half through its usual path (call record, verdict cache, breaker, usage
+charged to the turn as `source: 'guard'`) without calling its model.
+
+It falls back to two calls, each judge as if alone with the same outcomes, when:
+
+- the guard's model is not the classifier's (same model instance, or the same gateway string): two
+  models cannot answer in one call;
+- the two differ in `transcript` or `maxCallChars` limits, because they would not see the same input;
+- `guard({ combineWithAutoMode: false })`, auto mode is paused, off or bypassed, or a rule settled the
+  call before the classifier (then only the guard judges);
+- the guard is listed before `permissions()`: it runs first and has no combined answer yet;
+- the guard already has the answer (a cache hit, or a recorded answer for the call id, for example
+  after a `respond()` or a restart). The classifier then judges alone.
+
+`combineWithAutoMode` defaults to `true`, and using the same model for both is the opt-in. Set it to
+`false` for isolated judgement of the policy. The combined prompt shows both rule sets in two
+labelled reviews: `<policy>` belongs to the guard review and `<environment>` to the auto review. One
+trade-off: the classifier's `onModelCall`, not the session's `model.call` hook, observes the combined
+call.
+
+## Custom judges
+
+`createJudge` is exported from `eharness` (draft) for judges of your own. Pass a `model`, a `role`
+(`'tighten'` or `'decide'`), the rules as `instructions`, and optionally `policy`, `environment`,
+`transcript`, `maxCallChars`, `timeoutMs`, `cache` and `maxConsecutiveDenials`. See
+[`JudgeOptions`](/api/eharness/interfaces/judgeoptions/).
+
+## Common mistakes
+
+- **Treating a judge as a boundary.** An LLM judge is a probabilistic second line. Keep deny rules,
+  sandboxing and least-privilege credentials as the first line.
+- **Using a different model for the guard and the classifier** and expecting one call. Use the same
+  instance or the same gateway string.
+- **Listing `guard()` before `permissions()`.** The combined answer never forms.
+- **A long `ttlMs` on the guard cache** when context changes what is acceptable. A cached allow
+  ignores later conversation.
+
+## Related
+
+- [Approval guard](/guides/agents/guard/) and [Permissions](/guides/agents/permissions/)
+- Modules: [guard](/modules/guard/), [permissions](/modules/permissions/)
+- API: [`createJudge`](/api/eharness/functions/createjudge/), [`modelClassifier`](/api/eharness-permissions/functions/modelclassifier/)

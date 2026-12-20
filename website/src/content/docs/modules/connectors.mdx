@@ -1,0 +1,381 @@
+---
+title: eharness/connectors
+description: Let people connect third-party services once, then decide per agent which ones it uses and how freely.
+sidebar:
+  order: 18
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/connectors` is the library half of a connectors system, in the style of Claude's own.
+Developers define connectors in code. People connect them (settings, API keys, OAuth) through a
+server-driven setup flow. Per agent, a connection is switched on or off, and each capability runs in
+`allow`, `ask` or `off` mode. At the end, `activateConnectors` turns all of that into plugins, tool
+sources, instructions and permission rules for one agent.
+
+```ts
+import { defineConnector, createConnectorService, builtinConnectors } from 'eharness/connectors'
+```
+
+Runtime neutral, no Node-only code. It fetches only through an `fetch` you inject. You supply
+storage, encryption, the OAuth callback route and the UI. It uses the generic configuration layer of
+[`eharness/providers`](/modules/providers/) (`SecretVault`, `ProfileStore`, `ehMeta`). **Experimental**
+(Draft): it may change in a minor release before 1.0.
+
+## Three layers
+
+| Layer | What | Lives in |
+|---|---|---|
+| **Definition** | What a connector is: its auth, settings, capabilities and what it contributes to an agent. | Code (`defineConnector`) |
+| **Connection** | One configured instance: settings, secrets, status, account label, scope. | Your store |
+| **Enablement** | Whether one agent uses the connection, and how freely. | Your store |
+
+## Minimal example
+
+A connector with an API key and one read tool.
+
+```ts
+import { tool } from 'ai'
+import { definePlugin } from 'eharness'
+import { defineConnector } from 'eharness/connectors'
+import { ehMeta } from 'eharness/providers'
+import { z } from 'zod/v4'
+
+export const crm = defineConnector({
+  id: 'acme-crm',
+  version: '1.0.0',
+  name: 'Acme CRM',
+  description: 'Look up customers.',
+  category: 'sales',
+  source: 'curated',
+  scopes: ['workspace', 'agent'],
+  auth: {
+    type: 'apiKey',
+    fields: z.object({
+      apiKey: z.string().meta({ title: 'API key', ...ehMeta({ secret: true }) }),
+    }),
+  },
+  capabilities: [
+    {
+      id: 'read',
+      title: 'Look up customers',
+      description: 'Find customers by name.',
+      kind: 'read',
+      tools: ['find_customer'],
+      defaultMode: 'allow',
+    },
+  ],
+  activate: (ctx) =>
+    definePlugin({
+      name: 'acme-crm',
+      session: () => ({
+        tools: {
+          find_customer: tool({
+            description: 'Find a customer by name',
+            inputSchema: z.object({ name: z.string() }),
+            execute: async ({ name }) => `No customer named ${name} (key ends ${ctx.settings.apiKey.slice(-4)})`,
+          }),
+        },
+      }),
+    }),
+})
+```
+
+## Features
+
+### Defining a connector
+
+[`defineConnector(definition)`](/api/eharness-connectors/functions/defineconnector/) validates the
+definition and throws `EH_CONFIG_INVALID` (`details.reason: 'definition-invalid'`) on a bad id
+pattern, bad scopes, duplicate capability ids, a tool in two capabilities, or an auth field that
+collides with a setting.
+
+| Field | Meaning |
+|---|---|
+| `id`, `version`, `name`, `description`, `category` | Identity. `id` matches `^[a-z0-9][a-z0-9-]{0,63}$`. |
+| `icon?`, `publisher?`, `homepage?`, `docsUrl?` | Display metadata. `homepage` and `docsUrl` must be http(s) URLs. They never affect activation. |
+| `source` | `'builtin'`, `'curated'` or `'custom'`. |
+| `scopes` | `'workspace'`, `'agent'`, or `'user'` (reserved). |
+| `auth` | See below. |
+| `settings?` | A zod object for non-secret and secret settings. Use `ehMeta` for form hints and `secret: true`. |
+| `capabilities` | `{ id, title, description, kind: 'read' \| 'write' \| 'destructive' \| 'external', tools: string[], defaultMode: 'allow' \| 'ask' \| 'off' }`. |
+| `instructions?` | A static instruction block, added when a capability is on. |
+| `scopeDefaults?` | Per scope: `label?`, `defaultEnabled?`, `defaultModes?`. |
+| `instances?` | `'prefix'` (default) or `'single'`: what to do when an agent has several connections. |
+| `toolPrefix?` | `'multiple'` (default), `'always'` or `'never'`: when tool names get the `<slug>_` prefix. |
+| `activate?(ctx)` | Contribute for one connection. Returns a plugin, a tool source, an `McpSourceSpec`, an array of them, or nothing. |
+| `combine?(ctxs)` | One contribution for all connections of the connector (merged roots). |
+| `test?(ctx)` | Connection test. Returns `{ ok, message?, accountLabel?, capabilities? }`. Also run at the end of the connect flow. |
+| `choose?(ctx)` | A selection the person makes while connecting (selected repositories). |
+| `flow?` | Replace the default flow steps, or a function that edits them. |
+
+`auth` is one of:
+
+| `type` | Fields |
+|---|---|
+| `none` | none |
+| `apiKey` | `fields`: a zod object merged into the settings form. |
+| `oauth2` | `client?`, `authorizationUrl?`, `tokenUrl?`, `scopes`, `pkce: true`, `dcr?: 'auto' \| 'never'`, `resource?`, `discovery?: 'mcp'`, `serverUrl?`, `when?(settings)`, `clientAuth?`. `when(settings) === false` skips the authorization step. |
+| `deviceCode` | `client?`, `deviceAuthorizationUrl`, `tokenUrl`, `scopes`, `when?`. |
+
+`activate(ctx)` receives `connection` (`id`, `label`, `scope`, `accountLabel`, `getAccessToken()`),
+validated `settings` (secrets included: never log them), `choices`, `agent`, `modes` (every
+capability), `capabilities` and `tools` (not `off`), `toolModes`, `toolPrefix`, `slug` and `fetch`.
+
+Capabilities discovered at connect time (`test` returns `capabilities`) are stored on the connection
+and replace the definition's ones ([`capabilitiesOf`](/api/eharness-connectors/functions/capabilitiesof/)).
+
+Helpers: [`connectorSchema(def)`](/api/eharness-connectors/functions/connectorschema/) is the merged
+settings schema. [`describeConnector(def)`](/api/eharness-connectors/functions/describeconnector/)
+is what a UI shows (no functions, includes the settings form).
+[`publicConnection(record)`](/api/eharness-connectors/functions/publicconnection/) redacts secrets.
+
+### Setup flows
+
+A flow is a list of steps run by a pure engine. The default steps are derived from the definition
+and skipped when they do not apply: `settings`, `authorize` (OAuth) or `device`, `choose`, `test`.
+
+| Function | Meaning |
+|---|---|
+| [`startFlow(params, deps)`](/api/eharness-connectors/functions/startflow/) | Starts a flow. `params`: `definition`, `scope`, `scopeId?`, `label?`, `connection?` (reconnect), `defaultEnabled?`, `principal?`. |
+| [`advanceFlow(state, input, deps)`](/api/eharness-connectors/functions/advanceflow/) | Applies `{ viewId, action, data?, principal? }`. Actions: `submit`, `poll`, `back`, `cancel`, `retry`, `resend`. |
+| [`completeOAuth(callback, flowStore, deps)`](/api/eharness-connectors/functions/completeoauth/) | Finishes an OAuth flow from the callback. The `state` is single use. |
+| [`flowCompletion(state, deps)`](/api/eharness-connectors/functions/flowcompletion/) | The finished flow's settings and credentials. Contains secrets: save them, never send to a browser. |
+| [`publicFlow(state)`](/api/eharness-connectors/functions/publicflow/) | Browser-safe flow: no sealed scratch, no state hash. |
+| [`defaultFlowSteps(definition?)`](/api/eharness-connectors/functions/defaultflowsteps/) | The default steps, to insert or drop steps. |
+
+Views are a closed vocabulary, each with a `viewId` and a `step`:
+
+| `type` | Shows | Actions |
+|---|---|---|
+| `form` | Fields, current values (a secret is `{ set, hint? }`), errors | `submit` (a secret may be `{ keep: true }`), `back`, `cancel`, `resend` |
+| `oauth` | `authorizeUrl`, `pollIntervalMs`, `expiresAt` | `poll`, `cancel` |
+| `deviceCode` | `userCode`, `verificationUrl`, `expiresAt` | `poll`, `cancel` |
+| `qr` | A `url` for another device to scan (a token that may rotate under the same `viewId`) | `poll`, `cancel`, `back` |
+| `choose` | `options`, `multiple`, `selected`, `min` | `submit` (`{ selected }`), `back`, `cancel` |
+| `confirm` | `message`, labels | `submit`, `back`, `cancel` |
+| `status` | `running` or `success`, `message`, `account?` | none |
+| `error` | `message`, `retryable` | `retry`, `back`, `cancel` |
+
+`advanceFlow` returns `{ ok: true, state }` or `{ ok: false, error, message, state }`, where `error`
+is `'stale-view'`, `'expired'`, `'finished'`, `'invalid-action'` or `'principal-mismatch'`. A `viewId`
+that is not the current view's is `stale-view`, which makes resume and double-submit safe. Validation
+problems become a `form` view with `errors`, never echoed secrets. A thrown step error becomes a
+retryable `error` view with secrets scrubbed. A flow lives 15 minutes by default.
+
+**Principal binding.** Pass an opaque `principal` (a user id or session id) to `startFlow`. Only its
+SHA-256 is stored. A flow with a principal can only be advanced or completed by a caller that
+presents the same value, else `principal-mismatch` (and the OAuth `state` is not consumed). This
+stops a login CSRF where someone attaches an attacker's account.
+
+**Custom steps** (`FlowStepDef`): `id`, `skip?`, `auto?`, `enter?`, `view(ctx)`, `advance(ctx, input)`
+returning `{ next }`, `{ goto }`, `{ stay, errors?, message? }`, `{ pending }` or
+`{ error, retryable? }`. `ctx.scratch` is JSON sealed between requests. A step that finishes a
+non-OAuth login stores the result in `ctx.scratch.credentials`, and the service saves it.
+
+### Enablement and modes
+
+```ts
+type AgentEnablement = Record<connectionId, {
+  enabled?: 'inherit' | 'on' | 'off'
+  capabilities?: Record<capabilityId, 'allow' | 'ask' | 'off'>
+  tools?: Record<toolName, 'allow' | 'ask' | 'off'>
+  choices?: Record<string, unknown>
+}>
+```
+
+A connection applies to an agent when it is enabled, `connected` and valid, and: for `agent` scope,
+it is the agent's own (an `off` entry still switches it off); for `workspace` scope, `on`, or
+`inherit` with `defaultEnabled`; for `user` scope, only for its user.
+
+The mode of a tool is: agent tool override, else agent capability mode, else the connection's
+`defaultModes`, else the capability's `defaultMode`
+([`resolveModes`](/api/eharness-connectors/functions/resolvemodes/)). Combined with your own rules,
+the **most restrictive** wins ([`mostRestrictive`](/api/eharness-connectors/functions/mostrestrictive/):
+`off` beats `ask` beats `allow`). [`isConnectionEnabled`](/api/eharness-connectors/functions/isconnectionenabled/)
+answers the first question.
+
+### Activation: `activateConnectors`
+
+[`activateConnectors(options)`](/api/eharness-connectors/functions/activateconnectors/) computes
+what one agent gets.
+
+| Option | Meaning |
+|---|---|
+| `definitions`, `connections` | The definitions and the `ConnectionRecord[]`. |
+| `agent` | `{ id }`. |
+| `enablement?` | This agent's `AgentEnablement`. |
+| `user?` | For `user`-scoped connections (reserved). |
+| `ordering?` | `{ builtin?: string[] }`. Default `DEFAULT_BUILTIN_ORDER`. |
+| `accessToken?` | `(connectionId) => Promise<string>`, normally `createCredentialManager(...).getAccessToken`. |
+| `fetch?` | Passed to `activate`. |
+| `mcp?` | `(spec: McpSourceSpec) => ToolSource`, normally `remoteMcpSource` from `eharness/mcp`. Without it, an MCP contribution gives the warning `mcp-factory-missing`. |
+| `appRules?` | Your own rules, merged most-restrictive-wins. |
+| `allowRulesForBuiltin?` | Emit `allow` rules for built-in connectors too. Default `false`. |
+
+It returns `{ plugins, mcpSources, rules: { allow, ask, deny, pinnedAsk, toolKinds }, instructions, toolNameMap, connections, warnings }`.
+
+- **Stable order.** Built-in connectors first in `DEFAULT_BUILTIN_ORDER` (`files`, `memory`, `planning`, `web`, `ask`, `team`), then connectors by id, then connections by id. The same order applies to `plugins`, `mcpSources` and `instructions`, so unchanged connectors keep the prompt-cache prefix.
+- **Several connections.** Each is activated with the tool prefix `<slug>_`. A connection that stores `slug` keeps it, so a rename never renames its tools. `instances: 'single'` keeps the first and warns `duplicate-instance`. `combine` merges them. `toolNameMap` maps each final tool name to `{ connectorId, connectionIds, capabilityId, tool }`.
+- **Rules.** `off` becomes deny. `ask` becomes ask, and is **pinned** (`alwaysAsk`) for write and destructive capabilities of non-built-in connectors, so bypass mode cannot skip it. `allow` becomes allow for non-built-in connectors only. See [`compileConnectorRules`](/api/eharness-connectors/functions/compileconnectorrules/) and [`mergeConnectorRules`](/api/eharness-connectors/functions/mergeconnectorrules/).
+- **Never throws for one bad connection.** Problems go to `warnings`: `unknown-definition`, `connection-unavailable`, `invalid-settings`, `duplicate-instance`, `activate-failed`, `mcp-factory-missing`. A connection is left out only when it is `needs-auth` or `disabled`. An `error` status stays active, so one failed health probe never removes an agent's tools.
+
+```ts
+const out = await connectors.activate({ agent: { id: agentId }, mcp: remoteMcpSource, appRules: base })
+const agent = defineHarnessAgent({
+  model,
+  contextWindow: 200_000,
+  instructions: [BASE_INSTRUCTIONS, ...out.instructions],
+  plugins: out.plugins,
+  tools: out.mcpSources,
+})
+const engine = createPermissionEngine({
+  roots,
+  rules: out.rules,
+  toolKinds: { ...myToolKinds, ...out.rules.toolKinds }, // pinned asks
+})
+```
+
+### The connector service
+
+[`createConnectorService(options)`](/api/eharness-connectors/functions/createconnectorservice/) is
+what your routes call. Every return value is browser-safe: redacted connections, flows without
+scratch, no tokens.
+
+| Option | Meaning |
+|---|---|
+| `definitions`, `connections`, `credentials`, `enablement`, `flows`, `vault` | Definitions, the four stores and a `SecretVault`. |
+| `fetch?` | Your network policy. Give it private-network blocking for connector `test` calls. |
+| `redirectUri?` | The OAuth callback URL (or one per connector). |
+| `clientConfig?` | `(definitionId, { flowId, scope, scopeId, reconnect, settings })` returns the OAuth app of the asking flow. |
+| `lock?` | A `RefreshLock` for token refreshes. Use a distributed one with several instances. |
+| `ttlMs?` | Flow lifetime. Default 15 minutes. |
+| `oauth?` | Network policy of OAuth requests: `allowPrivateNetwork`, `isAllowedUrl`, `allowInsecure`, `maxResponseBytes`, `timeoutMs`. |
+| `onError?` | Called when `test` meets an unexpected error. Default `console.warn`. |
+| `now?`, `newId?` | Test seams. |
+
+Methods:
+
+| Method | Meaning |
+|---|---|
+| `catalog()` | `ConnectorDescription[]` for a UI. |
+| `list(query?)`, `get(id)` | Connections as `PublicConnection`. |
+| `startConnect({ definitionId, scope, scopeId?, label?, defaultEnabled?, principal? })` | Start a flow. |
+| `reconnect(connectionId, { principal? })` | Reconnect an existing connection. |
+| `getFlow(flowId)`, `advance(flowId, input)` | Read and advance a flow. `advance` can also answer `not-found`. |
+| `completeOAuth(callback)` | The callback route. |
+| `update(id, patch)` | `label?`, `enabled?`, `defaultEnabled?`, `defaultModes?`, `settings?`. A settings patch keeps absent keys, keeps secrets sent as `''` or `{ keep: true }`, and removes keys set to `null`. Changing an endpoint field drops stored secrets the patch does not resend and deletes the stored OAuth credentials. |
+| `remove(id)` | Removes the connection, its credentials and every agent's entry. |
+| `enablement(agentId)`, `setEnablement(agentId, connectionId, value)` | Per-agent enablement. |
+| `test(id)` | Records status, account and discovered capabilities. A missing or rejected credential answers "Reconnect required."; any other failure answers "Temporarily unavailable (reason)" and leaves the status untouched. |
+| `accessToken(connectionId)` | A fresh OAuth token (server only). |
+| `credentials(connectionId)` | The stored credentials, a copy, session included (server only). For a runtime that holds a chat client open for days. |
+| `markNeedsAuth(connectionId, message?)` | A runtime reports out of band that the credential stopped working. Sets `needs-auth`. |
+| `activate(options)` | `activateConnectors` with the service's own stores. |
+| `sweep()` | Delete expired flows. Returns how many. |
+
+A finished flow saves the connection and credentials, and stays 5 minutes so a polling tab gets
+`finished` with the connection. `defaultEnabled` defaults to the connector's scope default, else
+`false` (agent scope: `true`).
+
+### Stores
+
+| Store | Methods | Memory adapter | From profiles |
+|---|---|---|---|
+| `ConnectionStore` | `list({ scope?, scopeId?, definitionId? })`, `get`, `put`, `delete`, `subscribe?` | `inMemoryConnectionStore` | `connectionStoreFromProfiles(profiles)` |
+| `CredentialStore` | `get`, `put`, `delete` by connection id | `inMemoryCredentialStore({ vault? })` | `credentialStoreFromProfiles(profiles)` |
+| `EnablementStore` | `get`, `set`, `removeConnection`, `removeAgent` | `inMemoryEnablementStore` | none |
+| `FlowStore` | `get`, `put`, `delete`, `findByStateHash`, `deleteExpired` | `inMemoryFlowStore` | none |
+
+A connection is a `ConfigProfile` with `kind: 'connection'` (`CONNECTION_KIND`). Credentials are rows
+of kind `connection-credentials` (`CREDENTIALS_KIND`), kept apart so a refresh never rewrites
+settings. Databases are your adapters; check them with the four `*StoreConformance` suites from
+[`eharness/testing`](/api/eharness-testing/).
+
+Encrypt at rest by wrapping your profile store:
+`sealedProfileStore({ inner, vault, kinds: ['connection', 'connection-credentials'] })` from
+`eharness/providers`.
+
+### OAuth and credentials
+
+OAuth 2.1 with PKCE S256 is mandatory. Discovery follows RFC 9728 and RFC 8414 (then OIDC), dynamic
+client registration RFC 7591, and the device grant RFC 8628. The tokens are bound to the resource
+with RFC 8707. [`discoverMcpAuthorization`](/api/eharness-connectors/functions/discovermcpauthorization/)
+is the one public discovery helper.
+
+[`createCredentialManager({ credentials, connections?, lock?, fetch?, now?, skewMs?, timeoutMs?, oauth? })`](/api/eharness-connectors/functions/createcredentialmanager/)
+hands out `getAccessToken(connectionId)`:
+
+- It refreshes `skewMs` (default 60 s) before expiry, under a per-connection `RefreshLock` (`inMemoryRefreshLock` by default, or pass a distributed lock), re-reading credentials inside the lock.
+- A rejected refresh token (`invalid_grant`) marks the connection `needs-auth` and rejects with `details.reason: 'needs-auth'`.
+- Every OAuth request has an abort signal with a default 15 000 ms limit (`timeoutMs`, error code `oauth-timeout`), so the lock is never held by a silent identity provider.
+
+Network safety of every OAuth fetch: endpoints must be https (`allowInsecure` allows http). Every
+URL fetched must be a public host: loopback, private, link-local and reserved ranges are refused
+(`oauth-url-private`) unless you pass `allowPrivateNetwork: true` for a local dev server, or your own
+`isAllowedUrl`. Redirects are never followed blindly: a same-origin redirect is followed at most 3
+times with each target re-validated, a cross-origin one is refused (`oauth-redirect-refused`).
+Response bodies are capped by `maxResponseBytes` (default 1 MiB).
+
+**Session slot.** `ConnectionCredentials.session` (`{ format, data }`) is an opaque credential for
+connectors that are neither OAuth nor an API key (a chat session, a cookie jar). The library never
+interprets `data`. It is sealed with the other credentials, and in no public shape.
+
+### Built-in connectors
+
+[`builtinConnectors(options)`](/api/eharness-connectors/functions/builtinconnectors/) returns
+definitions only for the factories you pass (the module imports no plugin).
+
+| Connector | Capabilities (tools) | You provide |
+|---|---|---|
+| `files` | Read files (`read_file`, `list_files`, `grep`, `glob`), Edit files (`write_file`, `edit_file`), Delete files (`delete_file`, destructive). With `files.code`: Run Python (`run_python`, default `allow`) and, with `code: { install: true }`, Install packages (`install_packages`, default `ask`). | `files.plugin(input)` returning `filesystem(...)` (and `code(...)` when `run_python` is in `input.tools`). |
+| `memory` | Read memory, Save to memory. Scopes `workspace` (shared) and `agent` (private). | `memory.paths` and `memory.plugin(roots)`. |
+| `planning` | Plan with todos (`todo_write`). | `planning.plugin`. |
+| `web` | Search the web (`web_search`), Read web pages (`web_fetch`). | `web.search` and `web.read` factories. |
+| `ask` | Ask questions (`ask_user_question`). | `ask.plugin`. |
+| `team` | Delegate work (`agent`, `agent_output`, `agent_stop`), Message agents (`send_message`). Off by default. | `team.plugin`. |
+
+`input` is `{ tools, modes, capabilities }`: what is on. `labels` relabels names, descriptions,
+icons and scope labels (translation, rebranding). Built-in capabilities default to `allow` with no
+rule, except package install (`install_packages`), which defaults to `ask`.
+
+[`ensureBuiltinConnections({ store, definitions, agentId? })`](/api/eharness-connectors/functions/ensurebuiltinconnections/)
+creates the workspace connections (`builtin:<id>`) and, for connectors with `scopeDefaults.agent`
+(memory), the agent connection (`builtin:<id>:agent:<agent>`). It is idempotent.
+[`builtinConnectionId`](/api/eharness-connectors/functions/builtinconnectionid/) builds those ids.
+
+### Remote MCP
+
+[`remoteMcpConnector({ id?, name?, description?, icon?, category?, listTools?, instructions?, toolPrefix? })`](/api/eharness-connectors/functions/remotemcpconnector/)
+is a ready connector for any remote MCP server. Settings: `url` (https), `authMode` (`none`,
+`headers` or `oauth`) and `headers` (secret values). With `oauth` the flow uses MCP discovery,
+dynamic client registration and PKCE with the `resource` indicator.
+
+`listTools` (pass `listRemoteMcpTools` from `eharness/mcp`) runs during the connection test. Tools
+are grouped by annotations into `read`, `write` and `destructive`, all default to `ask`, and are
+stored on the connection. Annotations are server-controlled and untrusted: `write` and `destructive`
+are pinned, `read` is not, so a person can switch it to `allow`. Without `listTools` no capabilities
+are discovered and every tool of the server is offered.
+[`capabilitiesFromTools`](/api/eharness-connectors/functions/capabilitiesfromtools/) does the grouping.
+
+## Behaviour and guarantees
+
+- **No secrets in public shapes.** `PublicConnection`, `PublicFlow`, `ActivatedConnectors` and service results never contain tokens, client secrets or sealed scratch. A secret reads `{ set, hint? }`.
+- **Errors are typed.** OAuth helper failures throw `EH_CONFIG_INVALID` with `details.reason: 'oauth-*'` and never put tokens, codes or secrets in messages.
+- **Single-use state.** The OAuth `state` is single use, and the flow is looked up by its hash.
+- **MCP results are untrusted.** `mcpServerSource` frames tool results as untrusted.
+- **Stable activation order** keeps the prompt-cache prefix.
+- **Your `fetch` is the network policy** for connector `test` calls and `activate`.
+
+<Aside type="caution">
+Connector `test` calls and OAuth discovery fetch user-supplied URLs on your server. Keep the default
+private-network refusal, and give your injected `fetch` the same protection.
+</Aside>
+
+## Related
+
+- [Connectors guide](/guides/integrations/connectors/)
+- [Providers and profiles](/guides/integrations/providers-and-profiles/): the config layer connectors build on.
+- [Permissions](/guides/agents/permissions/): where `out.rules` go.
+- [Tools and MCP](/guides/agents/tools-and-mcp/)
+- [API reference: `eharness/connectors`](/api/eharness-connectors/)

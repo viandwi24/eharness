@@ -1,0 +1,198 @@
+---
+title: Errors and stop reasons
+description: HarnessError and every EH_ code, the W_ warnings, stop reasons, provider error text, the observe events and the fixed texts.
+sidebar:
+  order: 8
+---
+
+eharness separates three things. **Errors** (`EH_*`) are for programmer mistakes and API misuse.
+**Warnings** (`W_*`) are non-fatal problems. **Stop reasons** say why a turn ended. Model and tool
+failures during a turn are never thrown: the turn ends with a stop reason and a code, and the tool
+result carries the error text.
+
+```ts
+import { isHarnessError, STOP_REASONS } from 'eharness'
+
+const result = await session.send('Hello').result
+if (result.stop === STOP_REASONS.ERROR) {
+  console.error(result.error?.code, result.error?.message)
+}
+
+try {
+  await session.compact()
+} catch (error) {
+  if (isHarnessError(error, 'EH_SESSION_BUSY')) console.log('try again later')
+}
+```
+
+## `HarnessError`
+
+| Member | Meaning |
+|---|---|
+| `code` | the stable `HarnessErrorCode` |
+| `message` | readable text |
+| `details` | structured data, for example the owners involved in a conflict |
+| `cause` | the original error, when one exists |
+
+`isHarnessError(error, code?)` is a type guard that also works across package copies.
+`HarnessToolError` wraps what a tool threw. It carries `toolName`, `toolCallId` and the mapped
+`text`, and `toString()` returns the same text the UI, storage and model see.
+
+A **run error** is an error reported through the turn stream and `run.result` (`stop: 'error'`,
+`error.code` always set) instead of thrown. Turn operations (`send`, `respond`, `regenerate`,
+`edit`) throw only `EH_SESSION_BUSY` and `EH_SESSION_CLOSED`. `run.result` never rejects.
+
+## Error codes
+
+| Code | When | Meaning |
+|---|---|---|
+| `EH_CONFIG_INVALID` | `defineHarnessAgent`, `definePlugin`, session open, misuse under `strict` | bad names, invalid options, a missing optional peer |
+| `EH_DUPLICATE_TOOL` | boot, session open | two static tools with one name, or a reserved name |
+| `EH_DUPLICATE_SKILL` | boot, session open | two static skills with one name |
+| `EH_DUPLICATE_DATA_PART` | boot | a data part or message kind type collides |
+| `EH_SERVICE_CONFLICT` | boot | two plugins provide one service |
+| `EH_SERVICE_MISSING` | boot, session open, `ctx.services` | a required service has no provider |
+| `EH_PLUGIN_ORDER` | boot | a plugin that requires a service comes before its provider |
+| `EH_SESSION_BUSY` | turn operations (thrown), lock contention (run error) | a turn is running here or in another process |
+| `EH_SESSION_CLOSED` | any session method | the session was closed or evicted. Call `agent.session(id)` again |
+| `EH_LOCK_UNAVAILABLE` | run error, `compact`, `respond` | the lock service failed. Not contention. HTTP 503, retry later |
+| `EH_INVALID_INPUT` | `inject` (thrown), turn operations (run error) | bad input, schema, `options`, `toolsContext`. `details.reason` says which (see below) |
+| `EH_PENDING_RESPONSE` | run error, only with `approval.onNewInput: 'reject'` | approvals or client calls are waiting. Call `respond()` first |
+| `EH_INVALID_MESSAGE` | load with `onInvalidMessage: 'throw'` | a stored message is invalid |
+| `EH_STORAGE` | `ready()`, `messages()`, `inject`, `compact`, run error | an adapter threw. The original is in `cause` |
+| `EH_COMPACTION_FAILED` | `session.compact()` | the summariser failed, or a flush with `onFailure: 'abort'` did not save |
+| `EH_EVENTS_OVERFLOW` | the `session.events()` stream | the reader fell over 1 000 events behind. Subscribe again |
+| `EH_MCP_TIMEOUT` | reported as `W_TOOL_SOURCE_FAILED` | an MCP server did not answer within `timeoutMs` |
+| `EH_PROVIDER_AUTH` | `error.code` of a failed turn | credentials refused, or no key |
+| `EH_PROVIDER` | `error.code` of a failed turn | any other provider failure with an HTTP status |
+| `EH_RUN_FAILED` | `error.code` of a failed turn | nothing more specific is known. The full error is in `ctx.log.error` |
+| `EH_CONTEXT_OVERFLOW` | `error.code` of a failed turn | the guard could not fit the context, or the provider still rejected it after the retry |
+
+`EH_INVALID_INPUT` `details.reason` values include `unknown-id`, `incomplete`, `stale`, `conflict`,
+`beyond-compaction`, `not-found`, `wrong-kind`, `unsupported-modality`, `invalid-result`,
+`client-tools`, `page-context`, `output-schema`, `output-tool-name`, `output-spec` and
+`output-with-steer-or-collect`.
+
+### Notice codes
+
+These codes are stored in an `eh.notice` message and are never thrown: `EH_TURN_INTERRUPTED`,
+`EH_INPUT_BLOCKED`, `EH_TURN_TIMEOUT`, `EH_CONTEXT_THRASH` and `EH_COST_CAP`. The constants are in
+[`eharness/codes`](/modules/codes/). `TurnResult.error` is `{ code, message, details? }` with `code`
+always present.
+
+## Warnings
+
+A warning is `{ code, message, details? }`. It goes to `onWarning`, to the stream as a transient
+`data-eh.warning` part during a turn, and to `session.events()` otherwise. The default handler
+deduplicates per code and key within `warnings.dedupeWindowMs` (60 s). With `strict: true`, the misuse
+warnings `W_TRANSIENT_OVERRIDE`, `W_UNKNOWN_DATA_PART` and `W_WRITE_OUTSIDE_TURN` throw
+`EH_CONFIG_INVALID`. Plugins emit warnings with `ctx.warn()`.
+
+| Area | Codes |
+|---|---|
+| Tools and sources | `W_SHADOWED`, `W_TOOL_SOURCE_FAILED`, `W_INVALID_TOOL_NAME`, `W_MCP_DRIFT`, `W_TOOL_ORDER`, `W_TOOL_OUTPUT_LIMITED`, `W_TOOL_INPUT_REPAIRED`, `W_TOOL_MEDIA_OFFLOAD`, `W_WEB_NO_RESOLVER` |
+| Skills | `W_INVALID_SKILL`, `W_SKILL_SOURCE_FAILED` |
+| Messages and data parts | `W_INVALID_MESSAGE`, `W_REPAIRED_MESSAGE`, `W_UNKNOWN_DATA_PART`, `W_UNKNOWN_STORED_PART`, `W_WRITE_OUTSIDE_TURN`, `W_TRANSIENT_OVERRIDE`, `W_INVARIANT_VIOLATION` |
+| Hooks | `W_HOOK_FAILED`, `W_HOOK_TIMEOUT` |
+| Loop | `W_LOOP_STUCK`, `W_CONTINUE_LIMIT`, `W_OUTPUT_INVALID` |
+| Context and compaction | `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_GUARD_TRIMMING`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_DEFAULT_CONTEXT_WINDOW`, `W_CACHE_BUST` |
+| Budget | `W_BUDGET`, `W_BUDGET_LEDGER_FAILED`, `W_MODEL_UNPRICED` |
+| Sessions and storage | `W_SESSION_OPTIONS_IGNORED`, `W_ABORT_UNSUPPORTED`, `W_INBOX_FAILED`, `W_INBOX_DEAD_LETTER`, `W_STREAM_LOG_FAILED` |
+| Approvals and input | `W_GRANT_IGNORED`, `W_GUARD_UNAVAILABLE`, `W_PAGE_CONTEXT_LIMITED`, `W_PERMISSION_SESSION_RULE_GLOBAL` |
+| General | `W_DEPRECATED` (once per API) |
+
+`WarningCode` is the union type. `isHarnessError` and the code lists come from the same source,
+`src/codes.ts`, and a test checks that every code is documented.
+
+## Stop reasons
+
+Every turn ends with one `StopReason` in `result.stop` and `metadata.eharness.stop`. The loop
+decides in this order, first match wins:
+
+| Order | Condition | Stop |
+|---|---|---|
+| 1 | stream error or `finishReason: 'error'` | `'error'` |
+| 2 | `finishReason` `'length'` or `'content-filter'` | the same |
+| 3 | `finishReason` `'stop'` or `'other'`, or the output tool succeeded | `'complete'` |
+| 4 | a call waits for approval, a client answer or an external result | `'tool-pending'` |
+| 5 | a `step.end` hook returned `{ stop }` | `plugin:<plugin>:<reason>` |
+| 6 | the step budget is used | `'max-steps'` |
+| 7 | output tokens or a USD budget exceeded | `'cost-cap'` |
+
+Outside a step: `'aborted'`, `'timeout'`, `'blocked'`, `'interrupted'`, `'stuck'`,
+`'context-thrash'` and `'output-invalid'`. The full table is in [`eharness/codes`](/modules/codes/).
+Waiting input wins over `'complete'`, but only while the step and token budgets allow it, so queued
+input can never push a turn past its limits.
+
+## Provider error text
+
+The core maps provider errors to a user-safe message (an internal helper, not exported). It never includes headers, keys, request bodies
+or stack traces.
+
+| Case | Code | Text |
+|---|---|---|
+| gateway auth, a missing key, provider 401 or 403 | `EH_PROVIDER_AUTH` | names the fix, for example `AI_GATEWAY_API_KEY` |
+| 400, 401, 402, 403, 404, 422 | `EH_PROVIDER` | `Provider rejected the request: ...` |
+| 429 | `EH_PROVIDER` | `Rate limited: ...` |
+| 5xx | `EH_PROVIDER` | `Provider unavailable: ...` |
+| anything else | `EH_RUN_FAILED` | `Unexpected error (see server logs)` |
+
+It follows `.cause` chains and AI SDK retry errors. The provider's own message is included only for
+AI SDK API errors, with URLs and key-like tokens redacted and capped at 300 characters.
+
+## `observe`
+
+`observe(event)` is the one hook for metrics, traces and logs. It runs synchronously, must be cheap,
+and a throwing handler is swallowed. Without it, nothing is measured.
+
+```ts
+const agent = defineHarnessAgent({
+  model,
+  observe: (event) => {
+    if (event.type === 'span') metrics.histogram(event.name, event.durationMs, { ok: event.ok })
+    else metrics.count(event.name)
+  },
+})
+```
+
+| Event | Kind | Measures |
+|---|---|---|
+| `lock.wait` | span | waiting for the session lock |
+| `turn.prepare` | span | one `turn.prepare` hook |
+| `compaction` | span | one compaction run |
+| `state.write` | span | one state write |
+| `message.write` | span | one `MessageAdapter.save` |
+| `model.call` | span | one step's model call including streaming |
+| `tool.execute` | span | one tool execution including `tool.after` and limits |
+| `hook.failed`, `hook.timeout` | count | a hook threw or did not settle |
+| `events.overflow` | count | an events reader was dropped |
+| `state.conflict` | count | a compare-and-set write lost to another writer |
+| `tool-source.backoff` | count | a tool source was skipped during its failure backoff |
+| `warning` | count | every warning, before deduplication |
+
+Each event carries the scope fields that apply: `sessionId`, `turnId`, `step`, `tool`, `hook`,
+`owner`, `source`, `code`. Counters report every occurrence even when the warning text is deduplicated.
+
+## Fixed texts
+
+Texts that land in stored messages or tool results are exported constants, so a UI can recognise
+them. Changing one is a minor change.
+
+| Constant | Used for |
+|---|---|
+| `INTERRUPTED_TURN`, `INTERRUPTED_CRASH`, `INTERRUPTED_UNKNOWN` | tool calls that never got a result. All start with `Interrupted:` |
+| `DENIED_NEW_INPUT`, `NOT_EXECUTED_NEW_INPUT`, `WAIT_CANCELLED_NEW_INPUT` | new input arrived while something was pending |
+| `WAIT_TIMED_OUT`, `CLIENT_TOOL_TIMED_OUT` | default results of expired waits |
+| `FLUSH_APPROVAL_DENIED` | approvals during a memory flush |
+| `FILE_UNAVAILABLE` | a file of an earlier turn that can no longer be downloaded |
+| `TOOL_OUTPUT_TRUNCATED`, `TOOL_OUTPUT_PRUNED` | output limits and prune placeholder |
+| `FINAL_ANSWER_RECORDED` | the structured output tool result |
+
+Instruction wording (progress nudges, wrap-up, output instructions, page context preamble) is
+internal and may change in any release.
+
+## Related
+
+- [`eharness/codes`](/modules/codes/)
+- [Debugging and activity logs](/guides/production/debugging-and-activity-logs/), [Observability](/guides/production/observability/)
+- API: [`HarnessError`](/api/eharness/classes/harnesserror/), [`isHarnessError`](/api/eharness/functions/isharnesserror/), [`HarnessWarning`](/api/eharness/interfaces/harnesswarning/)

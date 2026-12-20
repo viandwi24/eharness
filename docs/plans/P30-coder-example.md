@@ -52,7 +52,7 @@ comes from five things around the loop, not from orchestration:
 | Single tool loop | the agent | done: manual step loop, one `streamText` per step (ADR-0002) |
 | Todo list, reminded every step | decompose and stay on task | done: `eharness/todos` |
 | Plan mode | read-only exploration until the user approves a plan | composable: `turn.prepare` / `step.prepare` `activeTools` + an approval-gated `exit_plan_mode` tool |
-| Subagents with a fresh context | keep noisy work out of the parent; only a final report returns | pattern in `docs/guides/subagents.md`; no helper yet |
+| Subagents with a fresh context | keep noisy work out of the parent; only a final report returns | pattern in `https://viandwi24.github.io/eharness/guides/agents/subagents/`; no helper yet |
 | Compaction + project memory file | long sessions keep working | done: compaction, prune, evict; project file loading is app code |
 
 **Partial edits.** The edit tool takes `old_string` / `new_string`; `old_string` must match
@@ -673,7 +673,7 @@ at the end.
 - [x] `bun run compile` single binary: a plain `bun build --compile` failed (`ink` imports the
       uninstalled `react-devtools-core`); `scripts/compile.ts` stubs it. Smoke-run: `--version` and
       `--help` work from the compiled binary
-- [x] Docs: guide page `docs/guides/coding-agent.md` (linked from `docs/guides/README.md` and the
+- [x] Docs: guide page `https://viandwi24.github.io/eharness/guides/integrations/coding-agent/` (linked from `docs/guides/README.md` and the
       coder README); Windows stated as unsupported (use WSL2) in the README safety model
 
 ### Audit follow-ups (quick wins)

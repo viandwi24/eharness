@@ -1,0 +1,226 @@
+---
+title: eharness/permissions
+description: Rule-based tool permissions with modes, plan mode, shell command analysis, protected paths and an auto mode that asks a classifier model.
+sidebar:
+  order: 30
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/permissions` decides every tool call: approve it, ask a person, or deny it with a reason the model reads. You write rules such as `Bash(git status *)` and `Edit(src/**)`, pick a mode, and the engine does the rest, including parsing shell commands. It is policy only. It never asks anyone itself: asking is the core's `tool-pending` and `respond()` flow, so the same engine works in a CLI, an autonomous server and a split web and server app. Every symbol is experimental.
+
+```ts
+import { createPermissionEngine, permissions } from 'eharness/permissions'
+```
+
+The module is runtime neutral. Resolving symlinks and looking inside directories need helpers from the Node-only [`eharness/filesystem/node`](/api/eharness-filesystem-node/) (`nodeRealpath`, `nodeContainsProtected`), which you pass in as options.
+
+## Minimal example
+
+```ts title="permissions.ts" sample="modules-permissions.ts"
+import { defineHarnessAgent } from 'eharness'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+import {
+  createPermissionEngine,
+  modeCycleFor,
+  modelClassifier,
+  permissions,
+} from 'eharness/permissions'
+
+const engine = createPermissionEngine({
+  roots: () => [{ virtual: '/', real: '/work/proj' }],
+  home: '/home/me',
+  mode: 'default',
+  rules: {
+    allow: ['Bash(bun test *)', 'Edit(src/**)', 'WebFetch(domain:docs.example.com)'],
+    deny: ['Read(~/.ssh/**)', 'Bash(rm -rf *)'],
+  },
+  protectedPaths: ['.git'], // writes here always ask, in every mode
+  classifier: modelClassifier({ model: 'openai/gpt-5-mini' }), // enables `auto` mode
+  modeCycle: modeCycleFor({ auto: true }),
+  persist: async (rules, change) => {
+    console.log('store these rules', change.op, change.rule, rules.allow.length)
+  },
+})
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [filesystem({ fs: inMemoryFs() }), permissions({ engine })],
+})
+
+// The user presses a key: default -> acceptEdits -> plan -> auto -> default
+engine.cycleMode()
+
+// "Don't ask again": offer a rule for a call, then remember it for the project.
+const rule = engine.suggestRule({ toolName: 'bash', input: { command: 'git status -s' } })
+if (rule !== undefined) await engine.allow(rule)
+
+// A decision without running anything.
+console.log(engine.decide({ toolName: 'edit_file', input: { path: '/src/a.ts' } }))
+```
+
+## Features
+
+### Modes
+
+`PermissionMode` is one of the values of `PERMISSION_MODES`.
+
+| Mode | Meaning |
+|---|---|
+| `default` | Reads are free. Writes, shell commands and unknown tools ask. |
+| `acceptEdits` | File edits are free. `mkdir`, `touch`, `mv` and `cp` inside writable roots are free. |
+| `plan` | Read-only. No writes, and no shell except read-only commands. Ends through the plan-exit tool. |
+| `dontAsk` | Never asks. Every would-be ask is a denial (`DONT_ASK_REASON`). The autonomous allow-list mode. |
+| `bypassPermissions` | Everything is approved except deny rules, protected paths and "a deny rule could match". |
+| `auto` | Like `acceptEdits`, but what no rule settles goes to a classifier model. Needs `classifier`. |
+
+Switch with `engine.setMode(mode)`, or `engine.cycleMode()` over `modeCycle`. The default cycle is `DEFAULT_MODE_CYCLE` (`default`, `acceptEdits`, `plan`). `modeCycleFor({ bypass?, auto? })` slots the optional modes in after `plan`. `dontAsk` is never in a cycle. `engine.subscribe(listener)` reports mode changes.
+
+### Rules
+
+A rule is `Tool` or `Tool(specifier)`. The tool part is an alias or a tool name, including `mcp__server__tool`. A rule without a specifier covers the whole tool.
+
+| Rule | Matches |
+|---|---|
+| `Bash(bun test *)` | Shell commands. `*` is any text. A trailing ` *` also matches the bare command. |
+| `Read(.env*)`, `Edit(src/**)` | The path of a read or write tool, and the paths a shell command reads or redirects to. Gitignore-style patterns. |
+| `WebFetch(domain:example.com)` | The host of the URL. `domain:*.example.com` matches subdomains. |
+| `Agent(name)` | The `subagent_type` of an agent tool. |
+| `mcp__srv__tool` | That tool, any input. |
+
+Path patterns: `//abs/path` is absolute, `~/x` is under `home`, `/x`, `./x` and `a/b` are anchored at the project root, and a pattern without a slash (`.env*`) matches at any depth in every root.
+
+Default aliases: `Read` is every tool of kind `read`, `Edit` and `Write` are kind `write`, `Bash` is `shell`, `WebFetch` is `fetch`, `WebSearch` is `search`, `Agent` is `agent`. Add your own with the `aliases` option, for example `{ Docs: ['kind:read', 'my_tool'] }`.
+
+Precedence, first hit wins: deny rules, the plan gate, protected paths, ask rules, allow rules, built-in ask rules, then the mode default. An allow rule for `Bash` is strict: it must match every subcommand and never matches a complex command. Deny and ask rules match when any subcommand matches.
+
+Managing rules at runtime:
+
+| Method | What it does |
+|---|---|
+| `allow(rule, scope?, target?)` | Add an allow rule. |
+| `addRule(kind, rule, scope?, target?)` | Add an `allow`, `ask` or `deny` rule. |
+| `removeRule(kind, rule, target?)` | Remove a rule. Resolves to whether it existed. |
+| `rules(target?)` | A copy of the rules. |
+| `suggestRule(call)` | A rule to offer for "don't ask again", such as `Bash(git status *)`. |
+
+`scope` is `'project'` (default, calls `persist`) or `'session'` (memory only). Pass `{ session: ctx.session.id }` as `target` so a session rule applies to that session only. A session rule without an id is engine-wide and warns `W_PERMISSION_SESSION_RULE_GLOBAL`. The library stores nothing itself: `persist(rules, change)` is yours to write to a file or database.
+
+### Tool kinds
+
+The engine knows kinds, not tool names. `DEFAULT_TOOL_KINDS` maps eharness's own tools. Pass `toolKinds` to add or override.
+
+| Kind | Default behaviour |
+|---|---|
+| `read` | Approved, path must be inside a root. |
+| `write` | Asks (approved in `acceptEdits`). A read-only root denies. |
+| `shell` | Analysed, see below. |
+| `fetch`, `search` | Ask. |
+| `agent`, `safe`, `ask` | Approved. |
+| `plan-exit` | Asks in plan mode, denied elsewhere. |
+| `other` | Asks. Denied in plan mode. MCP and custom tools land here. |
+
+A `ToolKindSpec` has `kind` plus `pathField`, `defaultPath`, `commandField`, `urlField`, `nameField`, `listing` and `alwaysAsk`. With `alwaysAsk: true` every call asks in every mode, bypass included, and no allow rule approves it. Use it for payments or deploys. Memory tools are `safe` by default.
+
+### Roots
+
+`roots: () => PermissionRoot[]` is read on every decision. A `PermissionRoot` has `virtual` (the prefix the file tools use), `real` (the POSIX path rules and shell commands use), `readonly` (writes are denied) and `workingDir` (shell commands may read here without asking, default `true`).
+
+### Shell command analysis
+
+Everything here is text analysis. Nothing runs a command. When in doubt, the engine asks.
+
+- A tokenizer reads words, quotes, operators, redirects and comments. Wrappers such as `time`, `nohup` and `timeout` are stripped.
+- Complex commands (`$(...)`, backticks, subshells, heredocs, control flow) are never approved by an allow rule or a grammar.
+- Deny and ask rules also see through `sudo`, `env`, `/bin/rm`, `git -C`, and `sh -c` or `eval` payloads.
+- `isReadOnlyCommand(command, filter?)` auto-approves lines made of read-only commands (`ls`, `cat`, `grep`, `rg`, `find`, `git status`, and more) whose arguments pass an allow-list grammar. Restrict the list with `readOnlyCommands: ['ls', 'git']`, or disable it with `[]`.
+- Path containment: a read-only command's paths must stay inside a working directory. `Read` deny and ask rules are matched against them.
+
+### Protected paths
+
+`protectedPaths` are gitignore patterns relative to each root (default `DEFAULT_PROTECTED_PATHS`, which is `['.git']`). A write or redirect to a match asks in every mode, bypass included, and an allow rule never unprotects it. Matching is case-insensitive and Unicode-normalized, so `.GIT/hooks/x` is caught. The built-in ask rules `Read(.env*)` and `Read(**/.env*)` are set by `builtinAsk`.
+
+### Symlinks and recursive reads
+
+| Option | Use it for |
+|---|---|
+| `realpath` | Resolve symlinks, so a committed `g -> .git` keeps its protection. Use `nodeRealpath`. |
+| `containsProtected` | Look inside directories that `grep -r`, `rg`, `find -exec`, `cp -r` or `tar` read. Use `nodeContainsProtected`. It must fail closed. |
+
+Without them, matching is lexical.
+
+### Plan mode
+
+In plan mode every `write` and `other` tool is hidden and denied (`PLAN_MODE_REASON`). The plugin registers an `exit_plan_mode` tool (input `{ plan }`, risk `external`). It asks, and when the person approves, the engine switches to `leavePlanMode()`. `setPlanExitMode('acceptEdits' | 'default')` records the mode the person chose when approving the plan. `modeBeforePlan()` and `planExitMode()` read the bookkeeping.
+
+### Auto mode
+
+`auto` lets a classifier judge what rules and read-only checks cannot settle, so people are not asked for every shell command. It needs `classifier` in the engine options. Without it, `setMode('auto')` throws `EH_CONFIG_INVALID`. `engine.autoAvailable` tells UIs whether it is on.
+
+Order in `auto`: deny rules, then protected paths and `alwaysAsk` tools ask a person, then ask rules, then narrow allow rules approve. Broad allow rules that approve arbitrary code (bare `Bash`, `Bash(python*)`) are ignored in `auto`. Then the mode default approves reads, writes in writable roots and read-only commands. Everything else is classified.
+
+`modelClassifier(options)` builds an `AutoClassifier` from a model:
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `model` | `LanguageModel` | required | The judge: a cheap, fast model. |
+| `instructions` | `string` | built-in rules | Replaces the rules prompt. |
+| `environment` | `string` | none | What is trusted here (repositories, hosts, buckets). |
+| `maxContext` | `{ maxEntries?, maxChars? }` | `20`, `12000` | Transcript limits. |
+| `maxCallChars` | `number` | `8000` | Longest action input judged. Longer asks a person. |
+| `timeoutMs` | `number` | `20000` | Judge timeout. |
+| `maxRetries` | `number` | `1` | AI SDK retries. |
+| `maxOutputTokens` | `number` | `1024` | Output cap of the judge call. |
+| `temperature` | `number` | `0` | Sampling temperature. |
+| `cache` | `false \| { maxEntries?, ttlMs? }` | `false` | Verdict cache. Off, because a cached allow ignores a boundary stated later. |
+| `onModelCall` | `(record) => void` | none | One record per classifier call, for activity logs. |
+
+You can also write a classifier yourself: `(action, ctx) => { decision: 'allow' | 'block' | 'ask', reason? }`. A block reaches the model as the tool result, so it can pick another way. `ask` hands the action to a person.
+
+Safety rules of auto mode:
+
+- Fail closed. A classifier that throws blocks the action. One that could not run (`ClassifierUnavailableError`) denies it without counting as a block.
+- 3 blocks in a row, or 20 in total, pause auto mode. While paused, would-be classifications ask a person (`AUTO_PAUSED_REASON`).
+- A person's approval, `noteApproval()` or `resumeAuto()` resumes it.
+- The verdict is remembered per tool call id, so it runs and counts once.
+
+`engine.autoState()` returns `{ paused, consecutive, total }`. `engine.subscribeAuto(listener)` reports `blocked`, `unavailable`, `paused` and `resumed` events.
+
+<Aside type="note">
+`guard()` is deprecated in favour of this mode. When both judge with the same model and limits, one model call serves both. List `permissions` before `guard`.
+</Aside>
+
+### The plugin
+
+`permissions(options)` wires the engine onto the core hooks.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `engine` | `PermissionEngine` | required | The engine. |
+| `mode` | `PermissionMode \| (ctx) => PermissionMode \| undefined` | engine mode | Mode of this plugin instance. A fixed mode (a read-only subagent in `plan`) registers no plan-exit tool. A function is evaluated at every decision and must be deterministic. |
+| `allowedTools` | `string[]` | none | Only these tools (names or aliases) are offered to the model. |
+| `disallowedTools` | `string[]` | none | These tools are never offered. |
+| `planExitTool` | `boolean \| { name?, description? }` | `true` | The plan-exit tool. |
+| `filterOutputs` | `boolean` | `true` | Hide paths a `Read` rule blocks from `grep`, `list_files` and `glob` output. |
+| `onDecision` | `(decision) => void` | none | An audit log of every automatic decision and every answer. |
+| `onPlanExit` | `(mode, ctx) => void` | none | The mode to continue in after a plan was approved. Store it if the mode lives elsewhere. |
+
+### Deciding without the plugin
+
+`engine.decide(call, mode?, session?)` is deterministic and free of side effects. `engine.decideAsync(call, options?)` adds the auto classifier. Both return a `PermissionDecision`: `approved`, `user-approval` or `denied`, with the matching `rule`, a `reason` and an `auto` tag. `matchRule(rule, call, options)` tests one rule string against a call without an engine. `parseRule` and `domainSpecifierMatches` are the building blocks. `engine.inactiveTools(...)`, `readBlocked(path)`, `kindOf(tool)`, `toolsOfKind(kind)` and `grantScope(call)` support UIs and the plugin.
+
+## Behaviour and guarantees
+
+- `decide` is deterministic. The core calls `tool.approve` again for approved calls, so an answer must never change between calls.
+- The plugin combines with other hooks and grants by most restrictive wins.
+- Invalid initial rules throw `EH_CONFIG_INVALID`, because an inert deny rule would be a hole.
+- A session grant of a shell tool (`remember: 'session'`) is scoped to the command prefix: approving `git commit -m a` covers later `git commit ...`, not `curl`. Wrappers, interpreters, complex commands, redirects and protected paths are never remembered.
+- Deny rules are best-effort filters on the parsed command, not a boundary. They do not see `busybox rm`, renamed binaries or scripts. Pair them with modes, approval and an OS sandbox ([`eharness/shell`](/modules/shell/)).
+- Autonomous servers should use `dontAsk` with a fixed allow-list: the turn never goes `tool-pending`, and denials teach the model.
+
+## Related
+
+- Guides: [Permissions](/guides/agents/permissions/), [Approvals and interaction](/guides/agents/approvals-and-interaction/), [LLM judge](/guides/agents/llm-judge/)
+- API reference: [`eharness/permissions`](/api/eharness-permissions/), [`createPermissionEngine()`](/api/eharness-permissions/functions/createpermissionengine/), [`permissions()`](/api/eharness-permissions/functions/permissions/), [`modelClassifier()`](/api/eharness-permissions/functions/modelclassifier/)

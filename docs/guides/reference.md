@@ -9,42 +9,42 @@ specs in [`../specs`](../specs) are the full contracts.
 |---|---|---|
 | `model` | required | AI Gateway string or AI SDK `LanguageModel` |
 | `id` | `'agent'` | used in logs and telemetry |
-| `contextWindow` | from `models`, else 128 000 (`W_DEFAULT_CONTEXT_WINDOW`) | number or `(model) => number \| undefined` — [compaction](compaction.md) |
-| `models` | none | `ModelCatalog`: record keyed by model id, or function — [models and cost](models-and-cost.md) |
-| `budget` | none | `{ maxTurnUsd?, maxSessionUsd?, warnAt? = 0.8, ledger? }` → `'cost-cap'` — [models and cost](models-and-cost.md#budgets); `ledger: { adapter, scopes, estimate?, reservationTtlMs?, onError? = 'stop' }` — [budgets across sessions](models-and-cost.md#budgets-across-sessions) |
-| `instructions` | none | string, `{ text, id? }`, function, or `{ text: fn, refresh: 'session' \| 'turn' }` — [tools and MCP](tools-and-mcp.md#instructions) |
+| `contextWindow` | from `models`, else 128 000 (`W_DEFAULT_CONTEXT_WINDOW`) | number or `(model) => number \| undefined` — [compaction](https://viandwi24.github.io/eharness/guides/agents/compaction/) |
+| `models` | none | `ModelCatalog`: record keyed by model id, or function — [models and cost](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/) |
+| `budget` | none | `{ maxTurnUsd?, maxSessionUsd?, warnAt? = 0.8, ledger? }` → `'cost-cap'` — [models and cost](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/); `ledger: { adapter, scopes, estimate?, reservationTtlMs?, onError? = 'stop' }` — [budgets across sessions](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/) |
+| `instructions` | none | string, `{ text, id? }`, function, or `{ text: fn, refresh: 'session' \| 'turn' }` — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
 | `tools` | none | record of `Tool` / `(ctx) => Tool`, a `ToolSource`, or an array of both |
-| `skills` | none | `defineSkill(…)` / `defineSkillSource(…)` — [skills](skills.md) |
+| `skills` | none | `defineSkill(…)` / `defineSkillSource(…)` — [skills](https://viandwi24.github.io/eharness/guides/agents/skills/) |
 | `mcp` | none | `mcpServerSource(…)` sources (same as putting them into `tools`) |
-| `dataParts`, `messageKinds` | none | app parts `data-<key>` and kinds — [rendering data parts](rendering-data-parts.md) |
-| `plugins` | `[]` | `definePlugin(…)` values, in order — [writing a plugin](writing-a-plugin.md) |
-| `storage` | memory adapters, no inbox, no stream log | `{ messages?: MessageAdapter; state?: StateAdapter; inbox?: InboxAdapter; streams?: StreamLogAdapter }`: [storage adapters](writing-a-storage-adapter.md), [several instances](multi-instance.md) |
+| `dataParts`, `messageKinds` | none | app parts `data-<key>` and kinds — [rendering data parts](https://viandwi24.github.io/eharness/guides/integrations/rendering-data-parts/) |
+| `plugins` | `[]` | `definePlugin(…)` values, in order — [writing a plugin](https://viandwi24.github.io/eharness/guides/agents/writing-a-plugin/) |
+| `storage` | memory adapters, no inbox, no stream log | `{ messages?: MessageAdapter; state?: StateAdapter; inbox?: InboxAdapter; streams?: StreamLogAdapter }`: [storage adapters](https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/), [several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/) |
 | `streams` | `{ flushMs: 100, batchSize: 64, retentionMs: 600_000, pollMs: 500 }` | stream log behaviour (needs `storage.streams`): chunks wait at most `flushMs` / `batchSize` for an append, `retentionMs` is passed to `expire` after the turn closed, `pollMs` is how often `attachRemote` reads when the adapter has no `subscribe` (spec 04 §6.2) |
-| `inbox` | `{ pollMs: 2_000, claimTtlMs: recovery.staleMs, collect: { quietMs: 1_500, maxWaitMs: 10_000, maxItems: 20 } }` | durable inbox drain (`pollMs: 0` = notifications only) and the `collect` debounce (also without an inbox) — [several instances](multi-instance.md) |
-| `inbox.retry` | off (unlimited redelivery) | `{ maxAttempts?, backoff?: { type?: 'fixed' \| 'exponential' = 'exponential', delayMs? = 1_000, maxDelayMs? = 60_000, jitter? = true }, nonRetryable? = EH_INVALID_INPUT }`: attempts are counted at claim; an item past `maxAttempts` or failing non-retryably is dead-lettered — [poison items](multi-instance.md#poison-items) |
+| `inbox` | `{ pollMs: 2_000, claimTtlMs: recovery.staleMs, collect: { quietMs: 1_500, maxWaitMs: 10_000, maxItems: 20 } }` | durable inbox drain (`pollMs: 0` = notifications only) and the `collect` debounce (also without an inbox) — [several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/) |
+| `inbox.retry` | off (unlimited redelivery) | `{ maxAttempts?, backoff?: { type?: 'fixed' \| 'exponential' = 'exponential', delayMs? = 1_000, maxDelayMs? = 60_000, jitter? = true }, nonRetryable? = EH_INVALID_INPUT }`: attempts are counted at claim; an item past `maxAttempts` or failing non-retryably is dead-lettered — [poison items](https://viandwi24.github.io/eharness/guides/production/multi-instance/) |
 | `inbox.onDeadLetter` | none | `(item: DeadInboxItem) => void \| Promise<void>`, called after the adapter stored the dead item; a throw is `W_HOOK_FAILED` |
-| `toolOrder` | default order | final tool names that go first, in that order; unknown names warn once per session (`W_TOOL_ORDER`); keep it stable (prompt cache) — [tools and MCP](tools-and-mcp.md) |
-| `deferTools` | none | tool names (app, plugin or source tools) hidden until the model finds them with `tool_search`; the turn reminder lists them by name — [tools and MCP](tools-and-mcp.md) |
-| `compaction` | `{ summarizeAt: 0.75, keepLast: 4, maxSummaryTokens: 4_000 }` | or `false` — [compaction](compaction.md) |
-| `compaction.prune` | off | `{}` = `{ keepTurns: 2, minChars: 2_000 }`; `exclude`, `replaceWith` — view-only pruning of old tool outputs ([compaction](compaction.md#pruning-old-tool-outputs)) |
-| `compaction.thrash` | `{ withinSteps: 2 }` | or `false` — stop `'context-thrash'` when a second compaction within the window cannot get below `summarizeAt` ([compaction](compaction.md#when-a-turn-thrashes)) |
+| `toolOrder` | default order | final tool names that go first, in that order; unknown names warn once per session (`W_TOOL_ORDER`); keep it stable (prompt cache) — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
+| `deferTools` | none | tool names (app, plugin or source tools) hidden until the model finds them with `tool_search`; the turn reminder lists them by name — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
+| `compaction` | `{ summarizeAt: 0.75, keepLast: 4, maxSummaryTokens: 4_000 }` | or `false` — [compaction](https://viandwi24.github.io/eharness/guides/agents/compaction/) |
+| `compaction.prune` | off | `{}` = `{ keepTurns: 2, minChars: 2_000 }`; `exclude`, `replaceWith` — view-only pruning of old tool outputs ([compaction](https://viandwi24.github.io/eharness/guides/agents/compaction/)) |
+| `compaction.thrash` | `{ withinSteps: 2 }` | or `false` — stop `'context-thrash'` when a second compaction within the window cannot get below `summarizeAt` ([compaction](https://viandwi24.github.io/eharness/guides/agents/compaction/)) |
 | `guard` | `{ maxContextRatio: 0.9 }` | the context guard (spec 06 §6); `reserveTokens` default: `settings.maxOutputTokens` ?? 8% of the window |
 | `isContextOverflow` | built-in patterns | extra "context too long" detection |
-| `loop` | see below | [long-running turns](long-running-turns.md) |
+| `loop` | see below | [long-running turns](https://viandwi24.github.io/eharness/guides/agents/long-running-turns/) |
 | `settings` | `{ maxRetries: 2, timeout: { firstChunkMs: 120_000, chunkMs: 120_000 } }` | `streamText` settings: `maxOutputTokens`, `temperature`, `topP`, `topK`, `presencePenalty`, `frequencyPenalty`, `stopSequences`, `seed`, `reasoning`, `maxRetries`, `headers`, `providerOptions`, `timeout`, `streamRetries`. `timeout` is per step: a number means `stepMs`, `totalMs` is rejected (use `loop.turnTimeoutMs`), keys you set override the default per key, `false` turns the idle timeouts off |
 | `hooks` | `{ timeoutMs: 30_000 }` | an awaited plugin hook that does not settle counts as throwing (`W_HOOK_TIMEOUT`; `input.submit` still blocks, `tool.approve` still denies); a turn abort cuts hooks short |
 | `toolSources` | `{ timeoutMs: 30_000, retryAfterMs: 5_000 }` | a source `list()` that does not settle fails (`W_TOOL_SOURCE_FAILED`); a failed source is not asked again for `retryAfterMs`, doubling per consecutive failure up to 60 000 (`0` retries at the next turn). Sources are listed concurrently |
-| `approval` | `{ onNewInput: 'deny' }` | `policy`, `risk`, `secret`, `onNewInput` — [approvals](approvals-and-interaction.md) |
+| `approval` | `{ onNewInput: 'deny' }` | `policy`, `risk`, `secret`, `onNewInput` — [approvals](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/) |
 | `cache` | `{ mode: 'auto' }` | `{ mode?: 'auto' \| 'breakpoints'; ttl?: '5m' \| '1h' }` or `false`; Anthropic models only |
 | `reminders` | `{ turnPlacement: 'turn-start' }` | `{ turnPlacement?: 'turn-start' \| 'end' }`; `'end'` puts the turn reminder after the newest message so the previous turn stays in the provider's cached prefix (spec 02 §5–6) |
-| `toolOutput` | `{ maxChars: 50_000, strategy: 'truncate' }` | plus `perTool` — [tools and MCP](tools-and-mcp.md#tool-output-limits) |
-| `toolErrorText` | `String(error)` | `(error, { toolName, toolCallId }) => string`: the text of a thrown tool error in UI, storage and wire (hide secrets) — [tools and MCP](tools-and-mcp.md#tools) |
+| `toolOutput` | `{ maxChars: 50_000, strategy: 'truncate' }` | plus `perTool` — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
+| `toolErrorText` | `String(error)` | `(error, { toolName, toolCallId }) => string`: the text of a thrown tool error in UI, storage and wire (hide secrets) — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
 | `inputFiles` | `{ protocols: ['data:', 'https:'], maxBytes: 20 971 520 }` | allowed file URL protocols of user input and the decoded `data:` URL cap; others are `EH_INVALID_INPUT`. `resolve(url, { sessionId, mediaType, filename? })` maps a stored file reference (a custom protocol listed in `protocols`) to `{ data }` or `{ url }` at projection time; the stored message never changes |
 | `callOptions` | none | schema for `SendOptions.options` → `ctx.turn.options` |
 | `repairToolCall` | none | AI SDK `repairToolCall` |
 | `recovery` | `{ staleMs: 120_000, abortPollMs: 2_000, instanceId: random per process }` | crash recovery of turns whose process died, and the poll for aborts requested by another instance (`abortPollMs: 0` = off); `false` disables both. Keep `staleMs` ≥ 1 000. A **stable** `instanceId` (unique among live instances of one storage) lets a restarted process recover its own turns at once (`session.recover()` at boot) instead of after `staleMs` |
 | `telemetry` | none | AI SDK telemetry options |
-| `observe` | none | `(event) => void`: phase durations (`span`) and counters (`count`) for metrics/tracing, called synchronously, zero cost when unset, a throw is ignored ([guide](observability.md), spec 10 §8) |
+| `observe` | none | `(event) => void`: phase durations (`span`) and counters (`count`) for metrics/tracing, called synchronously, zero cost when unset, a throw is ignored ([guide](https://viandwi24.github.io/eharness/guides/production/observability/), spec 10 §8) |
 | `warnings` | `{ dedupeWindowMs: 60_000 }` | the default warning handler prints a code + key once per window and counts suppressed repeats; `0` = every occurrence, at most 86 400 000 |
 | `debug` | `{ invariants: false }` | `invariants: true` throws `EH_INVALID_MESSAGE` for a message that fails AI SDK `UIMessage` validation at save (nothing is saved) and reports `W_INVARIANT_VIOLATION` for an inconsistent turn end; `false` warns (`W_INVALID_MESSAGE`) and saves anyway. Never inferred from `NODE_ENV`: enable it in your tests (spec 05 §15) |
 | `strict` | `false` | misuse warnings throw `EH_CONFIG_INVALID` |
@@ -88,10 +88,10 @@ Options passed to an already cached session are ignored (`W_SESSION_OPTIONS_IGNO
 | `regenerate({ messageId?, … })`, `edit({ messageId, input, ...options })` | answer again / replace a user message |
 | `attach()` | replay and follow the running turn (`undefined` when idle) |
 | `attachRemote({ from, signal })` | the same across instances through `storage.streams` (`undefined`: use the stored messages) |
-| `abort(reason?)` | abort the running turn and drop queued turns; without a local turn, request the abort of a turn running in another instance; awaitable → `{ target: 'local' \| 'remote' \| 'idle' \| 'unsupported' }` ([long-running turns](long-running-turns.md#stopping-a-turn-from-another-instance)) |
+| `abort(reason?)` | abort the running turn and drop queued turns; without a local turn, request the abort of a turn running in another instance; awaitable → `{ target: 'local' \| 'remote' \| 'idle' \| 'unsupported' }` ([long-running turns](https://viandwi24.github.io/eharness/guides/agents/long-running-turns/)) |
 | `inject(kind, data, { deliver?, wake? })` | store an event message; deliver it into the running turn or wake the agent (with an inbox, also the instance running the turn) |
-| `enqueue(input, { mode?, collect?, availableAt?, id? })` | hand input to whichever instance holds the session → `{ inboxId, target: 'local' \| 'remote', duplicate? }`; `mode`: `'queue'` (default), `'steer'`, `'collect'`; `availableAt` (epoch ms) is a durable timer, `id` an idempotency key per session ([several instances](multi-instance.md), [routines](multi-instance.md#routines-on-the-inbox)) |
-| `resolveWait(waitId, { output } \| { errorText }, options?)` | record the result of an external wait (validated against `outputSchema`, compare-and-set, first result wins) and continue the same assistant message when nothing is left open → `{ status: 'continued', run }` \| `{ status: 'recorded', remaining }` \| `'already-resolved'` \| `'not-pending'` ([external waits](external-waits.md)) |
+| `enqueue(input, { mode?, collect?, availableAt?, id? })` | hand input to whichever instance holds the session → `{ inboxId, target: 'local' \| 'remote', duplicate? }`; `mode`: `'queue'` (default), `'steer'`, `'collect'`; `availableAt` (epoch ms) is a durable timer, `id` an idempotency key per session ([several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/), [routines](https://viandwi24.github.io/eharness/guides/production/multi-instance/)) |
+| `resolveWait(waitId, { output } \| { errorText }, options?)` | record the result of an external wait (validated against `outputSchema`, compare-and-set, first result wins) and continue the same assistant message when nothing is left open → `{ status: 'continued', run }` \| `{ status: 'recorded', remaining }` \| `'already-resolved'` \| `'not-pending'` ([external waits](https://viandwi24.github.io/eharness/guides/agents/external-waits/)) |
 | `expireWaits(now?)` | apply the `onTimeout` result of every due wait (sweepers) → `{ expired, run? }` |
 | `pendingWaits()` | the stored external waits (`PendingExternal[]`) for UIs and sweepers |
 | `recover()` | repair a turn whose process died (needs `recovery`; a stable `recovery.instanceId` recovers its own turns at once) → `RecoverResult`: `{ recovered: true, turnId, messageId }` or `{ recovered: false, reason: 'idle' \| 'live' \| 'locked' \| 'lock-unavailable' \| 'disabled' }` |
@@ -117,8 +117,8 @@ queue, then run), `collect`, `model`,
 `settings`, `options` (validated by `callOptions`), `maxSteps`, `abortSignal`, `runtime`,
 `toolsContext`, `output` (`{ schema, mode?: 'tool' | 'native', maxRetries?, toolName?,
 description? }`: a typed, validated final answer in `result.output` —
-[structured output](structured-output.md)), and (server code) `clientTools`,
-`clientToolsOptions`, `pageContext`, `pageContextOptions` — [frontend tools](client-tools.md). Every turn operation returns a `HarnessRun`: `turnId`, `kind`, `messageId`
+[structured output](https://viandwi24.github.io/eharness/guides/agents/structured-output/)), and (server code) `clientTools`,
+`clientToolsOptions`, `pageContext`, `pageContextOptions` — [frontend tools](https://viandwi24.github.io/eharness/guides/agents/client-tools/). Every turn operation returns a `HarnessRun`: `turnId`, `kind`, `messageId`
 (promise), `stream` (AI SDK UI message stream, single consumer), `result` (never rejects),
 `abort()`, `toResponse()` (use this in routes), `toStreamResponse()` (stream only: a pre-commit failure stays inside a `200` stream), `pipeTo(res)`. The stream ends only after the turn finalized: a client
 that saw `finish` can send again at once (unless a queued or other turn started meanwhile). `handleChatRequest(session, body, options?)` maps a
@@ -207,7 +207,7 @@ order (root first); "chainable" hooks receive the previous result.
 | `tool.before`, `tool.after` | around `execute` | `{ input }` / `{ output }` |
 | `message.beforeSave` | before `MessageAdapter.save` | a message (same id/role) |
 | `message.saved` | after `MessageAdapter.save` succeeded, observe-only | — |
-| `compaction.before` | once per compaction, before the summarizer (`messages`, `tokens`, `trigger: 'turn' \| 'auto' \| 'manual' \| 'overflow'`) | `{ flush: { prompt, tools?, maxSteps? = 3, model? } }` — a pre-compaction flush ([compaction](compaction.md#saving-facts-before-summarizing)) |
+| `compaction.before` | once per compaction, before the summarizer (`messages`, `tokens`, `trigger: 'turn' \| 'auto' \| 'manual' \| 'overflow'`) | `{ flush: { prompt, tools?, maxSteps? = 3, model? } }` — a pre-compaction flush ([compaction](https://viandwi24.github.io/eharness/guides/agents/compaction/)) |
 | `compaction.prompt` | building the summarizer prompt (`out.messages`) | mutate `out.context` / `out.prompt` |
 | `compaction.after` | a marker was stored (`{ marker }`) | — |
 | `skill.load` | `load_skill` loaded a document (`skill`, `source`, `location?`, `version?`) | `{ skill?, notes? }` |
@@ -262,7 +262,7 @@ their own with `ctx.warn()`. Codes (`WarningCode`, spec 10 §2):
 
 ## Request-scoped client tools and page context
 
-Spec 11 §7.1, [guide](client-tools.md). Everything in the request is untrusted.
+Spec 11 §7.1, [guide](https://viandwi24.github.io/eharness/guides/agents/client-tools/). Everything in the request is untrusted.
 
 | Option | Default | Notes |
 |---|---|---|
@@ -281,7 +281,7 @@ name; a changed set raises `W_CACHE_BUST` once per turn.
 
 ## External waits
 
-Spec 11 §4.2, [guide](external-waits.md).
+Spec 11 §4.2, [guide](https://viandwi24.github.io/eharness/guides/agents/external-waits/).
 
 ```text
 externalTool({ description, inputSchema, outputSchema?, start?, timeoutMs?, onTimeout?, metadata? })
@@ -307,7 +307,7 @@ wins and may be lower than the hints; MCP hints only tighten: `destructiveHint: 
 `idempotentHint` never lower anything and no MCP spec defaults are applied. `mcpServerSource({ risk })`
 takes a `ToolRisk` or a `McpRiskFunction` per server tool. `ApprovalDecision` and
 `PendingState.approvals[]` carry `risk` and `idempotent?`. Route with
-`approval.risk: { external: 'user-approval' }` ([approvals](approvals-and-interaction.md)).
+`approval.risk: { external: 'user-approval' }` ([approvals](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/)).
 
 ## Persisted fields: pending state, inbox, plugin state
 
@@ -391,13 +391,13 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
   `durationMs`, `pending`, `error`, `output`, …), `DataChunk`, `OutputPartData` (the
   `data-eh.output` part).
 - Skills: `defineSkill()`, `defineSkillSource()`, `parseSkillMarkdown()`, `validateSkillPath()`.
-- Plugins and judges: `definePlugin()`, `wrapPlugin()`, `createJudge()` (the shared LLM judge engine behind `guard()` and the permissions auto classifier; [LLM judge](llm-judge.md)), `JudgeUnavailableError`.
+- Plugins and judges: `definePlugin()`, `wrapPlugin()`, `createJudge()` (the shared LLM judge engine behind `guard()` and the permissions auto classifier; [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)), `JudgeUnavailableError`.
 - Helpers for plugin and subpath authors: `errorText(error)`, `isRecord(value)`, `isPrivateHost(host)`, `untrustedContent()`, `UNTRUSTED_CONTENT_INSTRUCTIONS`, `neutralizeTags()`, `messageToChunks()`.
 - Models: `modelsDevCatalog()`, `openRouterCatalog()`, `lookupModel()`, `computeCost()`, `estimateStepCostUsd()`, `observeModel()`;
   budget ledger types `BudgetLedger`, `BudgetLedgerConfig`, `BudgetReservation`,
   `BudgetScopeStatus`, `BudgetEstimateEvent`.
 - `version`: the package version of the build.
-- `eharness/providers` (spec 23): see the [providers guide](providers-and-profiles.md#reference).
+- `eharness/providers` (spec 23): see the [providers guide](https://viandwi24.github.io/eharness/guides/integrations/providers-and-profiles/).
 
 ## Shipped plugins
 
@@ -417,13 +417,13 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
 | `eharness/web` | `webFetch(options?)`, `webSearch({ search, … })`, constants `WEB_FETCH_TOOL`, `WEB_SEARCH_TOOL` | `webFetch`: `allow`, `deny`, `onlyAllowed`, `maxBytes` (5 MiB), `maxChars` (30 000), `timeoutMs` (15 000), `maxRedirects` (5), `toMarkdown`, `wrapUntrusted` (true), `userAgent`, `resolveHost` (Node: `nodeResolveHost` from `eharness/web/node`), `fetch` | `web_fetch`, `web_search` (risk `'external'`) |
 
 `openApiSource` derives the risk from the HTTP method: `GET`, `HEAD`, `OPTIONS` give `'read'`,
-`DELETE` gives `'destructive'`, the rest `'write'` (override with `risk`). Guides: [guard](guard.md), [group chat](group-chat.md),
-[OpenAPI tools](openapi-tools.md), [shell](shell.md), [permissions](permissions.md),
-[subagents](subagents.md), [ask](ask.md), [web](web.md).
+`DELETE` gives `'destructive'`, the rest `'write'` (override with `risk`). Guides: [guard](https://viandwi24.github.io/eharness/guides/agents/guard/), [group chat](https://viandwi24.github.io/eharness/guides/agents/group-chat/),
+[OpenAPI tools](https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/), [shell](https://viandwi24.github.io/eharness/guides/integrations/shell/), [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/),
+[subagents](https://viandwi24.github.io/eharness/guides/agents/subagents/), [ask](https://viandwi24.github.io/eharness/guides/agents/ask/), [web](https://viandwi24.github.io/eharness/guides/integrations/web/).
 
 `FileSystem.move` is optional (atomic rename → `MoveResult`; `inMemoryFs` implements it,
 `fileSystemConformance` checks it with `requireMove`).
 
 Patterns that combine these (ephemeral context, episodic memory, background events, heartbeats,
-several instances, security): [production patterns](production-patterns.md).
-- `eharness/connectors` (spec 24): see the [connectors guide](connectors.md#reference).
+several instances, security): [production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/).
+- `eharness/connectors` (spec 24): see the [connectors guide](https://viandwi24.github.io/eharness/guides/integrations/connectors/).

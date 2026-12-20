@@ -21,7 +21,7 @@ with only a `StateAdapter` that implements `setIf` — no inbox needed. P19 late
   abort)
 - `docs/specs/10-errors-and-stop-reasons.md` §4 (`'aborted'`)
 - `src/session/state.ts` (CAS write path, `cas` option)
-- `docs/guides/writing-a-storage-adapter.md` (`setIf`)
+- `https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/` (`setIf`)
 
 **AI SDK:** no AI SDK API involved beyond the existing `abortSignal` plumbing.
 
@@ -29,7 +29,7 @@ with only a `StateAdapter` that implements `setIf` — no inbox needed. P19 late
 
 `src/session/**` (`state.ts`, `session.ts`, `turn.ts`, new `remote-abort.ts`), `src/loop/steps.ts`
 (boundary check), `src/agent/types.ts` (`recovery` option), spec 05 / 11 / 10, ADR-0021,
-`docs/guides/long-running-turns.md`, `examples/`.
+`https://viandwi24.github.io/eharness/guides/agents/long-running-turns/`, `examples/`.
 
 ## Design
 

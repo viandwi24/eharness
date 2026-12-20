@@ -44,7 +44,7 @@ people had to share one approval path.
    - With `'now'`, a recorded grant applies at once to every call **except the call ids that the
      same `respond()` answered**. Those stay unaffected, which keeps the reason for the delay.
    - The default flips at 1.0, after one minor with the option and the notes in
-     `docs/guides/upgrading.md`.
+     `https://viandwi24.github.io/eharness/guides/production/upgrading/`.
 3. **`permissions` session rules are kept per session id.** The engine is one process-wide,
    session-agnostic object (`createPermissionEngine`), so the fix is an id, not a move into session
    state (first draft of this ADR, corrected on 2026-11-08 after reading the engine):

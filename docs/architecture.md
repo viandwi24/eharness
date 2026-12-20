@@ -286,8 +286,8 @@ process died mid-turn ──▶ next operation recovers: dangling calls answered
 | Insert non-model messages (notices, events) | `defineMessageKind` + `session.inject()` | 03 §5 |
 | Gate tools behind approval | `approval.policy`, `approval.risk` + tool `metadata.risk`, `tool.approve` hook | 11 §3 |
 | Audit approvals / build an approval inbox | `approval.decided` hook, `TurnResult.pending`, `respond({ approvals: [{ actor }] })` | 11 §3.3 |
-| Measure phases and count failures (metrics, tracing) | `observe` callback | 10 §8, [observability](guides/observability.md) |
-| Put a cheap LLM in front of risky calls | `guard()` (tighten-only) or permissions auto mode, both on `createJudge` | 15, 18, [LLM judge](guides/llm-judge.md) |
+| Measure phases and count failures (metrics, tracing) | `observe` callback | 10 §8, [observability](https://viandwi24.github.io/eharness/guides/production/observability/) |
+| Put a cheap LLM in front of risky calls | `guard()` (tighten-only) or permissions auto mode, both on `createJudge` | 15, 18, [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/) |
 | Know context windows and prices | `models` (record, function, `modelsDevCatalog`) | 12 |
 | Limit spending | `budget` (USD), `loop.maxTurnOutputTokens` | 12 §4, 05 §3.1 |
 | Validate / rewrite / block user input | `input.submit` hook | 01 §5 |

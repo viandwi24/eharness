@@ -1,0 +1,83 @@
+---
+title: "sandbox-server (remote code and browser sandbox)"
+description: "A standalone Docker server that gives the code module disposable Python sandboxes over HTTP, with an optional managed browser."
+sidebar:
+  order: 12
+---
+
+`examples/sandbox-server` is a **remote sandbox** for [`eharness/code`](/modules/code/). It runs in
+Docker, listens on a port, and an eharness app connects with a URL and a token. Each session is a
+disposable directory with `ulimit` limits and, when the container allows it, an OS sandbox without
+network. The server keeps no state worth saving: files live in the app's virtual file system and
+the sandbox is only a cache.
+
+Use it when you do not want to run model-written code on the machine that holds your data.
+
+## Run it
+
+```bash
+# from the repository root
+docker build -f examples/sandbox-server/Dockerfile -t eharness-sandbox-server .
+docker run -d --name sandbox -p 4100:4100 -e SANDBOX_TOKEN=change-me-please \
+  --read-only --tmpfs /tmp:size=1g,mode=1777 --memory 4g --cpus 2 --pids-limit 512 \
+  eharness-sandbox-server
+curl localhost:4100/healthz
+```
+
+Without Docker, run `SANDBOX_TOKEN=... PYTHON=python3 bun examples/sandbox-server/src/main.ts`.
+`docker-compose.example.yml` shows an app next to a sandbox on an internal network with no internet
+egress for scripts.
+
+## Use it from an app
+
+```ts
+import { code } from 'eharness/code'
+import { probeRemoteSandbox, remoteSandbox } from '@eharness-examples/sandbox-server/client'
+
+const info = await probeRemoteSandbox({ url, token }) // connection test: info or a readable Error
+code({
+  sandbox: () => remoteSandbox({ url, token }), // one session per agent session
+  python: { command: info.pythonCommand },
+  requireIsolation: true, // refuse a server that does not declare isolation
+})
+```
+
+`remoteSandbox` implements the AI SDK sandbox session methods over `fetch` only, so it is
+runtime-neutral.
+
+## The protocol
+
+All routes except `/healthz` need `Authorization: Bearer <SANDBOX_TOKEN>`.
+
+| Route | Meaning |
+|---|---|
+| `GET /v1/info` | Version, Python, installed packages, isolation and limits |
+| `POST /v1/sessions` | Create a session (`429` at the session cap) |
+| `DELETE /v1/sessions/:id` | Kill running commands and remove the directory |
+| `GET` and `PUT /v1/sessions/:id/files?path=` | Read or write a file, with size limits |
+| `POST /v1/sessions/:id/run` | Run a command, streamed as NDJSON (`stdout`, `stderr`, `exit`) |
+
+Paths are relative to the session directory. Absolute paths, `..` and symlinks that leave the root
+are refused. Idle sessions are disposed after a timeout.
+
+## Optional browser
+
+Built with `--build-arg SANDBOX_BROWSER_LIBS=1` and started with `SANDBOX_BROWSER=1`, the server also
+runs a managed Chrome under `/v1/browser`. A remote app drives it through `remoteBrowserRuntime`,
+a `BrowserRuntime` for [`eharness/browser`](/modules/browser/). Without the flags these routes answer
+`404`.
+
+## Good to know
+
+- Limits per command (CPU seconds, memory, file size, process count, wall clock) are environment
+  variables. See the README for the full table.
+- The OS sandbox needs user namespaces. Many containers do not allow them, so the server probes
+  once and reports isolation honestly. `requireIsolation: true` makes the client refuse a server
+  that is not isolated.
+
+## Related
+
+- Guides: [Code sandbox](/guides/integrations/code-sandbox/), [Browser agents](/guides/integrations/browser-agents/).
+- Modules: [code](/modules/code/), [browser](/modules/browser/).
+- Source and the complete reference:
+  [`examples/sandbox-server`](https://github.com/viandwi24/eharness/tree/main/examples/sandbox-server).

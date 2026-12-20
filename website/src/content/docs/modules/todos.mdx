@@ -1,0 +1,109 @@
+---
+title: eharness/todos
+description: A todo_write checklist the model keeps, a data part for your UI, cache-friendly reminders and an optional keep-going rule.
+sidebar:
+  order: 38
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`todos()` gives the model a checklist for multi-step work. It adds a `todo_write` tool, streams the list to your UI as a data part, reminds the model about open items without touching the prompt-cache prefix, and can keep a turn going while todos are open. Add it for models that lose track of long tasks. Strong models often do fine without it.
+
+```ts
+import { todos } from 'eharness/todos'
+```
+
+The module is runtime neutral (Node 22 or newer, and Bun) and has no extra peer dependency. Every symbol is experimental and may change in a minor release before 1.0.
+
+## Minimal example
+
+```ts title="todos.ts" sample="modules-todos.ts"
+import { defineHarnessAgent } from 'eharness'
+import { latestTodos, openTodos, renderTodos, todos } from 'eharness/todos'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  instructions: 'You are a careful assistant.',
+  plugins: [todos({ enforce: true, maxNudges: 3, remindEvery: 5 })],
+})
+
+const session = agent.session('todos-demo')
+await session.send('Rename the config keys and update the docs.').result
+
+// The list lives in the conversation: read it back from the stored messages.
+const list = latestTodos(await session.messages())
+console.log(renderTodos(list))
+console.log(`${openTodos(list).length} todos still open`)
+```
+
+## Features
+
+### Options
+
+`todos(options?)` returns a plugin named `todos`. Invalid numbers throw `EH_CONFIG_INVALID` when you call it.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `enforce` | `boolean` | `false` | Keep the turn going while todos are open. |
+| `maxNudges` | `number` | `3` | Continuations the plugin asks for per turn. |
+| `remindEvery` | `number` | `5` | Model steps without a `todo_write` before open todos are reminded. `0` = never. |
+| `maxItems` | `number` | `50` | Maximum items in the list. |
+
+### The `todo_write` tool
+
+The model sends the **whole list** each time, in order. The tool name is exported as `TODO_TOOL`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `content` | `string` | Imperative form: "Run the tests". |
+| `status` | `'pending' \| 'in_progress' \| 'completed' \| 'cancelled'` | `TodoStatus`. |
+| `activeForm` | `string` (optional) | Present continuous for spinners: "Running the tests". |
+
+At most one item may be `in_progress`. If the model marks more, the tool returns `ERROR: only one todo may be in_progress at a time; you marked 2. Send the list again.` and the list stays unchanged. A valid write returns `Todo list updated: 1 open, 2 completed.` followed by one line per item.
+
+### The `data-todos.list` part
+
+Every successful write streams a `data-todos.list` part with `{ todos }` and the fixed id `list`, so it reconciles inside the message. It is persisted and never projected to the model. The type of the plugin's parts is `TodosDataParts`. See [rendering data parts](/guides/integrations/rendering-data-parts/).
+
+### Helper functions
+
+| Function | Use it to |
+|---|---|
+| `latestTodos(messages)` | Get the last `data-todos.list` of a UI message history (for UIs). Returns `[]` when there is none. |
+| `openTodos(list)` | Keep the items that are `pending` or `in_progress`. |
+| `renderTodos(list)` | Render one line per item: `[x]` completed, `[>]` in progress, `[ ]` pending, `[-]` cancelled. |
+
+### Reminders
+
+When open todos exist and `remindEvery` model steps passed since the last `todo_write`, the next step gets a reminder that lists them. A compaction that carried the list triggers one reminder too. The reminder is a step reminder: it is never stored and never part of the system prompt, so the cache prefix stays stable.
+
+### Keep going while todos are open
+
+With `enforce: true`, a turn that would end with stop `complete` while todos are open is continued with a reason that lists them and tells the model to continue, cancel with an explanation, or ask the user. The push stops when:
+
+- `maxNudges` continuations were already asked in this turn, or
+- the previous nudge changed nothing (same list and no new tool results), or
+- the core's own progress rule, budgets or an abort end the turn.
+
+Other stops (`length`, `tool-pending`, errors, aborts) are never extended.
+
+### Survives compaction
+
+During a compaction the plugin adds the current list to the summarizer context and stores it in plugin state. If the last `todo_write` was summarized away, the carried list is used. See [compaction](/guides/agents/compaction/).
+
+## Behaviour and guarantees
+
+- The conversation is the source of truth. The current list is the input of the last successful `todo_write` on the current branch, so regenerate, edit and rewind always show the right list.
+- Failed, denied and unanswered writes never count.
+- Plugin state only carries the list across a compaction.
+- The tool returns errors as strings and never throws for model mistakes.
+
+<Aside type="note">
+Rewinding behind a compaction marker to a point with no `todo_write` still shows the carried list. This is a known limit.
+</Aside>
+
+## Related
+
+- Guide: [Todos](/guides/agents/todos/)
+- API reference: [`eharness/todos`](/api/eharness-todos/), [`todos()`](/api/eharness-todos/functions/todos/)

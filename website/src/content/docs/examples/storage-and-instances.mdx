@@ -1,0 +1,182 @@
+---
+title: "Storage and several instances"
+description: "Examples for storage adapters, a file system adapter, Postgres, a shared inbox, remote abort and background events."
+sidebar:
+  order: 5
+---
+
+Examples for running beyond one process: adapters that pass the conformance suites, and several instances over one storage.
+
+Every file here runs offline. Without `AI_GATEWAY_API_KEY` a scripted model plays a fixed
+conversation (`examples/shared/model.ts`). Set the key and the same file talks to a real model
+through the Vercel AI Gateway. Clone the repository and run `bun install` once. The Postgres examples need a database.
+
+## JSON file storage
+
+A `MessageAdapter` and `StateAdapter` on JSON files, passing the conformance suites. Writes are atomic and serialised per file, which is enough for one process or a CLI. The script also proves a turn survives a restart. This is application code, not part of the library.
+
+One file per session, sorted by id and upserted by id:
+
+```ts title="examples/json-file-storage.ts"
+export function jsonFileMessages(dir: string): MessageAdapter {
+  const exclusive = keyedMutex()
+  const all = async (sessionId: string) =>
+    (await readJson<UIMessage[]>(pathFor(dir, sessionId, 'messages'))) ?? []
+
+  return {
+```
+
+Prove it with the conformance suites:
+
+```ts title="examples/json-file-storage.ts"
+    await runCases(
+      'MessageAdapter conformance (JSON files)',
+      messageAdapterConformance(() => jsonFileMessages(dir), { requireLastId: true }),
+    )
+    await runCases(
+      'StateAdapter conformance (JSON files)',
+      stateAdapterConformance(() => jsonFileState(dir)),
+    )
+```
+
+Run it with `bun examples/json-file-storage.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/json-file-storage.ts).
+
+## Custom file system adapter
+
+A `FileSystem` over a key-value store, passing `fileSystemConformance`. The rules that matter for any adapter: normalised paths, a version that changes only with the content, atomic compare-and-set and sorted listings.
+
+The adapter factory:
+
+```ts title="examples/custom-fs-adapter.ts"
+export function kvFileSystem(kv: KeyValueStore, options: { namespace?: string } = {}): FileSystem {
+  const prefix = `${options.namespace ?? ''}file:`
+```
+
+The conformance check:
+
+```ts title="examples/custom-fs-adapter.ts"
+  await runCases(
+    'FileSystem conformance (key-value store)',
+    fileSystemConformance(() => kvFileSystem(mapKeyValueStore()), { requireStat: true }),
+  )
+```
+
+Used by the filesystem plugin:
+
+```ts title="examples/custom-fs-adapter.ts"
+  const agent = defineHarnessAgent({
+    model: exampleModel([
+      { toolCalls: [{ toolName: 'write_file', input: { path: '/hello.md', content: 'Hi!\n' } }] },
+      { toolCalls: [{ toolName: 'list_files', input: {} }] },
+      { text: 'Wrote /hello.md.' },
+    ]),
+    contextWindow: 200_000,
+    plugins: [filesystem({ fs: kvFileSystem(kv, { namespace: 'tenant-1:' }) })],
+  })
+```
+
+Run it with `bun examples/custom-fs-adapter.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/custom-fs-adapter.ts).
+
+## Postgres adapters
+
+Three examples run only when `DATABASE_URL` is set. Each creates a throwaway schema, runs its conformance suite and a real turn.
+
+| File | What it shows |
+|---|---|
+| [`postgres-storage.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-storage.ts) | Messages, state with compare-and-set, and a session lock from a Postgres advisory lock |
+| [`postgres-inbox.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-inbox.ts) | A durable inbox claimed head-of-line under an advisory lock and announced with `LISTEN` and `NOTIFY` |
+| [`postgres-budget-ledger.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-budget-ledger.ts) | A shared spending ledger with atomic all-or-nothing reservations |
+
+```bash
+DATABASE_URL=postgres://user:pass@localhost/db bun examples/postgres-storage.ts
+```
+
+## Two instances, one inbox
+
+Two instances share one storage and one durable inbox. A message that reaches the second instance while the first runs the turn is stored and applied by the first: a steer at the next step boundary, a burst merged into one turn, and a Stop. A poison item goes to the dead-letter store instead of blocking its session.
+
+```ts title="examples/inbox.ts"
+  inbox: {
+    pollMs: 50,
+    collect: { quietMs: 100 },
+    // poison items: dead after 5 counted attempts (or at once when non-retryable)
+    retry: { maxAttempts: 5, backoff: { delayMs: 50 } },
+    onDeadLetter: (item: { reason: string; lastError?: string }) => {
+      console.log(`dead letter: ${item.reason} (${item.lastError?.split(':')[0]})`)
+    },
+  },
+}
+const processA = defineHarnessAgent({ ...settings, tools: { lookup } })
+const processB = defineHarnessAgent(settings)
+```
+
+Run it with `bun examples/inbox.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/inbox.ts).
+
+## Remote abort
+
+The Stop request reaches instance B while the turn runs on instance A. B writes an abort request into the session state with `setIf`, A finds it at its next poll and ends the turn with `stop: 'aborted'`.
+
+```ts title="examples/remote-abort.ts"
+const processA = defineHarnessAgent({
+  model: exampleModel([
+    { toolCalls: [{ toolName: 'crawl', input: { site: 'https://x.dev' } }] },
+    { text: 'never reached' },
+  ]),
+  contextWindow: 200_000,
+  tools: { crawl },
+  storage,
+  recovery: { abortPollMs: 50 }, // default 2_000 ms: one state read per interval while a turn runs
+})
+```
+
+The request on the other instance:
+
+```ts title="examples/remote-abort.ts"
+const { target } = await processB.session('chat-1').abort('user pressed stop')
+console.log(`B: abort → ${target}`) // 'remote' ('local' if the turn ran here)
+```
+
+Run it with `bun examples/remote-abort.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/remote-abort.ts).
+
+## Background events and heartbeats
+
+Your job runner injects events into a session and wakes the agent. A heartbeat with nothing to do ends silently, so the user gets no message.
+
+A hook ends the turn silently:
+
+```ts title="examples/background-events.ts"
+    hooks: {
+      'step.end': (_ctx, e) =>
+        e.toolCalls.some((call) => call.toolName === 'nothing_to_report')
+          ? { stop: 'silent' } // → stop 'plugin:heartbeat:silent'
+          : undefined,
+    },
+  }),
+```
+
+A custom message kind carries the job result:
+
+```ts title="examples/background-events.ts"
+  messageKinds: {
+    // → part type `data-jobResult`; the model sees the projection, the UI renders the data
+    jobResult: defineMessageKind({
+      role: 'user',
+      schema: z.object({ job: z.string(), status: z.enum(['ok', 'failed']), summary: z.string() }),
+      model: (d) => `<job-result job="${d.job}" status="${d.status}">${d.summary}</job-result>`,
+    }),
+  },
+```
+
+Inject from your queue worker:
+
+```ts title="examples/background-events.ts"
+  const { run } = await session.inject('jobResult', { job, status: 'ok', summary }, { wake: true })
+  const result = await run?.result // undefined when it was delivered into a running turn
+```
+
+Run it with `bun examples/background-events.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/background-events.ts).
+
+## Related
+
+- Guides: [Writing a storage adapter](/guides/production/writing-a-storage-adapter/), [Running several instances](/guides/production/multi-instance/), [Production checklist](/guides/production/production-checklist/).
+- Modules: [storage](/modules/storage-memory/), [sqlite](/modules/sqlite/), [filesystem](/modules/filesystem/), [testing](/modules/testing/).

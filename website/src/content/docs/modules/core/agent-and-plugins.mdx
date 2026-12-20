@@ -1,0 +1,263 @@
+---
+title: Agent and plugins
+description: defineHarnessAgent and every config option, plus plugins, hooks, the context object, services and wrapPlugin.
+sidebar:
+  order: 2
+---
+
+An agent is a configuration value with no live state. You build it with
+[`defineHarnessAgent`](/api/eharness/functions/defineharnessagent/), then open sessions on it. Everything
+else the agent can do (filesystem tools, permissions, memory) arrives as a plugin built with
+[`definePlugin`](/api/eharness/functions/defineplugin/).
+
+## `defineHarnessAgent(config)`
+
+Top-level `instructions`, `tools`, `skills`, `mcp`, `dataParts` and `messageKinds` are sugar for an
+implicit root plugin named `app` that always comes first. There is one code path: plugin
+composition. Invalid configuration throws `EH_CONFIG_INVALID` when the agent is defined.
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6', // an AI Gateway id, or any AI SDK model
+  contextWindow: 200_000,
+  instructions: 'You are a concise assistant.',
+})
+```
+
+### Model, context and cost
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | `string` | `'agent'` | stable id used in logs and telemetry |
+| `model` | `LanguageModel` | required | default model: a gateway string or a provider instance |
+| `contextWindow` | `number \| (model) => number \| undefined` | 128 000 | context window in tokens. Without it the catalog is used, else 128k with `W_DEFAULT_CONTEXT_WINDOW` |
+| `models` | `ModelCatalog` | none | limits and prices per model (see [Models, output and judge](/modules/core/models-output-judge/)) |
+| `budget` | `BudgetConfig` | none | USD limits per turn and session, and the cross-session ledger. Needs `models` with pricing |
+| `settings` | `ModelSettings` | none | passed to every `streamText` call (temperature, `maxOutputTokens`, `reasoning`, `timeout`, `providerOptions`, ...) |
+| `cache` | `CacheConfig \| false` | `'auto'` mode | prompt caching |
+| `reminders` | `{ turnPlacement? }` | `'turn-start'` | where the turn reminder goes on the wire: `'turn-start'` or `'end'` |
+
+`settings.timeout` defaults to `{ firstChunkMs: 120000, chunkMs: 120000 }` (idle timeouts). A number
+means `stepMs`. `totalMs` is rejected: use `loop.turnTimeoutMs`.
+
+### Context contributions
+
+| Option | Type | Meaning |
+|---|---|---|
+| `instructions` | `InstructionInput \| InstructionInput[]` | static text or functions of the context |
+| `tools` | `ToolsInput` | tools, `(ctx) => Tool` factories and tool sources |
+| `toolOrder` | `string[]` | final tool names listed first, in this order. Keep it stable (prompt cache) |
+| `deferTools` | `string[]` | tools hidden until found with `tool_search` |
+| `skills` | `Array<Skill \| SkillSource>` | skills the model can open |
+| `mcp` | `ToolSource[]` | the same slot as `tools`, named for readability |
+| `dataParts` | `DataPartMap` | app data parts (`data-<key>`) |
+| `messageKinds` | `KindMap` | app message kinds |
+| `plugins` | `HarnessPlugin[]` | plugins, in order |
+| `skillsIndexLimit` | `number` | skills listed in the prompt before switching to search mode. Default 50 |
+
+Details are in [Context](/modules/core/context/).
+
+### Storage and sessions
+
+| Option | Meaning |
+|---|---|
+| `storage` | `{ messages?, state?, inbox?, streams? }`. Defaults to memory messages and state, no inbox, no stream log |
+| `streams` | stream log behaviour: `flushMs` (100), `batchSize` (64), `retentionMs` (600 000), `pollMs` (500) |
+| `inbox` | `pollMs` (2 000, `0` = no polling), `claimTtlMs`, `collect` (debounce), `retry` (`maxAttempts`, `backoff`, `nonRetryable`), `onDeadLetter` |
+| `recovery` | `{ staleMs?, abortPollMs?, instanceId? } \| false`. Defaults `staleMs: 120000`, `abortPollMs: 2000` |
+| `sessionIdleMs` | evict idle cached sessions after this long. Default 30 minutes, `0` = never |
+| `generateId` | time-sortable id generator. Default UUIDv7 |
+| `callOptions` | schema of the typed per-call `options` of `send()` and friends |
+
+See [Sessions and storage](/modules/core/sessions-and-storage/).
+
+### The loop
+
+`loop` (`LoopConfig`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `maxSteps` | `500` | steps per turn. Stop `'max-steps'` |
+| `wrapUp` | `true` | one more tool-less step that summarises when the budget runs out |
+| `maxTurnOutputTokens` | none | output-token cap including nested usage. Stop `'cost-cap'` |
+| `turnTimeoutMs` | none | wall-clock cap per turn. Stop `'timeout'` |
+| `maxContinues` | none | absolute cap on `turn.beforeEnd` continuations |
+| `maxIdleContinues` | `3` | continuations in a row with no new tool result before they are refused (`W_CONTINUE_LIMIT`) |
+| `progress` | on | stuck detection: `repeats` (3), `window` (20), `errorStreak` (5), `toolErrorStreak` (8), `nudges` (1), `ignoreTools`. `false` disables it |
+| `persistEachStep` | `true` | upsert the assistant message after every step |
+
+### Tools, approvals and input
+
+| Option | Meaning |
+|---|---|
+| `toolOutput` | `maxChars` (50 000), `perTool`, `strategy` (`'truncate'` or `'evict'`), `keepImages` |
+| `toolCalls` | `maxPerStep` (24), `maxIdenticalResults` (3, `0` disables) |
+| `toolSources` | `timeoutMs` (30 000) and `retryAfterMs` (5 000, doubling up to 60 000) for source listing |
+| `toolErrorText` | maps a thrown tool error to the text everywhere. Default `String(error)`, which may leak secrets |
+| `repairToolCall` | AI SDK `repairToolCall`, after the core's own input repair |
+| `approval` | `policy`, `risk`, `secret`, `onNewInput` (see [Interaction](/modules/core/interaction/)) |
+| `grants` | `{ by: 'session' \| 'principal', applyAt: 'continuation' \| 'now' }` |
+| `inputFiles` | `protocols` (default `data:` and `https:`), `maxBytes` (20 MB), `resolve`, `describe` |
+
+### Compaction and the guard
+
+`compaction` takes a `CompactionConfig` or `false`. `guard` takes `{ maxContextRatio?, reserveTokens? }`.
+`isContextOverflow` adds overflow detection for providers the built-in patterns miss. See
+[Compaction and skills](/modules/core/compaction-and-skills/).
+
+### Operations
+
+| Option | Meaning |
+|---|---|
+| `hooks` | `{ timeoutMs }`: an awaited hook that does not settle in 30 000 ms is treated as throwing (`W_HOOK_TIMEOUT`) |
+| `observe` | `(event) => void`: operational spans and counters. See [Errors and stop reasons](/modules/core/errors-and-stop-reasons/) |
+| `telemetry` | AI SDK telemetry pass-through |
+| `onWarning` | called for every warning. Default `console.warn`, deduplicated per code and key |
+| `warnings` | `{ dedupeWindowMs }`, default 60 000 (`0` = every occurrence) |
+| `logger` | `HarnessLogger` for `ctx.log` |
+| `strict` | throw `EH_CONFIG_INVALID` instead of warning on API misuse |
+| `debug` | `{ invariants: true }`: invalid saved messages become programmer errors and inconsistent turn ends raise `W_INVARIANT_VIOLATION`. Never inferred from `NODE_ENV` |
+
+### The `HarnessAgent` value
+
+| Member | Meaning |
+|---|---|
+| `id`, `config` | the id and the frozen config |
+| `session(id, options?)` | the live session for `id` (cached), no I/O until first use |
+| `peek(id, options?)` | a read-only handle: messages, stats, busy, pending, children. No hooks, recovery, lock or writes |
+| `closeSession(id, options?)` | close and evict one session. Runs plugin `dispose` |
+| `close(options?)` | close every session. Call on shutdown |
+
+`close` takes `{ inFlight: 'abort' | 'interrupt' }`. `'abort'` (default) ends a running turn with
+`stop: 'aborted'`. `'interrupt'` leaves it as crash recovery would: dangling tool calls answered
+`Interrupted:`, `stop: 'interrupted'`, an `eh.notice`, and the lock released.
+
+Types: `InferHarnessUIMessage<typeof agent>` gives the exact UI message type of an agent, including
+plugin data parts and the static tools. `AgentMessageOf`, `AgentDataTypes` and `AgentKindTypes` are
+the underlying helpers.
+
+## `definePlugin(def)`
+
+A plugin bundles instructions, tools, skills, hooks, data parts, message kinds and services. The name
+is its namespace.
+
+```ts
+import { definePlugin } from 'eharness'
+
+const notes = definePlugin({
+  name: 'notes',
+  setup: () => ({ instructions: 'Keep notes short.' }),
+})
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | `^[a-z][a-z0-9-]{0,31}$`. `eh` and `app` are reserved |
+| `version` | optional |
+| `provides`, `requires` | service names (below) |
+| `dataParts`, `messageKinds` | namespaced as `<name>.<key>`, so part type `data-<name>.<key>` |
+| `setup(ctx)` | the **agent phase**: sync, pure, no I/O. Runs once in `defineHarnessAgent`. Returns a `PluginContribution` |
+| `session(ctx)` | the **session phase**: async, I/O allowed. Runs once per live session before its first turn. Returns a `SessionContribution` (adds `services` and `dispose`) |
+
+A contribution is `{ instructions?, tools?, skills?, hooks? }`. Tool functions receive the plugin's own
+context, so `ctx.stream.data(name, data)` is typed with the plugin's data parts.
+
+Boot checks (all `HarnessError`): name invalid or duplicate and bad options (`EH_CONFIG_INVALID`),
+two static tools or skills with one name (`EH_DUPLICATE_TOOL`, `EH_DUPLICATE_SKILL`), data part
+collisions (`EH_DUPLICATE_DATA_PART`), two providers of one service (`EH_SERVICE_CONFLICT`), a missing
+provider (`EH_SERVICE_MISSING`), a requirer ordered before its provider (`EH_PLUGIN_ORDER`). Name
+conflicts that involve a session-phase contribution are found when the session opens.
+
+### The agent setup context
+
+`setup(ctx)` receives `{ agentId, plugin, has }` where `has.dataPart(type)` and `has.service(name)`
+read the registries built so far.
+
+### The context object
+
+Hooks, session-phase code and tool factories receive a `HarnessContext` of the plugin that registered
+them. Turn and step fields are live getters.
+
+| Field | Meaning |
+|---|---|
+| `agent.id`, `plugin.name` | who runs |
+| `session.id`, `session.parent`, `session.inject(kind, data, options?)` | the session, its parent when it is a child, and `inject` for tools, hooks and background work |
+| `turn` | `TurnInfo` while a turn runs: `id`, `kind`, `queued`, `source`, `input`, `options`, `model`, `settings`, `abortSignal`, `addUsage(usage, source?)` |
+| `step` | `{ index, model }` during a step |
+| `services` | typed services map. A service nobody provides throws `EH_SERVICE_MISSING` |
+| `stream` | namespaced writer: `data(name, data, { id?, transient? })` and `write(chunk)` |
+| `state` | namespaced JSON state: `get(key)` and `set(key, value)` (`undefined` deletes). Persisted in the session state |
+| `runtime` | `SessionOptions.runtime` merged with the send options |
+| `principal` | who asked for the turn. The core never checks it |
+| `log` | `debug`, `info`, `warn`, `error` |
+| `signal` | aborts on session close |
+| `warn(warning)` | emit a non-fatal warning on the session channel |
+| `observeModel(model, { kind? })` | wrap a model your plugin calls so the `model.call` hook sees it |
+
+`ctx.turn.addUsage` adds nested usage (subagents, a judge) to the turn. Pass `model` so it is priced,
+or `costUsd` when you know the cost.
+
+### Hooks
+
+Every awaited hook is raced against the turn abort signal and `hooks.timeoutMs`. A hook that throws
+or times out is reported as `W_HOOK_FAILED` or `W_HOOK_TIMEOUT` and skipped. Two hooks fail closed:
+`input.submit` blocks the input, `tool.approve` denies. "Chainable" hooks receive the previous
+result, in plugin order, root first, setup hooks before session hooks.
+
+| Hook | Kind | Purpose |
+|---|---|---|
+| `session.start`, `session.close` | notify | open and close |
+| `session.fork` | notify | runs in the source session after `fork()` copied messages and state, to copy outside data |
+| `input.submit` | chainable | before a user input is saved. Return `{ message }` to rewrite, `{ block: { reason, persist? } }` to stop with `'blocked'`, or `{ context: string[] }` to add text parts |
+| `turn.prepare` | chainable | choose `model`, `settings` and `activeTools` for the turn |
+| `turn.start` | notify | the turn begins |
+| `turn.beforeEnd` | first wins | the loop would stop with `'complete'`, `'max-steps'` or `'length'`. Return `{ continue: { reason } }` or `{ extendSteps }` |
+| `turn.end` | notify | receives the `TurnResult` |
+| `step.prepare` | chainable | patch the next call: `model`, `settings`, `activeTools`, `toolChoice`, `reminder`, `providerOptions`, wire-only `messages` |
+| `step.end` | notify | after each step. Return `{ stop }` (becomes `plugin:<plugin>:<reason>`) or `{ context }` |
+| `model.call` | observe | after every model call of the session. Not awaited by the stream |
+| `tool.approve` | most restrictive | return an approval status. Must be deterministic and side-effect free |
+| `approval.decided` | observe | every approval decision, automatic or by `respond()` |
+| `tool.grantScope` | first wins | scope a session grant to part of a tool input |
+| `tool.before` | chainable | rewrite tool input before approval and execution. Must be deterministic. Experimental |
+| `tool.after` | chainable | rewrite the final output, before size limits |
+| `message.beforeSave` | chainable | last chance to transform a message before `MessageAdapter.save` |
+| `message.saved` | observe | after a successful save, for audit logs and activity feeds |
+| `compaction.before`, `compaction.prompt`, `compaction.after` | see compaction | flush before summarising, adjust the summariser prompt, observe the marker |
+| `skill.load` | chainable | adjust a loaded skill and add notes to the `load_skill` result |
+
+### Services
+
+Services share typed objects between plugins without importing each other. A plugin declares one by
+declaration merging:
+
+```ts
+declare module 'eharness' {
+  interface HarnessServices {
+    clock: { now(): number }
+  }
+}
+```
+
+It lists the name in `provides` and returns `services: { clock }` from `session()`. Another plugin
+lists it in `requires` and reads `ctx.services.clock` after the provider's `session()` ran. Exactly
+one plugin may provide a name, and a requirer must come after its provider in `plugins`.
+
+### `wrapPlugin(plugin, overrides?)`
+
+Returns a new plugin with the same name, data parts, kinds, services and contributions, whose setup
+phase, session phase and individual hooks you can intercept. It is the way to add per-request
+configuration to a shipped plugin (`guard`, `memory`, `todos`, `filesystem`) without reading its
+internals. Each hook override receives the hook arguments plus `next`, which calls the inner hook (call
+it with no arguments for the original ones). The session override gets `next()`, `next(ctx)` and
+`next.using(otherPlugin)`. Renaming the plugin changes the namespace of its data parts and stored
+state, so keep the default for plugins with stored sessions.
+
+## Related
+
+- [Writing a plugin](/guides/agents/writing-a-plugin/)
+- [Context](/modules/core/context/), [Sessions and storage](/modules/core/sessions-and-storage/)
+- [`eharness/testing`](/modules/testing/): `resolvePlugin` for plugin unit tests
+- API: [`defineHarnessAgent`](/api/eharness/functions/defineharnessagent/), [`definePlugin`](/api/eharness/functions/defineplugin/), [`wrapPlugin`](/api/eharness/functions/wrapplugin/), [`HarnessAgentConfig`](/api/eharness/interfaces/harnessagentconfig/), [`HarnessHooks`](/api/eharness/interfaces/harnesshooks/), [`HarnessContext`](/api/eharness/interfaces/harnesscontext/)

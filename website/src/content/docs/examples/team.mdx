@@ -1,0 +1,78 @@
+---
+title: "team (multi-user agent workspace)"
+description: "A web and server reference app: a virtual-company workspace with agents, chat channels, files, a browser and runtimes, on several instances over one database."
+sidebar:
+  order: 20
+---
+
+`examples/team` is a workspace for a team of AI agents, built only on the public eharness API. One
+lead agent and several role agents share a library of files and a memory. You talk to any of them,
+watch delegated work on a board, approve risky actions inline in the chat and let agents run
+routines on a schedule.
+
+It is the reference for the **web + server** profile: the web is only a UI, the server runs
+everything, survives `SIGKILL` and can run as several instances over one database. It is an example
+that is never published.
+
+```
+server/   Hono, Drizzle and SQLite (the whole backend)
+web/      SvelteKit and Svelte 5 (UI only, talks to /api)
+shared/   generated OpenAPI spec and API types
+scripts/  real-process checks: two instances, kill and restart
+```
+
+## Run it
+
+```bash
+git clone https://github.com/viandwi24/eharness && cd eharness
+bun install
+bun install --cwd examples/team/web
+cp examples/team/.env.example examples/team/.env   # set a model key and TEAM_TOKEN
+cd examples/team && bun run dev                    # server :4000, web http://localhost:5173
+```
+
+No key? Point `TEAM_SCRIPTED_MODEL` at a JSON file of scripted steps to run offline.
+
+## What it demonstrates
+
+| Area | What you see | Library modules |
+|---|---|---|
+| Chat per agent | Streaming, reload and resume, stop, steer a running turn, attachments, inline approvals | core, [`http`](/modules/http/), [`client`](/modules/client/) |
+| Lead and role agents | The lead delegates, role agents report back. Agents are database rows you edit in the app | [`subagent`](/modules/subagent/) |
+| Board and attention | Delegated tasks on a board, a bell for what waits for a person | [`activity`](/modules/activity/), [`handoff`](/modules/handoff/) |
+| Library and memory | Shared files agents write and people edit, per-agent memory | [`filesystem`](/modules/filesystem/), [`memory`](/modules/memory/) |
+| Routines | Reminders and standing orders with cron, interval or one-shot schedules, safe with several instances | [`scheduler`](/modules/scheduler/) |
+| Connectors | Built-in tools plus GitHub and remote MCP servers, per workspace or per agent, each capability allowed, ask first or off | [`connectors`](/modules/connectors/), [`mcp`](/modules/mcp/) |
+| Channels | Chat platforms as sessions of an agent, with rate pacing and mention safety | [`channels`](/modules/channels/), [`identity`](/modules/identity/) |
+| Code and browser | Sandboxed Python and a managed or remote browser, both behind approvals | [`code`](/modules/code/), [`browser`](/modules/browser/) |
+| Agent runtimes | Claude Code, Codex, Antigravity or OpenCode as an agent's model or as a delegation target | [`harness`](/modules/harness/) |
+| Providers | Model providers and profiles configured in the web, secrets encrypted | [`providers`](/modules/providers/) |
+| Cost control | A workspace USD budget on a shared ledger and a cap on concurrent delegations | [`limits`](/modules/limits/), core |
+| Persistence | Messages, state, lock, inbox and budget on SQLite | [`sqlite`](/modules/sqlite/) |
+
+## Why read it
+
+A real harness always needs you to understand each piece and change it. This app is where the
+pieces meet: durable storage, the stream log, restart recovery, approvals that survive a
+restart, the activity feed and the HTTP and client modules.
+
+- [Walkthrough: a multi-user server](/examples/team-walkthrough/) reads the code in the order you
+  would build it. For each piece you get what it does, where it is wired, why it is needed and what
+  breaks without it.
+- [Production checklist](/guides/production/production-checklist/) is the short list to review
+  before you ship.
+
+## Good to know
+
+- The web login is the owner by design. The example has no roles or RBAC in the UI.
+- The app starts empty. Seed data appears only if you opt in.
+- Server settings that people tune (limits, defaults) live in the web Settings page, not in
+  environment variables, after the first boot.
+- Several instances can share one database. `TEAM_INSTANCE_ID` must be unique among live ones.
+
+## Related
+
+- Guides: [Running several instances](/guides/production/multi-instance/),
+  [Serve an agent over HTTP](/guides/integrations/http-server/),
+  [Agent runtimes](/guides/integrations/agent-runtimes/).
+- Source: [`examples/team`](https://github.com/viandwi24/eharness/tree/main/examples/team).

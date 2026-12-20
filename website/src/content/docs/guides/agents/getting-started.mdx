@@ -1,0 +1,174 @@
+---
+title: Beyond the quick start
+description: Tools that know the running chat, the capabilities worth knowing about, the defaults of a long-running turn and where to go next.
+sidebar:
+  order: 2
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The [quick start](/quick-start/) gets an agent streaming to a chat UI. This page covers what you meet
+next: tools that use the running chat, a tour of the capabilities with the guide for each, the
+defaults you get without configuring anything, and how to run the agent without a model.
+
+## Run it without a model
+
+`eharness/testing` has a scripted model. Each entry is one model call, so tests and CI need no API
+key.
+
+```ts
+import { scriptedModel } from 'eharness/testing'
+
+const model = scriptedModel([
+  { toolCalls: [{ toolName: 'get_time', input: {} }] },
+  { toolCalls: [{ toolName: 'write_file', input: { path: '/notes/now.md', content: '- 12:00\n' } }] },
+  { text: 'Saved the note.' },
+])
+// defineHarnessAgent({ model, ... }), then assert on model.prompts[i] (what the model saw)
+```
+
+See [testing](/guides/production/testing/) for script options, assertions and the conformance suites.
+
+## Tools that use the running chat
+
+A plain `tool()` knows only its input. Write the tool as a function `(ctx) => tool()` and it gets the
+session context: which chat it runs in, this turn's user message, your app values, session state,
+plugin services and a typed writer for custom UI data parts.
+
+```ts title="tool-context.ts" sample="guide-tool-context.ts"
+import { tool } from 'ai'
+import { defineDataPart, defineHarnessAgent } from 'eharness'
+import { z } from 'zod/v4'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  dataParts: {
+    invoice: defineDataPart({ schema: z.object({ total: z.number(), status: z.string() }) }),
+    progress: defineDataPart({ schema: z.object({ percent: z.number() }), transient: true }),
+  },
+  tools: {
+    create_invoice: (ctx) =>
+      tool({
+        description: 'Create and send an invoice',
+        inputSchema: z.object({ total: z.number() }),
+        execute: async ({ total }, { toolCallId, messages, abortSignal }) => {
+          const userText = ctx.turn?.input?.parts.find((p) => p.type === 'text')?.text
+          const userId = String(ctx.runtime.userId)
+          ctx.state.set('lastInvoice', total)
+
+          ctx.stream.data('progress', { percent: 50 })
+          ctx.stream.data('invoice', { total, status: 'draft' }, { id: toolCallId })
+          if (abortSignal?.aborted) return 'Cancelled.'
+          ctx.stream.data('invoice', { total, status: 'sent' }, { id: toolCallId })
+          return `Invoice sent for ${userId} (${messages.length} messages so far, asked: "${userText}")`
+        },
+      }),
+  },
+})
+
+const session = agent.session('chat-1', { runtime: { userId: 'u_42' } })
+await session.send('Invoice 120 for me').result
+```
+
+| Member | What it gives you |
+|---|---|
+| `ctx.session.id`, `ctx.agent.id` | The chat and agent this call belongs to. |
+| `ctx.turn` | The running turn: `input` (the user message that started it), `model`, `abortSignal`, and `addUsage()` for model calls you make inside the tool. |
+| `ctx.runtime` | Your own values (user, tenant, request id). Pass them with `agent.session(id, { runtime })` and `send(input, { runtime })`; both are merged per turn. |
+| `ctx.state` | JSON state stored with the session (`get` and `set`). |
+| `ctx.services` | Services provided by plugins, for example `ctx.services.fs` from `filesystem()`. |
+| `ctx.stream.data(name, data, { id })` | Writes a part you declared in `dataParts`. Names and payloads are type-checked. |
+
+The second `execute` argument comes from the AI SDK: `toolCallId`, `messages` (the model messages so
+far) and `abortSignal`.
+
+A persistent data part is stored in the assistant message, and writing the same `id` again replaces
+it in place. A `transient` part is only streamed, never stored and never sent to the model.
+`ctx.stream.write({ type: 'data-...', data })` writes any registered part without typing.
+
+<Aside type="caution">
+Never trust the model for values in `ctx.runtime`. Take them from your authenticated request and pass
+them in yourself.
+</Aside>
+
+On the client, `useChat<InferHarnessUIMessage<typeof agent>>()` shows `data-invoice` in
+`message.parts` with typed `data`, and transient parts arrive in `onData`. See [rendering data
+parts](/guides/integrations/rendering-data-parts/).
+
+## Which entry point serves the chat?
+
+`handleChatRequest` (core, shown in the quick start) is the building block for the one route you write
+yourself. `createHarnessHttp()` from [`eharness/http`](/modules/http/) is the batteries-included
+option: chat, resume, steer, interrupt, session reads, the attention queue and the activity feed
+behind one `authorize` hook, as a `fetch(Request)` handler. A script, test or CLI needs neither: read
+`run.stream` and `await run.result`. Use `await run.toResponse()` in POST routes so a failure before
+the turn is accepted answers with its HTTP status. See the [HTTP server](/guides/integrations/http-server/) guide.
+
+## Capabilities tour
+
+Each capability has its own guide. Start with the ones your product needs.
+
+| You want | Read |
+|---|---|
+| The model calls your functions or MCP servers | [Tools, instructions and MCP](/guides/agents/tools-and-mcp/) |
+| Playbooks loaded on demand | [Skills](/guides/agents/skills/) |
+| A person approves risky tools | [Approvals and interaction](/guides/agents/approvals-and-interaction/) and [Permissions](/guides/agents/permissions/) |
+| The model asks the user a question | [Ask the user](/guides/agents/ask/) |
+| A typed final answer | [Structured output](/guides/agents/structured-output/) |
+| The browser declares tools and page context | [Frontend tools](/guides/agents/client-tools/) |
+| Facts that survive across chats | [Memory](/guides/agents/memory/) |
+| A visible checklist | [Todos](/guides/agents/todos/) |
+| Conversations longer than the context window | [Context and compaction](/guides/agents/compaction/) |
+| Delegation to child agents | [Subagents](/guides/agents/subagents/) and [Lead and role agents](/guides/agents/lead-and-role-agents/) |
+| Turns that wait for webhooks or people | [External waits](/guides/agents/external-waits/) |
+| Hours of work with a budget | [Long-running turns](/guides/agents/long-running-turns/) and [Models and cost](/guides/integrations/models-and-cost/) |
+| Several server instances | [Several instances](/guides/production/multi-instance/) |
+| Your own reusable bundle | [Writing a plugin](/guides/agents/writing-a-plugin/) |
+
+## Defaults worth knowing
+
+Everything is optional except `model`. The defaults are made for long, autonomous turns.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `loop.maxSteps` | 500 | Step budget per turn (`SendOptions.maxSteps` per call). Stop reason `'max-steps'`. |
+| `loop.wrapUp` | `true` | When the budget runs out, one more step without tools asks the model for a summary. |
+| `loop.progress` | `{ repeats: 3, window: 20, errorStreak: 5, toolErrorStreak: 8, nudges: 1 }` | A turn that repeats itself or keeps failing gets one reminder, then stops with `'stuck'`. |
+| `loop.maxIdleContinues` | 3 | `turn.beforeEnd` continuations in a row without progress before they are refused. |
+| `loop.maxTurnOutputTokens`, `loop.maxContinues`, `loop.turnTimeoutMs` | none | Optional hard caps (`'cost-cap'`, `'timeout'`). |
+| `loop.persistEachStep` | `true` | The assistant message is saved after every step. |
+| `storage` | memory adapters | History is lost on restart until you plug in your own. |
+| `compaction` | `{ summarizeAt: 0.75, keepLast: 4 }` | Summarize older turns when the context is 75% full. |
+| `toolOutput` | `{ maxChars: 50_000, strategy: 'truncate' }` | Limit tool results sent to the model. |
+| `cache` | `{ mode: 'auto' }` | Sets Anthropic `cacheControl` for prompt caching. |
+| `approval.onNewInput` | `'deny'` | A new message denies approvals that are still pending. |
+| `sessionIdleMs` | 30 min | Idle cached sessions are evicted. |
+| `settings.timeout` | `{ firstChunkMs: 120_000, chunkMs: 120_000 }` | A model stream that goes silent fails the step (`false` turns it off). `settings.maxRetries` defaults to 2. |
+| `hooks.timeoutMs`, `toolSources.timeoutMs` | 30 s each | An awaited hook or a tool source listing that does not settle counts as failed (`W_HOOK_TIMEOUT`, `W_TOOL_SOURCE_FAILED`). |
+| `debug.invariants` | off | Opt in (enable it in tests): an invalid saved message throws `EH_INVALID_MESSAGE`. |
+
+Nothing limits spending unless you set `budget` (with `models` pricing) or `loop.maxTurnOutputTokens`.
+See [long-running turns](/guides/agents/long-running-turns/).
+
+## Stop reasons and errors
+
+`run.result` resolves with `stop` (`complete`, `tool-pending`, `error`, `aborted`, `max-steps`,
+`stuck`, `cost-cap`, `timeout`, and more) and `error: { code, message }`. Only `EH_SESSION_BUSY` and
+`EH_SESSION_CLOSED` are thrown by `send()`. Call `await session.ready()` first if you want
+configuration errors as exceptions. Non-fatal problems arrive as warnings (`onWarning`, `W_*`
+codes). Shut down with `await agent.close()`, which closes sessions, MCP clients and plugin
+resources.
+
+## Common mistakes
+
+- Reading `run.result` inside a `try/catch` for model errors. It never rejects; check `result.stop`.
+- Keeping the default in-memory storage in production. History disappears on restart.
+- Passing user identity through the prompt instead of `runtime`.
+- Forgetting `await agent.close()` in scripts that use MCP or a shell: the process stays alive.
+
+## Next steps
+
+- Keep history across restarts: [writing a storage adapter](/guides/production/writing-a-storage-adapter/).
+- Plan the production setup: the [production checklist](/guides/production/production-checklist/) and [production patterns](/guides/production/production-patterns/).
+- See every module: [start here](/guides/agents/start-here/).

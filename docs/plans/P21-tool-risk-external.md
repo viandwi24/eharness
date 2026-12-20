@@ -31,8 +31,8 @@ hook event, and the guide documents the mapping in both directions (eharness ris
 - ADR-0017 (tool risk in AI SDK metadata), ADR-0012, ADR-0008
 - `src/registry/risk.ts`, `src/registry/wrap.ts` (`buildApproval`), `src/messages/types.ts`
   (`ToolRisk`, `PendingState`), `src/plugin/types.ts` (`tool.approve`, `ApprovalDecision`),
-  `src/mcp/server.ts`, `examples/risk-approvals.ts`, `docs/guides/approvals-and-interaction.md`,
-  `docs/guides/tools-and-mcp.md`
+  `src/mcp/server.ts`, `examples/risk-approvals.ts`, `https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/`,
+  `https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/`
 
 **AI SDK / MCP verified (2026-10-06):**
 
@@ -68,7 +68,7 @@ hook event, and the guide documents the mapping in both directions (eharness ris
 `src/messages/types.ts`, the `tool.approve` event and `ApprovalDecision` in `src/plugin/types.ts`,
 `src/mcp/server.ts` (option `risk`), `src/index.ts` (new exports), specs 11 §3.2 / 09 §1, §3 /
 01 §5, ADR-0025 (new), `examples/risk-approvals.ts`, the risk sections of
-`docs/guides/approvals-and-interaction.md` and `docs/guides/tools-and-mcp.md`.
+`https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/` and `https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/`.
 
 ## Design
 

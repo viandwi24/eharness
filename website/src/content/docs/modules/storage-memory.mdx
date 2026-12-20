@@ -1,0 +1,171 @@
+---
+title: eharness/storage/memory
+description: In-memory adapters for messages, state, inbox, budget ledger and stream log, for tests, prototypes and single-process apps.
+sidebar:
+  order: 35
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/storage/memory` ships one in-memory adapter for each storage port the core defines:
+messages, session state, the durable inbox, the budget ledger and the stream log. Use them in tests,
+prototypes and single-process apps that do not need history after a restart. The core already uses
+memory messages and state when you pass no `storage`, so you reach for this entry to share one
+adapter between sessions or agents, or to add the inbox, the ledger or the stream log.
+
+```ts
+import {
+  inMemoryBudgetLedger,
+  inMemoryInbox,
+  inMemoryMessages,
+  inMemoryState,
+  inMemoryStreamLog,
+} from 'eharness/storage/memory'
+```
+
+It is runtime neutral (Node 22 or newer, Bun) and has no dependency beyond the core.
+
+<Aside type="caution">
+Nothing is shared between processes and nothing survives a restart. For production, write a durable
+adapter ([storage adapter guide](/guides/production/writing-a-storage-adapter/)) or use
+[`eharness/sqlite`](/modules/sqlite/) for one machine. The library ships memory adapters only on
+purpose (ADR-0008).
+</Aside>
+
+## Minimal example
+
+```ts title="session.ts" sample="session.ts"
+import { defineHarnessAgent } from 'eharness'
+import { inMemoryMessages, inMemoryState } from 'eharness/storage/memory'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  instructions: 'You are a concise assistant.',
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
+})
+
+const session = agent.session('chat-1')
+
+await session.send('My name is Ada.').result
+await session.send('What is my name?').result // the model sees the first turn
+
+const stored = await session.messages()
+console.log(`${stored.length} messages stored`)
+
+// Open the same id again: it loads the history from storage.
+const again = agent.session('chat-1')
+console.log((await again.messages()).length)
+
+await agent.close()
+```
+
+## Features
+
+Every adapter deep-copies on write and on read (`structuredClone`), so a caller can never change
+stored data by mutating an object it holds.
+
+### `inMemoryMessages()`
+
+Returns a [`MessageAdapter`](/api/eharness/interfaces/messageadapter/). Messages are kept per
+session, ordered by id and upserted by id.
+
+| Method | Behaviour |
+|---|---|
+| `load({ sessionId, fromId?, beforeId?, limit? })` | ascending ids. `fromId` is inclusive and takes no limit. `beforeId` with `limit` returns the newest `limit` messages below it. Passing both `fromId` and `beforeId` throws `EH_INVALID_INPUT` |
+| `save(sessionId, messages)` | upsert by id, replacing the whole message |
+| `lastId(sessionId)` | the newest id, or `null`. Lets other instances validate their cache |
+
+### `inMemoryState()`
+
+Returns a [`StateAdapter`](/api/eharness/interfaces/stateadapter/) with `get`, `set` and the
+compare-and-set `setIf(sessionId, state, expectedRev)`. `expectedRev` is `null` for "no snapshot
+yet". It returns `false` on a conflict, which is what cross-instance abort and recovery rely on.
+
+### `inMemoryInbox(options?)`
+
+Returns an [`InboxAdapter`](/api/eharness/interfaces/inboxadapter/): one FIFO per session with
+head-of-line claims. It implements the full contract, including the optional methods: `enqueueOnce`
+(de-duplication by caller id), claim expiry and renewal, `release` with `delayMs`, `uncount` and
+`lastError`, `availableAt` timers, dead letters (`deadLetter`, `redrive`, `listDead`), `stats`,
+and `notify` / `subscribe` / `pending` inside the process.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `now` | `() => number` | `Date.now` | clock for claim expiry, backoff and `availableAt` (tests) |
+| `claimTtlMs` | `number` | `120000` | claim expiry when `claim()` passes no `claimTtlMs` |
+| `dedupeWindowMs` | `number` | `86400000` | how long the caller id of an acked item is remembered (24 hours, the minimum an adapter must keep) |
+| `maxDeadLetters` | `number` | `1000` | most dead letters kept. The oldest are dropped past it |
+
+Two agent instances in one process can share one inbox to simulate a multi-instance deployment.
+Pass it as `storage.inbox`.
+
+### `inMemoryBudgetLedger(options?)`
+
+Returns a [`BudgetLedger`](/api/eharness/interfaces/budgetledger/): spent and reserved USD per scope,
+all-or-nothing reservations with expiry, and idempotent `commit`, `release` and `record`. Wire it
+with `budget.ledger` on the agent.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `limits` | `Record<string, number>` | none | static USD limit per scope. A scope without an entry has no limit. There are no periods |
+| `now` | `() => number` | `Date.now` | clock for reservation expiry (tests) |
+| `expiredRetentionMs` | `number` | `3600000` | how long an expired, still open reservation is kept so a late `commit` still charges it |
+
+### `inMemoryStreamLog(options?)`
+
+Returns a [`StreamLogAdapter`](/api/eharness/interfaces/streamlogadapter/): ordered JSON chunks per
+`{ sessionId, turnId }` with idempotent appends by length, `subscribe` notifications, `close`,
+`read` and `expire`. It backs cross-process stream resume (`storage.streams`).
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `retentionMs` | `number` | `600000` | how long a log is kept after `close` (and, unclosed, after its last append), unless `expire(key, ttlMs)` sets another time |
+| `now` | `() => number` | `Date.now` | clock (tests) |
+
+### Wiring them together
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import {
+  inMemoryBudgetLedger,
+  inMemoryInbox,
+  inMemoryMessages,
+  inMemoryState,
+  inMemoryStreamLog,
+} from 'eharness/storage/memory'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  storage: {
+    messages: inMemoryMessages(),
+    state: inMemoryState(),
+    inbox: inMemoryInbox(),
+    streams: inMemoryStreamLog(),
+  },
+})
+```
+
+The budget ledger goes under `budget.ledger.adapter`, and needs `models` for prices. See
+[Models and cost](/guides/integrations/models-and-cost/).
+
+## Behaviour and guarantees
+
+- All five adapters pass the conformance suites of [`eharness/testing`](/modules/testing/), so they
+  are the reference behaviour for your own adapter.
+- Message ids sort by creation time (UUIDv7), and `load` relies on string order of ids.
+- `save` is an upsert by id. `persistEachStep` saves the same assistant message id repeatedly.
+- The in-memory adapters are not a lock. The session lock is a separate port (`SessionLock`), and
+  the core's in-process lock is the default.
+- `maxDeadLetters`, retention and expiry keep the memory stores bounded.
+- Several agent instances in one process may share one adapter to test multi-instance behaviour.
+  Real multi-process needs a shared store.
+
+## Related
+
+- [Writing a storage adapter](/guides/production/writing-a-storage-adapter/)
+- [Multi-instance deployments](/guides/production/multi-instance/)
+- [Testing](/guides/production/testing/)
+- [`eharness/sqlite`](/modules/sqlite/): the durable adapters for one machine
+- API: [`eharness/storage/memory`](/api/eharness-storage-memory/)

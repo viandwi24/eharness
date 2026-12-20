@@ -38,7 +38,7 @@ shape.
 `src/compaction/**` (new `prune.ts`), `src/messages/project.ts` (prune hook point),
 `src/loop/steps.ts` / `src/loop/stop.ts` (thrash stop), `src/skills/**` (version),
 `src/messages/types.ts` (`StopReason`), `src/errors.ts` (warning code), specs 06 / 07 / 10 /
-03, new ADR-0019, `docs/guides/compaction.md`, `docs/guides/skills.md`, `examples/`.
+03, new ADR-0019, `https://viandwi24.github.io/eharness/guides/agents/compaction/`, `https://viandwi24.github.io/eharness/guides/agents/skills/`, `examples/`.
 
 ## Scope
 

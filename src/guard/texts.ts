@@ -30,7 +30,7 @@ export const GUARD_DEFAULT_POLICY: string =
 /**
  * Reason of a judge denial, as the model reads it (`{reason}`).
  *
- * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: docs/guides/guard.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: https://viandwi24.github.io/eharness/guides/agents/guard/). Removed in 1.0 (ADR-0062).
  */
 export const GUARD_DENIED: string =
   'Blocked by the approval guard: {reason} Do not retry the same call; change the approach or ask the user.'
@@ -38,14 +38,14 @@ export const GUARD_DENIED: string =
 /**
  * Reason of a judge escalation (`{reason}`).
  *
- * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: docs/guides/guard.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: https://viandwi24.github.io/eharness/guides/agents/guard/). Removed in 1.0 (ADR-0062).
  */
 export const GUARD_ASK: string = 'The approval guard asks a person to decide: {reason}'
 
 /**
  * Reason when the circuit breaker escalates a would-be denial (`{count}`, `{reason}`).
  *
- * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: docs/guides/guard.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: https://viandwi24.github.io/eharness/guides/agents/guard/). Removed in 1.0 (ADR-0062).
  */
 export const GUARD_BREAKER: string =
   'The approval guard denied {count} calls in a row; a person decides this one: {reason}'
@@ -53,7 +53,7 @@ export const GUARD_BREAKER: string =
 /**
  * Reason when the judge is unavailable (`{error}`).
  *
- * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: docs/guides/guard.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated Use the `auto` mode and classifier of `eharness/permissions` (migration: https://viandwi24.github.io/eharness/guides/agents/guard/). Removed in 1.0 (ADR-0062).
  */
 export const GUARD_UNAVAILABLE: string =
   'The approval guard could not review this call ({error}); a person decides.'

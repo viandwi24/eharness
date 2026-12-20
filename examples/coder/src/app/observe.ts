@@ -1,5 +1,5 @@
 /**
- * `config.observe` adapter (docs/guides/observability.md): the library reports every timed phase of
+ * `config.observe` adapter (https://viandwi24.github.io/eharness/guides/production/observability/): the library reports every timed phase of
  * a turn (`span`) and the counters that mean something is wrong (`count`). The handler runs
  * synchronously inside the runtime, so it only counts and queues a line; the file write is async
  * and best-effort. Slow or failed spans and every counter go to `<userDir>/observe.log` (never to

@@ -31,7 +31,7 @@ import { GROUP_HISTORY_PREAMBLE, GROUP_SPEAKER_PREFIX } from './texts.ts'
 /**
  * Who wrote a group message.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export interface GroupAuthor {
   id: string
@@ -42,7 +42,7 @@ export interface GroupAuthor {
 /**
  * One incoming message of the chat, as the channel adapter reports it.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export interface GroupMessage {
   text: string
@@ -61,21 +61,21 @@ export interface GroupMessage {
 /**
  * Verdict of a `shouldRespond` hook.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export type GroupDecision = 'respond' | 'ignore' | 'default'
 
 /**
  * Why a message did not get an answer.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export type GroupIgnoreReason = 'not-mentioned' | 'bot' | 'loop-limit' | 'ignored'
 
 /**
  * Options of {@link group}.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export interface GroupOptions {
   /** The bot's own author id in this chat; its own messages are never stored or answered. */
@@ -106,7 +106,7 @@ export interface GroupOptions {
 /**
  * Result of {@link routeGroupMessage}.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export type GroupRouteResult =
   | { responded: false; reason: GroupIgnoreReason; messageId: string | undefined }
@@ -115,7 +115,7 @@ export type GroupRouteResult =
 /**
  * Data of the `group.message` kind (a gated-out message; file contents are never stored).
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export interface GroupMessageData {
   author: GroupAuthor
@@ -129,7 +129,7 @@ export interface GroupMessageData {
 /**
  * The part of a session the plugin uses (any `HarnessSession` fits).
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export interface GroupSession {
   send(input: UIMessage, options?: SendOptions): HarnessRun
@@ -140,7 +140,7 @@ export interface GroupSession {
 /**
  * The plugin value, with its `route` method.
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export type GroupPlugin = HarnessPlugin<'group'> & {
   /** Route one incoming message: store it as context or answer it. */
@@ -244,7 +244,7 @@ function checkNumber(
 /**
  * Create the group-chat plugin (spec 16).
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export function group(options: GroupOptions): GroupPlugin {
   checkNumber('historyLimit', options.historyLimit, 0, true)
@@ -442,7 +442,7 @@ export function group(options: GroupOptions): GroupPlugin {
 /**
  * Route one incoming message through a {@link group} plugin (spec 16 §2).
  *
- * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: docs/guides/group-chat.md#deprecated-removed-in-10). Removed in 1.0 (ADR-0062).
+ * @deprecated No replacement in the library: gate and route group messages in your channel layer (`eharness/channels`, `eharness/identity`; migration: https://viandwi24.github.io/eharness/guides/agents/group-chat/). Removed in 1.0 (ADR-0062).
  */
 export function routeGroupMessage(
   group: GroupPlugin,

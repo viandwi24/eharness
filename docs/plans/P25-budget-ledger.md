@@ -33,7 +33,7 @@ conformance suite; a Postgres ledger with periods is an example.
 - ADR-0016 (model catalog and budgets), ADR-0008 (memory adapters only)
 - `src/loop/steps.ts` (`overBudget`, warn thresholds), `src/session/turn.ts` (`budgetOverrun`,
   summarizer usage), `src/models/cost.ts`, `src/compaction/tokens.ts` (context estimate),
-  `examples/budget-and-cost.ts`, `docs/guides/models-and-cost.md`
+  `examples/budget-and-cost.ts`, `https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/`
 
 **AI SDK verified (2026-10-06):** no AI SDK API is involved beyond `LanguageModelUsage` (already
 used); 7.0.128 changes nothing there
@@ -49,7 +49,7 @@ pattern for the example: `UPDATE … SET reserved = reserved + $1 WHERE … AND 
 `memoryBudgetLedger()` in `src/storage/memory.ts`, `src/testing/budget-ledger.conformance.ts`
 (new) + `src/testing/index.ts`, spec 12 §4 (new §4.1), spec 10 §2, ADR-0029 (new),
 `examples/postgres-budget-ledger.ts` (new), `examples/budget-and-cost.ts`,
-`docs/guides/models-and-cost.md`.
+`https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/`.
 
 ## Design
 

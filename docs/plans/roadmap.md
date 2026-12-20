@@ -13,7 +13,7 @@ files, glob and multi-edit, `session.stats()` of the whole request, security def
 results and kind messages), 0.8.0 (published 2026-10-11, git tag `eharness@0.8.0`; see
 [0.8.0](#080)), 0.9.0 (published 2026-10-26, git tag `eharness@0.9.0`; see [0.9.0](#090)).
 0.10.0 shipped the P62 adopter gaps without the SQLite adapters; 0.11.0 added them as
-the subpaths `eharness/sqlite`, `eharness/sqlite/bun` and `eharness/sqlite/node` (ADR-0071) and 0.12.0 added `eharness/codes` (the stop reasons and notice codes without the runtime, ADR-0072). Details: `CHANGELOG.md` and `docs/guides/upgrading.md`.
+the subpaths `eharness/sqlite`, `eharness/sqlite/bun` and `eharness/sqlite/node` (ADR-0071) and 0.12.0 added `eharness/codes` (the stop reasons and notice codes without the runtime, ADR-0072). Details: `CHANGELOG.md` and `https://viandwi24.github.io/eharness/guides/production/upgrading/`.
 
 ## Open items
 
@@ -105,7 +105,7 @@ module exports snapshot (`scripts/exports-snapshot.ts`) is the authoritative lis
 P33–P39 (`docs/plans/README.md`), driven by the team example (`examples/team`) and an internal
 multi-perspective review. Six new Draft subpaths, many session APIs, and a breaking hardening pass
 (renames, trimmed exports, safer defaults; migration lines in the changesets and
-`docs/guides/upgrading.md`).
+`https://viandwi24.github.io/eharness/guides/production/upgrading/`).
 
 | Item | Shipped as |
 |---|---|
@@ -183,7 +183,7 @@ plugin** (done in P31), **AI SDK `Agent` interface adapter** (`asAgent()`) and *
 |---|---|
 | **Delta persistence** | `persistEachStep` rewrites the whole assistant message every step (write amplification on long turns). Options: optional `MessageAdapter.appendParts(sessionId, messageId, parts)` or batched step saves; must keep upsert-by-id semantics as the fallback. |
 | **Projection cache** | Every step re-projects the whole view (quadratic over a long session). Cache the model projection per message id + revision; invalidate on upsert. |
-| **Turn-level tracing** | OpenTelemetry spans per turn / step / tool / compaction around AI SDK's own telemetry. **Partly done in 0.8.0:** `config.observe` reports phase durations and counters (an OpenTelemetry bridge is in `docs/guides/observability.md`); `telemetry` stays the AI SDK pass-through. |
+| **Turn-level tracing** | OpenTelemetry spans per turn / step / tool / compaction around AI SDK's own telemetry. **Partly done in 0.8.0:** `config.observe` reports phase durations and counters (an OpenTelemetry bridge is in `https://viandwi24.github.io/eharness/guides/production/observability/`); `telemetry` stays the AI SDK pass-through. |
 | **Typed `runtime` / `callOptions`** | Infer `ctx.runtime` and `ctx.turn.options` types from the agent config instead of `Record<string, unknown>` / `unknown`. |
 | **Plugin tools in `InferHarnessUIMessage`** | Tool parts of plugin-contributed tools are not in the inferred UI message type yet. |
 | **`TurnBufferAdapter`** | Cross-instance `attach()` (same as "Cross-process resumable streams"; listed here because the inbox makes it the next gap). |

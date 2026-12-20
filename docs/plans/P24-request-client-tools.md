@@ -55,8 +55,8 @@ impact of per-request tools is documented and minimized by a fixed position in t
 `src/loop/prompt.ts` / `src/loop/steps.ts` (tool set + reminder assembly), `SendOptions` in
 `src/agent/session-types.ts`, a shared framing helper (e.g. `src/messages/framing.ts`) if lifted
 from `src/memory/texts.ts`, specs 11 §7 / 05 §2 / 02 §5–§6 / 09 §6, ADR-0028 (new),
-`examples/next-route.ts` (+ demo), `docs/guides/approvals-and-interaction.md` (client tools
-section) or a new `docs/guides/client-tools.md`.
+`examples/next-route.ts` (+ demo), `https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/` (client tools
+section) or a new `https://viandwi24.github.io/eharness/guides/agents/client-tools/`.
 
 ## Design
 

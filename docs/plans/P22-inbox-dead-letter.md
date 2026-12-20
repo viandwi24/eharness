@@ -30,8 +30,8 @@ working.
 - `docs/plans/P19-durable-inbox.md` (design and decided open questions)
 - `src/session/inbox/driver.ts` (claim / release / ack paths, `attempts > 1` reload),
   `src/storage/memory.ts` (`memoryInbox`), `src/testing/inbox-adapter.conformance.ts`,
-  `examples/postgres-inbox.ts` (`eh_inbox_claim`), `docs/guides/multi-instance.md`,
-  `docs/guides/writing-a-storage-adapter.md`
+  `examples/postgres-inbox.ts` (`eh_inbox_claim`), `https://viandwi24.github.io/eharness/guides/production/multi-instance/`,
+  `https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/`
 
 **AI SDK:** none (storage port). Prior art used for the semantics: SQS `maxReceiveCount` + redrive
 (`https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html`),
@@ -46,7 +46,7 @@ devDependency bump.**
 (config `inbox.retry`, `onDeadLetter`, `SessionEvent` member), `memoryInbox()` in
 `src/storage/memory.ts`, `src/testing/inbox-adapter.conformance.ts`, spec 05 §12, spec 04 §6,
 spec 10 §2, ADR-0026 (new), `examples/postgres-inbox.ts`, `examples/inbox.ts`,
-`docs/guides/multi-instance.md`, `docs/guides/writing-a-storage-adapter.md` (inbox section).
+`https://viandwi24.github.io/eharness/guides/production/multi-instance/`, `https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/` (inbox section).
 
 ## Design
 

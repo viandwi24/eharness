@@ -32,7 +32,7 @@ Design and the options that were rejected: [ADR-0061](../decisions/0061-code-san
 - `src/shell/os-sandbox.ts`, `src/shell/sandbox-local.ts` (`denyRead`, resource limits).
 - `src/connectors/builtin.ts` (code capabilities of `files`).
 - `src/filesystem/plugin.ts` (the `filePolicy` service only).
-- `docs/specs/28-code-plugin.md`, ADR-0061, `docs/guides/code-sandbox.md`.
+- `docs/specs/28-code-plugin.md`, ADR-0061, `https://viandwi24.github.io/eharness/guides/integrations/code-sandbox/`.
 - `examples/team/**` parts listed in phase F; `examples/sandboxes/**` (driver examples, not published).
 
 ## Decisions (CTO)
@@ -258,7 +258,7 @@ Decided while building phases A–E (spec 28 records them):
       isolated or not, install policy.
 - [ ] `examples/sandboxes/docker` (a `SandboxSession` over `docker exec`) and
       `examples/sandboxes/pyodide` (in-process, not a security boundary).
-- [ ] Guide `docs/guides/code-sandbox.md`: drivers and isolation table, packages, sizing,
+- [ ] Guide `https://viandwi24.github.io/eharness/guides/integrations/code-sandbox/`: drivers and isolation table, packages, sizing,
       the CSV → script → report walkthrough; production checklist entry.
 - [ ] Changeset (`minor`), board, exports snapshot.
 

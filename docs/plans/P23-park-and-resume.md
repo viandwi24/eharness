@@ -64,7 +64,7 @@ boundary: the parked call is answered, never re-executed (ADR-0014). Pending sta
 `src/registry/wrap.ts` (external tool detection only), `PendingState` in
 `src/messages/types.ts`, `src/session/inbox/driver.ts` (`wait-timeout` items only),
 `src/stream/chat-request.ts` (kind check only), `src/index.ts` exports, specs 11 / 05 / 09 / 04
-/ 03 / 10, ADR-0027 (new), `examples/external-wait.ts` (new), `docs/guides/external-waits.md`
+/ 03 / 10, ADR-0027 (new), `examples/external-wait.ts` (new), `https://viandwi24.github.io/eharness/guides/agents/external-waits/`
 (new, written here; P29 links it).
 
 ## Design
@@ -194,7 +194,7 @@ Normative rules (spec 11 new §4.2 "External waits"):
   - [x] 0.4 pending state (no `v`, no `externals`) still answered by `respond()`; goldens of
         approval / client-tool flows unchanged.
 - [x] `examples/external-wait.ts` (offline: a "build" tool parks, a simulated webhook resolves it;
-      in `examples.test.ts`); guide `docs/guides/external-waits.md` (webhook route, correlation,
+      in `examples.test.ts`); guide `https://viandwi24.github.io/eharness/guides/agents/external-waits/` (webhook route, correlation,
       sweeper, timeouts, idempotent `start`).
 - [x] Changeset; board; gate.
 

@@ -1,0 +1,132 @@
+---
+title: Todos
+description: Give the model a visible checklist for multi-step work, with reminders and an optional "keep going while todos are open".
+sidebar:
+  order: 11
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`todos()` from `eharness/todos` gives the model a checklist for multi-step work. It adds a
+`todo_write` tool, a `data-todos.list` part your UI can render, reminders that do not break the
+prompt cache, and optionally "keep going while todos are open". The continuation is bounded by
+progress, so a model can never loop on its own list.
+
+Frontier models track multi-step work well without a list. Smaller or older models, and long
+unattended turns, benefit most.
+
+## Minimal example
+
+```ts title="todos.ts" sample="guide-todos.ts"
+import { defineHarnessAgent } from 'eharness'
+import { latestTodos, renderTodos, todos } from 'eharness/todos'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [todos({ enforce: true, maxNudges: 3 })],
+})
+
+const session = agent.session('s1')
+const run = session.send('Refactor the parser, then update its tests.')
+
+for await (const chunk of run.stream) {
+  if (chunk.type === 'data-todos.list') console.log(renderTodos(chunk.data.todos))
+}
+await run.result
+
+// After a reload, read the current list back from the stored history.
+console.log(latestTodos(await session.messages()))
+```
+
+The model writes the whole list once it knows the steps, keeps exactly one item `in_progress`, and
+marks items `completed` as it goes. Your code reads the list live from the stream, or later from
+stored history.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `enforce` | `false` | Continue the turn while todos are open. |
+| `maxNudges` | 3 | Continuations per turn the plugin asks for. |
+| `remindEvery` | 5 | Model steps without `todo_write` before open todos are reminded. `0` = never. |
+| `maxItems` | 50 | Maximum items in the list. |
+
+## What the model gets
+
+- A static instruction: write the full list once the steps are known, keep one item
+  `in_progress`, mark items `completed` as soon as they are done, mark them `cancelled` (never
+  silently drop them) when no longer needed, and skip the tool for one-step requests.
+- The tool `todo_write` (`TODO_TOOL`) with input `{ todos: Array<{ content, status, activeForm? }> }`.
+  It **replaces the whole list**.
+- Statuses: `pending`, `in_progress`, `completed`, `cancelled`. `content` is the imperative form
+  ("Run the tests"). `activeForm` is the present continuous for spinners ("Running the tests").
+- Results like `Todo list updated: 2 open, 1 completed.`, then one line per todo: `[x]` completed,
+  `[>]` in progress, `[ ]` pending, `[-]` cancelled (`renderTodos`). More than one `in_progress`
+  is rejected with an `ERROR: ...` result, and the list stays unchanged.
+
+## Render the list in a UI
+
+Every successful `todo_write` writes a persistent `data-todos.list` part `{ todos }` with the fixed
+id `list`, so a message always carries one current list. The model never sees the part itself. With
+`useChat`, read `message.parts` entries of type `data-todos.list`.
+
+| Helper | Use |
+|---|---|
+| `latestTodos(messages)` | The last list of a message array, `[]` if none (a sidebar after reload). |
+| `openTodos(list)` | Items still needing work (`pending` or `in_progress`). |
+| `renderTodos(list)` | The same text lines the model sees, for logs. |
+
+## Where the list lives
+
+The source of truth is the **conversation**. The current list is the input of the last successful
+`todo_write` call on the current branch, read from the model wire before every step. Regenerate,
+edit and rewind therefore always see the right list, and there is no state to roll back.
+
+Compaction may summarize the last `todo_write` away. The plugin adds the list to the summarizer
+context, keeps a copy in plugin state (`plugins.todos.carried`) and reminds the model once after the
+compaction. Known limit: rewinding behind a compaction marker to a point without any `todo_write`
+still shows the carried list.
+
+## Reminders
+
+When open todos exist and `remindEvery` model steps passed without a `todo_write` (or a compaction
+just carried the list), the next step gets a reminder with the open list. It is a step reminder:
+never stored and never part of the system prompt, so the prompt-cache prefix stays stable.
+
+## Enforcement
+
+With `enforce: true`, when the model stops with `complete` while todos are open, the plugin's
+`turn.beforeEnd` hook continues the turn. The continuation reason shows the open list and says:
+continue with the next item, mark blocked items cancelled and say why, ask the user if needed. It is
+stored in the assistant message as a `data-eh.input` part with `source: 'plugin:todos'`.
+
+The plugin stops pushing when:
+
+- it already asked `maxNudges` times in this turn, or
+- the previous nudge changed nothing: the list is the same and no new tool result appeared since.
+
+The core bounds it further with `loop.maxIdleContinues` (default 3), `loop.maxContinues`, budgets
+and aborts. See [Long-running turns](/guides/agents/long-running-turns/). Any other stop
+(`length`, `tool-pending`, `max-steps`, errors, aborts) is never extended. A model that needs the
+user can end the turn by asking without touching the list, or by marking the blocked items
+`cancelled`.
+
+<Aside type="note">
+Enforcement nudges at most `maxNudges` times, and only while the model makes progress. It does not
+guarantee the list ends up complete.
+</Aside>
+
+## Common mistakes
+
+- **Enabling `enforce` for chat agents.** It is meant for long unattended work. In a chat the user is
+  the one who says "continue".
+- **Parsing the tool result text in your UI.** Render the `data-todos.list` part instead.
+- **Expecting a list for one-step requests.** The instruction tells the model to skip the tool.
+
+## Related
+
+- Module: [eharness/todos](/modules/todos/)
+- API: [`todos()`](/api/eharness-todos/functions/todos/), [`latestTodos()`](/api/eharness-todos/functions/latesttodos/), [`renderTodos()`](/api/eharness-todos/functions/rendertodos/)
+- Guides: [Long-running turns](/guides/agents/long-running-turns/), [Context and compaction](/guides/agents/compaction/)
+- Runnable example: [`examples/todos.ts`](https://github.com/viandwi24/eharness/blob/main/examples/todos.ts)

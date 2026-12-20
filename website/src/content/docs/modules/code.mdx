@@ -1,0 +1,232 @@
+---
+title: eharness/code
+description: Let an agent run Python over the virtual file system in a disposable sandbox, with sync in and write-back out.
+sidebar:
+  order: 16
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`code()` gives an agent a `run_python` tool. The agent writes data and a script into the virtual
+file system, runs the script, and the files the script creates appear in the same file system, where
+`read_file`, your UI and other agents see them. No data passes through tool arguments.
+
+The one idea to keep: **the virtual file system is the source of truth, and the sandbox is a
+disposable cache.** Before each run the plugin copies the synced folders into the sandbox (sync-in).
+After the run it copies back what changed (sync-out). If the sandbox disappears, nothing is lost that
+was saved at the end of a run.
+
+```ts
+import { code, syncedSandbox } from 'eharness/code'
+```
+
+`code()` is runtime neutral (Web APIs only). It reaches the sandbox only through the AI SDK
+`Experimental_SandboxSession` type. The ready-made sandboxes `scratchSandbox` and `localSandbox`
+live in [`eharness/shell`](/api/eharness-shell/) and are **Node-only**. **Experimental** (Draft): it
+may change in a minor release before 1.0.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { code } from 'eharness/code'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+import { scratchSandbox } from 'eharness/shell'
+
+const fs = inMemoryFs()
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    filesystem({ fs }), // first: code() requires the `fs` service
+    code({
+      // one sandbox per session; scratchSandbox makes a temp directory and removes it on dispose()
+      sandbox: () => scratchSandbox({ os: { enabled: true, denyReadHome: true } }),
+      requireIsolation: true,
+    }),
+  ],
+})
+```
+
+## Features
+
+### Options
+
+[`code(options)`](/api/eharness-code/functions/code/) takes
+[`CodeOptions`](/api/eharness-code/interfaces/codeoptions/).
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `sandbox` | `CodeSandbox \| (ctx) => CodeSandbox \| Promise<CodeSandbox>` | required | One sandbox per session. Its root is the session's work directory. |
+| `mounts` | `Array<{ virtual: string; readonly?: boolean }>` | `[{ virtual: '/work/' }]` | Prefixes of the virtual file system that are synced. Each must start and end with `/`; mounts may not overlap. |
+| `python.command` | `string` | `'python3'` | The interpreter when no environment is built. One executable, no arguments. |
+| `python.requirements` | `string[]` | none | Build a base environment from these requirement lines. Needs `envRoot` and `installer`. |
+| `python.envRoot` | `string` | none | Absolute directory inside the sandbox where environments are kept, outside the work directory. |
+| `packages.install` | `'off' \| 'allowlist' \| 'any'` | `'off'` | Whether the model gets `install_packages`. |
+| `packages.allow` | `string[]` | none | For `'allowlist'`: names with an optional version specifier. |
+| `packages.indexUrl` | `string` | none | A private index (`pip --index-url`). |
+| `packages.listPath` | `string` | `<first writable mount>.eharness/requirements.txt` | Where the accepted extra packages are stored. |
+| `installer` | `CodeSandbox \| (ctx) => CodeSandbox` | none | The sandbox that builds environments: network on, writes only under `envRoot`. Never used for model code. |
+| `limits` | `Partial<CodeLimits>` | see below | Caps. |
+| `writeBack` | `'success' \| 'always'` | `'success'` | With `'success'`, nothing is written back after a failed run. |
+| `sync` | `boolean` | `true` | `false` when the files are already on the sandbox's disk. The tool then runs the script directly, with no manifest and no write-back report. |
+| `ignore` | `string[]` | `DEFAULT_CODE_IGNORE` | Glob patterns of paths never written back. Replaces the default list. |
+| `access` | `(path, 'read' \| 'write' \| 'delete', ctx) => boolean \| Promise<boolean>` | allow all | Your authority per path, for example a program's read and write globs. |
+| `requireIsolation` | `boolean` | `false` | Refuse to run when the sandbox does not declare isolation. |
+| `risk` | `ToolRisk` | `'write'` on an isolated sandbox, else `'external'` | `metadata.risk` of `run_python`. |
+| `installRisk` | `ToolRisk` | `'external'` | `metadata.risk` of `install_packages`. |
+
+Invalid options throw `EH_CONFIG_INVALID` from `code()`: a mount that does not start and end with
+`/`, overlapping mounts, `install` on without `installer` or `envRoot`, `requirements` without
+`envRoot` and `installer`, `install` on without a writable mount (or `listPath`), `'allowlist'`
+without `allow`, or a non-positive limit.
+
+`DEFAULT_CODE_LIMITS`:
+
+| Limit | Default |
+|---|---|
+| `timeoutMs` | `60_000` |
+| `maxTimeoutMs` | `300_000` |
+| `maxOutputChars` | `30_000` (head and tail, as `bash`) |
+| `maxSyncFiles` | `2_000` per mount set |
+| `maxSyncBytes` | 200 MiB per sync-in |
+| `maxFileBytes` | 50 MiB per file, in and out |
+| `maxWriteBackFiles` | `500` |
+
+`DEFAULT_CODE_IGNORE` is `**/__pycache__/**`, `**/*.pyc`, `**/.ipynb_checkpoints/**` and
+`**/.DS_Store`.
+
+### The sandbox you pass
+
+A [`CodeSandbox`](/api/eharness-code/interfaces/codesandbox/) is an AI SDK
+`Experimental_SandboxSession` with three optional extras:
+
+- `dispose()` is called when the session closes (remove a scratch directory, stop a container).
+- `isolation: { isolated, label }` declares what isolation the driver gives. A `localSandbox` exposes `state()` instead.
+- `listFiles(dir)` is a fast path for sync-out that returns `{ path, size, sha1 }` rows.
+
+The plugin never claims isolation it does not get. A sandbox counts as isolated when it has `state()`
+with `enabled: true` and `network: false`, or when `isolation.isolated` is `true`.
+
+### The `run_python` tool
+
+Input: `{ file?, code?, args?, timeoutSeconds? }`. Give exactly one of `file` (a virtual path under a
+mount) or `code` (inline source, written to `.eh-code/inline.py` and never saved).
+`timeoutSeconds` is capped at `maxTimeoutMs`. The tool name is `RUN_PYTHON_TOOL` (`'run_python'`).
+
+The tool description lists the mounts, the timeout, the relative-path rule and the Python version
+with the installed packages. It is cached per environment, so it changes only when the environment
+changes (prompt-cache prefix). It tells the model to write the script with `write_file` and run it
+with `file`.
+
+The result is always a string and the tool never throws:
+
+```text
+<stdout and stderr interleaved, capped like bash>
+Exit code 0 · 1.2s
+Saved: /work/report.md, /work/chart.png
+Deleted: /work/old.csv
+Not saved: /work/x.csv (changed in the file system while the code ran)
+Not copied in: /work/huge.parquet (larger than 50 MB)
+```
+
+Lines after the footer appear only when non-empty, and each list shows at most 20 paths.
+
+Other outcomes: `(timed out after Ns)`, `(aborted after Ns)`, and
+`ERROR: the sandbox stopped during the run; nothing was saved.` The tool adds hints before the footer
+for a missing module (`x is not installed ...`), for an absolute path under a mount (`Paths are
+relative to the sandbox root: use work/a.csv.`), and for the sandbox's OS denials.
+
+One run per session at a time: a second call waits for the first.
+
+### The `install_packages` tool
+
+Present only when `packages.install` is not `'off'`. Input: `{ packages: string[] }`, 1 to 20
+requirement lines, each a package name with an optional version specifier (`parseRequirement` checks
+them: extras, markers, URLs, paths and options are rejected). With `'allowlist'`, an entry without a
+specifier allows any version, and an entry with one requires exactly that specifier.
+
+It merges the lines with the stored list, builds the workspace environment with the `installer`, and
+writes the list to `packages.listPath`. The result is `Installed: ... They can be imported in the next
+run_python call.`, `REJECTED: <name> is not on the list of allowed packages.`, or
+`ERROR: installing failed: <tail of the installer output>`. On failure the stored list is unchanged.
+
+The tool name is `INSTALL_PACKAGES_TOOL`. Put the list path in the filesystem plugin's
+`readonlyPrefixes` so the model cannot edit it with the file tools. With `install: 'any'` and a
+writable list, the plugin logs a warning at session open.
+
+[`parseRequirement(line)`](/api/eharness-code/functions/parserequirement/) is exported, with
+`ParsedRequirement`, so your own checks can use the same rule.
+
+### Python environments
+
+- **No `requirements`:** the base interpreter is `python.command` (a container image with its packages, or the host's `python3`).
+- **With `requirements`:** the plugin builds `<envRoot>/base-<key>` with the installer the first time it is needed (the first `run_python`, never at session open). It uses `uv` when it is on the installer's PATH, else `venv` and `pip install --only-binary=:all:`. An existing directory with an `.eh-ok` file is reused.
+- **Extra packages:** the stored list gives a workspace environment `<envRoot>/ws-<key>` that sees the base environment's packages. A missing environment is rebuilt before the run and reported as `Rebuilt the package environment (...)`.
+
+Every Python call inside the installer runs isolated (`-I`) with `envRoot` as its working directory,
+so files in the work directory cannot be picked up. The installer's root must not be the work
+directory.
+
+### Sync rules
+
+**Sync-in.** For every mount the plugin lists the virtual file system (metadata only), drops hidden
+paths, paths `access(path, 'read')` refuses, files over `maxFileBytes`, and files beyond the
+`maxSyncFiles` or `maxSyncBytes` caps (all reported as `Not copied in`). It uploads only paths whose
+version differs from the in-memory manifest, so a second run over unchanged files uploads nothing.
+Symlinks in the mount directories are removed first.
+
+**Sync-out.** It lists the sandbox files, diffs against the manifest by sha1, and writes new, changed
+and deleted paths back through the file system with compare-and-set (`ifVersion`). It applies the
+mount's `readonly`, the file policy, `access(path, 'write' | 'delete')` and `maxWriteBackFiles`.
+A file the file system changed meanwhile is not saved (`changed in the file system while the code
+ran`), and the next sync-in brings back the file system's version. Valid UTF-8 is written as text,
+other bytes as binary when the file system supports it. `packages.listPath` is never written back.
+
+**Disposable sandbox.** The first sync writes `.eh-code/marker` with a random id. If a later sync-in
+finds it missing or different (wiped directory, restarted container, another instance), the manifest
+is cleared and the sync-in is full. After a sandbox error the next sync-in wipes the mount
+directories in the sandbox and uploads everything. `.eh-code/` is reserved: never synced, and a mount
+may not map onto it.
+
+Paths: the virtual path `/work/sales.csv` is the sandbox path `work/sales.csv`. Commands run with the
+sandbox root as the working directory, so scripts use relative paths.
+
+### The `codeSandbox` service
+
+Other plugins read it from `ctx.services`:
+
+| Method | Meaning |
+|---|---|
+| `status()` | `{ python?, driver, isolated, install, extras }`. |
+| `reset()` | Drop the manifest. The next sync-in is a full one. |
+
+### `syncedSandbox()`: the bridge without the tools
+
+[`syncedSandbox({ fs, sandbox, mounts, limits?, ignore?, policy?, access?, listCommand? })`](/api/eharness-code/functions/syncedsandbox/)
+is the sync bridge as a reusable object. `code()` uses it, and other plugins can too. It returns a
+`SyncedSandbox` with `syncIn()`, `syncOut(ok)`, `run(command, options)` and `manifest()`.
+
+## Behaviour and guarantees
+
+- **Expected failures are strings.** `ERROR:` and `REJECTED:` texts, never a throw. A sandbox factory that throws fails the session open. `dispose()` errors are logged.
+- **Failed run saves nothing** (with the default `writeBack: 'success'`). Files the run created are removed from the sandbox so a later successful run does not save them.
+- **Per-file errors are caught.** One failing file does not stop the others, and the report never claims nothing was saved after a write happened.
+- **Symlinks.** The driver must not follow symlinks out of the sandbox root. `localSandbox` resolves ancestors with `realpath` and refuses a symlink at the final component. The bridge also removes symlinks before sync-in, and the lister skips them.
+- **The `installer` is never used for model code.**
+- **Order.** `code()` requires the `fs` service, so it must come after `filesystem()`.
+
+<Aside type="caution">
+Without `requireIsolation: true`, `run_python` runs on whatever sandbox you give it. Use an OS
+sandbox with the network off for model-written code, and keep the default risk so approvals still
+apply.
+</Aside>
+
+## Related
+
+- [Code sandbox guide](/guides/integrations/code-sandbox/)
+- [Filesystem guide](/guides/integrations/filesystem/) and [Shell guide](/guides/integrations/shell/)
+- [`eharness/shell`](/modules/shell/) for `scratchSandbox` and `localSandbox` (Node-only).
+- [API reference: `eharness/code`](/api/eharness-code/)

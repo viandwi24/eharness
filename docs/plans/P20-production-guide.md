@@ -8,7 +8,7 @@ Source: 0.4 proposal item **U9**, the design-level risks of the 0.3.1 security a
 ## Goal
 
 Users of the library can find and apply the production patterns that already exist (and the new
-0.4.0 features) without reading the source: a `docs/guides/production-patterns.md` guide, a
+0.4.0 features) without reading the source: a `https://viandwi24.github.io/eharness/guides/production/production-patterns/` guide, a
 security section covering the audit's design-level risks, README / guides / reference updated for
 every 0.4.0 feature, the roadmap cleaned up, and an English results document for users
 that states the final API of U1–U9 and every difference from their proposal.
@@ -38,7 +38,7 @@ the owning phase or as a follow-up).
 
 ## Checklist
 
-### Production-patterns guide (`docs/guides/production-patterns.md`)
+### Production-patterns guide (`https://viandwi24.github.io/eharness/guides/production/production-patterns/`)
 
 - [x] **Ephemeral context:** `refresh: 'turn'` instructions and `step.prepare → { reminder }` for
       group context, live data and retrieved memories; explicit warning that `input.submit

@@ -54,7 +54,7 @@ strings the model can read; a tool-count guard and deferral keep big APIs usable
 `src/openapi/**` (new subpath `eharness/openapi`), `docs/specs/17-openapi-plugin.md` (new),
 ADR-0032 (new: outbound HTTP in a shipped plugin, SSRF defaults), `package.json` `exports`,
 `tsdown.config.ts`, `scripts/check-imports.ts`, `scripts/smoke.mjs`, `CLAUDE.md` (rule 4 list +
-layout), `docs/guides/openapi-tools.md` (new), `examples/openapi-tools.ts` (new, with a small
+layout), `https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/` (new), `examples/openapi-tools.ts` (new, with a small
 fixture spec).
 
 ## Design
@@ -127,7 +127,7 @@ Normative rules (spec 17):
       `authorization` rejected; non-2xx / timeout / network error as strings; risk mapping;
       count guard and `defer: 'auto'`.
 - [x] `examples/openapi-tools.ts` (offline, fake `fetch`) in `examples.test.ts`; guide
-      `docs/guides/openapi-tools.md` (curate with include, describe well, approval for writes).
+      `https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/` (curate with include, describe well, approval for writes).
 - [x] Changeset; board.
 - [x] Gate (incl. `build` + `check:package`).
 

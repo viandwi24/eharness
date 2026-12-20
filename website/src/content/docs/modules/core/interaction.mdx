@@ -1,0 +1,250 @@
+---
+title: Interaction
+description: Approvals, grants, risk, client tools, external waits, respond, regenerate, edit, steering and queues.
+sidebar:
+  order: 5
+---
+
+A turn can stop in the middle and wait for something outside: a person approving a tool call, a
+browser running a client tool, a webhook delivering a result. The stop reason is `'tool-pending'`,
+the waiting state is stored, and any instance can continue the turn later.
+
+## Tool approval
+
+Approval is built on AI SDK `streamText({ toolApproval })`. Never use the deprecated tool-level
+`needsApproval`. Per step the core builds one approval function and combines four inputs. The most
+restrictive status wins: `denied`, then `user-approval`, then `approved`, then `not-applicable`.
+
+1. `approval.policy`: the AI SDK per-tool map or generic function.
+2. `approval.risk[risk ?? 'unknown']`: a status per tool risk.
+3. every `tool.approve` hook, in plugin order.
+4. session grants (below).
+
+A policy or hook that throws, a `tool.approve` hook that does not settle in `hooks.timeoutMs`, or an
+unknown status (a typo such as `'deny'`) counts as `denied`. The function sees the input after
+`tool.before` refinement.
+
+```ts
+const agent = defineHarnessAgent({
+  model,
+  tools: { delete_record: deleteRecord },
+  approval: {
+    risk: { read: 'approved', destructive: 'user-approval', unknown: 'user-approval' },
+    secret: process.env.APPROVAL_SECRET,
+    onNewInput: 'deny',
+  },
+})
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `policy` | none | AI SDK `ToolApprovalConfiguration` |
+| `risk` | none | status per `ToolRisk` and `'unknown'` (tools with no risk) |
+| `secret` | none | HMAC-signs approval requests and verifies the responses |
+| `onNewInput` | `'deny'` | what `send`, `regenerate` and `edit` do while approvals are pending. `'deny'` denies them with `The user sent a new message instead of answering.` `'reject'` fails the run with `EH_PENDING_RESPONSE` |
+
+AI SDK re-validates approved calls when a continuation starts, and it calls the approval function a
+second time. So policies and `tool.approve` hooks must be deterministic and free of side effects, and
+`tool.before` hooks must be deterministic too.
+
+### Tool risk
+
+A tool declares traits in its metadata: `tool({ ..., metadata: { risk, idempotent } })`.
+`risk` is `'read'`, `'write'`, `'destructive'` or `'external'` (an effect outside the system:
+email, a payment). `toolTraits(metadata)` reads them and never throws. Rules:
+
+- App metadata wins. A valid `metadata.risk` is the risk, even when MCP hints suggest a higher one.
+- Hints only tighten. Without an app risk, `destructiveHint: true` gives `'destructive'`, else `openWorldHint: true` gives `'external'`. `readOnlyHint` never lowers a risk.
+- A tool with neither has no risk and uses the `'unknown'` entry.
+- `idempotent` comes only from app metadata.
+
+`tool.approve` events and `ApprovalDecision` carry `risk`, `idempotent` and `hints`.
+
+### Decisions
+
+Every decision reaches `approval.decided` with
+`{ toolName, toolCallId, input, risk?, idempotent?, approved, by, reason?, actor?, approvalId?, remember? }`.
+`by` is `'policy'`, `'risk'`, `'plugin:<name>'`, `'grant'`, `'user'` (an answer through `respond()`)
+or `'new-input'`. The core owns no inbox, endpoint or audit table. Build an approval inbox from
+`TurnResult.pending`, resolve with `respond()` and audit from `approval.decided`.
+
+The `tool.approve` event includes `transcript()`, a restricted view for judges: user text and earlier
+tool calls only. Tool outputs, assistant text and reasoning are left out, so a prompt injection in a
+tool result cannot reach the judge.
+
+### Tools without `execute`
+
+For a client tool or an `externalTool()`, `approved` means "no human needed". It never means "run it
+on the server". The call parks as its normal kind. Only a final `user-approval` creates an approval
+entry.
+
+### Grants
+
+`respond({ approvals: [{ id, approved, remember: 'session' }] })` stores a grant: `'always'` turns a
+`user-approval` into `approved` and `'never'` denies. A grant never overrides `denied`.
+`session.clearGrants(principal?)` clears them. A grant that cannot apply raises `W_GRANT_IGNORED`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `grants.by` | `'session'` | `'principal'` keys grants by the principal who asked, so an owner approving a member's request covers only that member |
+| `grants.applyAt` | `'continuation'` | `'continuation'` applies a new grant after the first step of the continuation, so AI SDK re-validation of just-answered calls is unchanged. `'now'` applies it at once to other calls |
+
+The `tool.grantScope` hook narrows a grant to part of the input, for example a command prefix.
+It returns a scope string, or `null` to say this call cannot be remembered.
+
+### Approval notes
+
+`approvals[].note` (up to 4 000 characters) lets the person add text. For an approved call, the model
+reads it after the tool result as `<user-note tool="..." call="...">`, and the raw note is kept in
+`data-eh.input.approvalNote` for a UI.
+
+## `respond()`
+
+```ts
+session.respond(response: PendingResponse, options?: SendOptions): HarnessRun
+```
+
+```ts
+interface PendingResponse {
+  approvals?: Array<{ id: string; approved: boolean; reason?: string; remember?: 'once' | 'session'; actor?: ApprovalActor; note?: string }>
+  toolOutputs?: Array<{ toolCallId: string; output: unknown } | { toolCallId: string; errorText: string }>
+  externals?: Array<{ waitId: string; output: unknown } | { waitId: string; errorText: string }>
+}
+```
+
+What happens, in order:
+
+1. Validate against the stored pending state. An id that is not pending is `EH_INVALID_INPUT` with `details.reason` `'unknown-id'`. The pending message must still be the newest one (`'stale'`), so a stale answer never authorises anything.
+2. Consume the pending state first, so a replayed request finds nothing pending.
+3. Patch the stored assistant message (approval responses, client tool outputs, `pending: null`).
+4. Continue the **same** assistant message with `originalMessages`. The first step executes approved tools and emits denials before the model is called.
+
+A partial answer (some items still unanswered) is recorded and the run ends `stop: 'tool-pending'`
+with `partial: true`. External waits are never answered partially. Use `resolveWait()` for those.
+`endTurn: 'after-answers' | 'if-denied'` ends the turn after the tools ran without calling the model.
+The turn's `output` option is not carried over a pending stop, so pass it again.
+
+A `respond()` always runs under the principal of the turn that asked, on whichever instance runs it.
+`PendingState` (`TurnResult.pending`, `session.stats()`, `peek.pending()`) lists `approvals`, `clientTools` and
+`externals`, each with its input, risk and, for waits, the timeout.
+
+## Client tools
+
+A client tool has no server `execute`: the browser runs it and answers.
+
+- **Registered on the server**: any AI SDK tool without `execute`. The turn stops `'tool-pending'`, the client answers with `respond({ toolOutputs })`.
+- **Request-scoped**: declared by the request for one turn with `SendOptions.clientTools` (`{ name, description?, inputSchema }`). They are untrusted: validated all-or-nothing, never implicitly allowed, and appended after the static tools. Re-declare them on `respond()`. A changed declaration set raises `W_CACHE_BUST`.
+
+`ClientToolsOptions` (`SendOptions.clientToolsOptions`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `allow` | every valid name | list of names, or a predicate |
+| `maxTools` | `16` | most tools per request |
+| `maxSchemaBytes` | `8192` | most JSON bytes of one schema |
+| `timeoutMs` | never | a call the client never answers expires after this long |
+| `onTimeout` | `{ errorText: CLIENT_TOOL_TIMED_OUT }` | the result of an expired call |
+
+Page context goes with `SendOptions.pageContext`: an array of `{ description, value }` (at most 32
+entries, labels up to 200 characters). It enters the turn reminder framed as data, with tags
+neutralised, and is never stored. `pageContextOptions.maxChars` defaults to 4 000
+(`W_PAGE_CONTEXT_LIMITED` when cut). With `handleChatRequest`, both are off until you set
+`clientTools` and `pageContext` in its options.
+
+## External waits
+
+`externalTool()` makes a tool whose result arrives later, from a webhook, a job, another agent or a
+person. The turn parks without holding a process.
+
+```ts
+import { externalTool } from 'eharness'
+import { z } from 'zod/v4'
+
+const build = externalTool({
+  description: 'Run a CI build and wait for the result',
+  inputSchema: z.object({ ref: z.string() }),
+  outputSchema: z.object({ ok: z.boolean() }),
+  start: async ({ ref }, { waitId }) => {
+    await ci.trigger(ref, { idempotencyKey: waitId })
+    return { correlationId: waitId }
+  },
+  timeoutMs: 3_600_000,
+})
+```
+
+| Option | Meaning |
+|---|---|
+| `description`, `inputSchema` | the tool contract |
+| `outputSchema` | validates results given to `resolveWait()` (`'invalid-result'`) |
+| `start(input, { waitId, toolCallId, ctx, abortSignal })` | starts the outside work **after** the pending state is committed. Returns `{ correlationId?, payload?, timeoutMs?, timeoutAt?, onTimeout? }`. Make it idempotent by `waitId` (`w_<toolCallId>`) |
+| `timeoutMs` | default timeout of every wait of the tool |
+| `onTimeout` | result on timeout. Default `{ errorText: WAIT_TIMED_OUT }` |
+| `metadata` | `{ risk?, idempotent? }` |
+
+Session methods:
+
+| Method | Meaning |
+|---|---|
+| `resolveWait(waitId, { output } \| { errorText })` | record a result from any instance. Returns `continued` (with the run), `recorded` (with `remaining`), `already-resolved` or `not-pending` |
+| `expireWaits(now?)` | apply the timeouts that are due. Returns the expired ids and maybe a run |
+| `pendingWaits()` | the stored external waits |
+
+The first result wins. A repeated `resolveWait` is idempotent. If a crash happens between the commit
+and `start`, an entry still not started after `recovery.staleMs` is dispatched again, so `start` runs
+at least once. A throwing `start` is `W_HOOK_FAILED` and the wait stays parked until a result or its
+timeout. Several waits, approvals and client calls of one step can be pending together.
+
+## Regenerate, edit and rewind
+
+Stored history is append-only. Hiding messages uses the `eh.rewind` kind: a rewind hides every
+message between its `afterId` and itself, except compaction markers and other rewinds.
+
+```ts
+session.regenerate({ messageId?: string, ...sendOptions })
+session.edit({ messageId, input, ...sendOptions })
+```
+
+- `regenerate` re-answers the newest assistant message, or the one you name.
+- `edit` replaces a stored user message (matched by id or `clientId`) and answers it. `input.submit` runs with `via: 'edit'`.
+- A target outside the current view is `EH_INVALID_INPUT` (`'not-found'`, or `'beyond-compaction'` when it was already summarised).
+
+Rewinds never roll back plugin state or outside effects. Use file checkpoints from
+[`eharness/filesystem`](/modules/filesystem/) for files. `regenerate`, `edit` and `respond` always
+reject while a turn runs.
+
+## Steering, queueing and waking
+
+`SendOptions.ifBusy` says what `send()` does when a turn is running.
+
+| Value | Behaviour |
+|---|---|
+| `'reject'` (default) | throws `EH_SESSION_BUSY` |
+| `'queue'` | runs as a turn of its own after the current one |
+| `'steer'` | delivered to the running turn at the next step boundary |
+| `'wait'` | waits for the running turn and the queue ahead (also on `respond()`) |
+| `'collect'` | merged with other collected inputs into one queued turn, debounced by `collect` |
+
+A **steer** passes `input.submit` at once, then arrives at the step boundary as a `data-eh.input` part.
+The loop continues even if the step would have ended. If the turn stops `'tool-pending'` or
+`'aborted'` first, the input is dropped and `session.events()` emits `input-dropped` so the UI can
+restore the text. Any other stop turns it into a queued `send`. `run.delivery` tells which happened.
+Steer and collect cannot ask for structured `output`.
+
+`session.inject(kind, data, { deliver, wake, key, principal })` adds a kind message from outside, for
+example `await session.inject('eh.event', { name: 'build.done', text: 'Build 42 passed' }, { wake: true })`.
+`session.enqueue(input, options)` puts input in the inbox (see
+[Sessions and storage](/modules/core/sessions-and-storage/)).
+
+## Principal
+
+A `Principal` is `{ id, ... }` JSON, at most 2 KiB, with the application's own id. The core never
+checks it. It is `ctx.principal` in hooks and tools. Set it per session
+(`SessionOptions.principal`), per turn (`SendOptions.principal`) or per enqueue. It is stored with
+the inbox item, the active turn and the pending state, so another instance continues with the same
+value.
+
+## Related
+
+- [Approvals and interaction](/guides/agents/approvals-and-interaction/), [Client tools](/guides/agents/client-tools/), [External waits](/guides/agents/external-waits/)
+- [Permissions](/guides/agents/permissions/), [Guard](/guides/agents/guard/), [LLM judge](/guides/agents/llm-judge/)
+- API: [`externalTool`](/api/eharness/functions/externaltool/), [`PendingResponse`](/api/eharness/interfaces/pendingresponse/), [`ClientToolsOptions`](/api/eharness/interfaces/clienttoolsoptions/), [`ApprovalConfig`](/api/eharness/interfaces/approvalconfig/)

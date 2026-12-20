@@ -1,0 +1,258 @@
+---
+title: eharness/mcp
+description: MCP servers as tool sources, with per-session clients, tool pinning, risk levels and untrusted-content framing.
+sidebar:
+  order: 27
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+`eharness/mcp` turns an MCP server into a tool source. Each session gets its own MCP client, the
+server's tools appear next to your own, and results are framed as untrusted data before the model
+reads them. Use it when the tools you need already exist as an MCP server, local (stdio) or remote
+(streamable HTTP or SSE).
+
+It is a thin layer over the optional peer dependency `@ai-sdk/mcp`.
+
+<Tabs syncKey="pkg">
+<TabItem label="npm">
+
+```bash
+npm install @ai-sdk/mcp
+```
+
+</TabItem>
+<TabItem label="pnpm">
+
+```bash
+pnpm add @ai-sdk/mcp
+```
+
+</TabItem>
+<TabItem label="bun">
+
+```bash
+bun add @ai-sdk/mcp
+```
+
+</TabItem>
+<TabItem label="yarn">
+
+```bash
+yarn add @ai-sdk/mcp
+```
+
+</TabItem>
+</Tabs>
+
+`@ai-sdk/mcp` is loaded with a dynamic import at connect time, so importing `eharness/mcp` never
+fails. A missing package becomes a `W_TOOL_SOURCE_FAILED` warning, and a source with
+`connect: 'eager'` fails session open with `EH_CONFIG_INVALID` ("install `@ai-sdk/mcp`"). The module
+is runtime neutral. A stdio server needs a runtime that can spawn processes.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { mcpServerSource } from 'eharness/mcp'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  mcp: [
+    mcpServerSource({
+      name: 'docs',
+      transport: { type: 'http', url: 'https://mcp.example.com/mcp' },
+    }),
+  ],
+})
+```
+
+The tools show up as `docs_<tool>`. `mcp: [...]` and `tools: [...]` are the same slot, `mcp` exists
+for readability.
+
+## Features
+
+### `mcpServerSource(options)`
+
+Returns a `ToolSource` with id `mcp:<name>`. Invalid options throw `EH_CONFIG_INVALID` from the
+call.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | `string` | required | short name, `^[a-z0-9-]{1,32}$`. It is the tool prefix and the source id |
+| `transport` | `McpTransportConfig` or `(ctx) => McpTransportInput` | required | a transport config, or a resolver called once per session |
+| `prefix` | `string` | `` `${name}_` `` | tool name prefix. Use `''` for none |
+| `allow` | `string[]` | all | allow list of the server's tool names, before prefixing |
+| `deny` | `string[]` | none | deny list, before prefixing |
+| `defer` | `boolean \| 'auto'` | `'auto'` | defer tools so the model finds them with `tool_search`. `'auto'` defers when more than 20 tools remain after allow and deny |
+| `connect` | `'lazy' \| 'eager'` | `'lazy'` | connect at the first turn, or at session open |
+| `pinDefinitions` | `boolean` | `true` for `http` and `sse`, else `false` | pin tool definitions on first connect and exclude changed ones |
+| `wrapUntrusted` | `boolean` | `true` | frame results as untrusted content |
+| `maxRetries` | `number` | `0` | retries of `tools/call` requests only, not connect |
+| `timeoutMs` | `number` | `15000` | limit for connecting and for listing tools |
+| `refresh` | `'session' \| 'turn'` | `'session'` | list once per session, or before every turn |
+| `risk` | `ToolRisk` or `(tool) => ToolRisk \| undefined` | derived | trusted risk of the server's tools |
+
+### Transports
+
+`transport` is a config for `createMCPClient`, such as `{ type: 'http', url, headers }` or
+`{ type: 'sse', url }`. For stdio, or any custom transport, pass a resolver that returns a **new**
+transport per call:
+
+```ts
+import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio'
+import { mcpServerSource } from 'eharness/mcp'
+
+const files = mcpServerSource({
+  name: 'files',
+  transport: () =>
+    new Experimental_StdioMCPTransport({ command: 'npx', args: ['-y', 'some-mcp-server'] }),
+})
+```
+
+A resolver also gets the session context, so per-user credentials work:
+`transport: (ctx) => ({ type: 'http', url, headers: { Authorization: tokenFor(ctx) } })`.
+An `MCPTransport` instance passed directly is rejected with `EH_CONFIG_INVALID`, because one client
+is created per session and an instance cannot be shared.
+
+### Lifecycle
+
+- One MCP client per session. It is created at the first turn (`lazy`) or at session open
+  (`eager`), and closed when the session closes or is evicted, or when session open fails.
+- An eager connect that fails for another reason than the missing package does not fail session
+  open. It logs a warning, and the first `list()` retries the connect.
+- `list()` calls the server, applies allow and deny, prefixes names and sets deferral. A failing
+  listing closes the client, so the next turn reconnects.
+- Connection failures and timeouts (`EH_MCP_TIMEOUT`) raise `W_TOOL_SOURCE_FAILED`. The source
+  contributes zero tools and is asked again after a backoff. The turn goes on.
+- If the client is closed under a running turn, the call that hits it reconnects, lists again,
+  re-checks the pin and retries **once**. No other error is retried, because a request that reached
+  the server must never run twice.
+
+### Pinning tool definitions
+
+A remote server can change a tool's description or schema after you trusted it. With
+`pinDefinitions`, the first successful connect stores a fingerprint of every server tool in the
+session state (`mcp:<name>:pins`). On later listings, changed or added tools are **excluded** and
+reported once per listing as `W_MCP_DRIFT`, with `details.tools` (the excluded server names) and
+`details.sessionId`. Pins are never updated by a drifted listing.
+
+Surface that warning to the owner as "changed on the server", and give them an explicit accept
+action:
+
+```ts
+import { clearMcpPins } from 'eharness/mcp'
+
+await clearMcpPins(agent, sessionId, 'docs')
+```
+
+`clearMcpPins(agent, sessionId, name, { stateAdapter? })` removes the pins of one session, and they
+are re-created on the next listing. It finds the source by `name` in the agent's own `mcp` or `tools`
+config. If there is none, more than one, or the instance is shared by several agents, it throws
+`EH_CONFIG_INVALID` instead of guessing. Pass `stateAdapter` when the session used a storage
+override. Never clear pins automatically: accepting is the owner's decision.
+
+### Risk and approvals
+
+MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) stay in the
+tool's `metadata.annotations`. They are untrusted and only tighten the derived risk:
+`destructiveHint: true` gives `'destructive'`, otherwise `openWorldHint: true` gives `'external'`.
+`readOnlyHint` never lowers the risk.
+
+`risk` is the trusted override. A constant sets it for every tool of the server
+(`risk: 'read'` for a read-only server you trust). A function gets
+`{ name, annotations }` (the server name before prefixing, and the annotations as sent) at every
+listing, and returns a `ToolRisk` or `undefined` to keep the derived one. A function that throws or
+returns a bad value keeps the derived risk and logs a warning. See the
+[approvals guide](/guides/agents/approvals-and-interaction/) and the
+[permissions guide](/guides/agents/permissions/).
+
+### Untrusted results
+
+With `wrapUntrusted` (default), the model-visible projection of text results, structured JSON
+results and thrown error messages is wrapped by `untrustedContent(text, { source: 'mcp', name: '<server>/<tool>' })`. Images, files and the `isError` flag are unchanged. The stored UI output stays
+the raw MCP result. Include `UNTRUSTED_CONTENT_INSTRUCTIONS` from the core in your instructions so
+the model knows how to treat the frame. `mcpServerSource` exposes tool calls only, not resources.
+
+### `remoteMcpSource(spec)`
+
+`mcpServerSource` over a streamable-HTTP transport whose auth provider returns a fresh bearer token
+for **every** request, so a refreshed OAuth token is used without reconnecting. Remote definitions
+are pinned by default.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `name`, `url` | `string` | required | source name and server URL |
+| `headers` | `Record<string, string>` | none | static headers such as API keys |
+| `getAccessToken` | `() => Promise<string>` | none | bearer token read per request |
+| `allow`, `deny`, `prefix`, `defer` | as above | as above | same meaning as in `mcpServerSource` |
+| `risk` | `ToolRisk` | derived | a constant only |
+| `timeoutMs`, `refresh`, `pinDefinitions` | as above | as above | same meaning as in `mcpServerSource` |
+
+`bearerAuthProvider(getAccessToken)` is the auth provider on its own. It never starts an
+authorization: a rejected token fails with `EH_PROVIDER_AUTH` and the connection should be reconnected.
+`listRemoteMcpTools(spec)` connects once, returns `{ name, description?, annotations? }[]` and closes
+the client. [`eharness/connectors`](/api/eharness-connectors/) uses both.
+
+```ts title="modules-mcp.ts" sample="modules-mcp.ts"
+import { defineHarnessAgent } from 'eharness'
+import { clearMcpPins, mcpServerSource, remoteMcpSource } from 'eharness/mcp'
+
+const docs = mcpServerSource({
+  name: 'docs',
+  transport: { type: 'http', url: 'https://mcp.example.com/mcp' },
+  allow: ['search', 'fetch_page'], // server tool names, before the `docs_` prefix
+  risk: 'read', // a trusted read-only server: no approval prompt for these tools
+  timeoutMs: 10_000,
+  refresh: 'turn', // list again before every turn
+})
+
+const tracker = remoteMcpSource({
+  name: 'tracker',
+  url: 'https://tracker.example.com/mcp',
+  getAccessToken: async () => process.env.TRACKER_TOKEN ?? '', // read for every request
+  deny: ['delete_issue'],
+  defer: 'auto', // tool_search when the server exposes more than 20 tools
+})
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  mcp: [docs, tracker],
+  onWarning: (warning) => {
+    // W_MCP_DRIFT: a pinned tool definition changed on the server and was excluded.
+    if (warning.code === 'W_MCP_DRIFT') console.warn(warning.message, warning.details)
+  },
+})
+
+// After the owner reviewed the changed tools, trust the current definitions again.
+await clearMcpPins(agent, 'chat-1', 'tracker')
+await agent.close()
+```
+
+## Behaviour and guarantees
+
+- A server that does not answer in `timeoutMs` never holds up the turn or the other sources.
+- Tool names are validated (`^[a-zA-Z0-9_-]{1,64}$`). Invalid names are skipped with
+  `W_INVALID_TOOL_NAME`. Reserved names are skipped with `W_SHADOWED`.
+- Large results are limited like any tool output (`toolOutput`), and image and audio parts can be
+  offloaded to files when the filesystem plugin provides `toolMedia`.
+- A model that sends a JSON-encoded string where an object is declared gets its input repaired
+  before approval and execution, because MCP schemas are not validated by the AI SDK
+  (`W_TOOL_INPUT_REPAIRED`).
+- Credentials belong in the transport, not in instructions. A per-user resolver keeps one user's
+  token out of another user's session.
+
+<Aside type="caution">
+A remote server you do not control can change what its tools do. Keep `pinDefinitions` on, give
+write-capable tools an honest `risk`, and keep the approval policy on for them.
+</Aside>
+
+## Related
+
+- [Tools and MCP guide](/guides/agents/tools-and-mcp/)
+- [Approvals and interaction](/guides/agents/approvals-and-interaction/)
+- [Connectors](/guides/integrations/connectors/)
+- [Production checklist](/guides/production/production-checklist/)
+- API: [`eharness/mcp`](/api/eharness-mcp/), [`mcpServerSource`](/api/eharness-mcp/functions/mcpserversource/), [`clearMcpPins`](/api/eharness-mcp/functions/clearmcppins/)

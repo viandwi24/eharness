@@ -1,0 +1,282 @@
+---
+title: "Agent runtimes (Claude Code, Codex, Antigravity, OpenCode)"
+description: Run an official coding-agent CLI as a delegated worker or as the model of an agent, with pinned versions, profiles, logins and sandbox modes.
+sidebar:
+  order: 40
+  label: Agent runtimes
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+An **agent runtime** is an official coding-agent CLI that eharness starts as a separate process:
+Claude Code, Codex, Antigravity or OpenCode. The CLI owns its loop, its tools and its own sandbox.
+eharness owns everything around it: the profile, the installed version, the process, the progress
+people see, the cost and the resume handle.
+
+Use a runtime when you want a mature coding agent without rebuilding one, and you still want your
+own agent, sessions, approvals and cost tracking around it. The modules are
+[`eharness/harness`](/modules/harness/) (runtime-neutral) and `eharness/harness/node` (installer,
+drivers and login; Node only). Both are **experimental**: they may change in a minor release.
+
+## Two ways to use a runtime
+
+| | Delegation (`harnessWorker`) | Runtime as the model (`harnessLanguageModel`) |
+|---|---|---|
+| Who is the agent | Your agent, with your tools and prompt | The CLI itself |
+| How the CLI is reached | A tool `delegate_to_<profile>` the model calls with a task | Every model call is one turn of the CLI |
+| Your tools | Used by your agent | Ignored (the call warns `unsupported`) |
+| Approvals | Your approval rules apply before the run starts (risk `external`) | The CLI's permission mode decides |
+| Cost | Charged to the turn, with the cost the CLI reports | Priced with the CLI's own cost |
+| Pick it when | A larger agent hands off coding tasks | The whole agent should be Claude Code (or another CLI) |
+
+Both share the same profiles, installer and drivers.
+
+## 1. Set up a manager
+
+A **profile** is a configured runtime: a pinned version, an auth method, a model, a permission mode
+and limits. The **manager** stores profiles, resolves binaries and starts runs. The installer
+fetches versions into a folder you choose.
+
+```ts title="runtimes.ts" sample="runtimes-setup.ts"
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { createHarnessManager } from 'eharness/harness'
+import {
+  claudeCodeDriver,
+  codexDriver,
+  nodeHarnessInstaller,
+  reapHarnessOrphans,
+} from 'eharness/harness/node'
+import { inMemoryProfileStore } from 'eharness/providers'
+
+const root = join(homedir(), '.my-harness')
+const installer = nodeHarnessInstaller({ root })
+
+export const manager = createHarnessManager({
+  store: inMemoryProfileStore(), // seal it in production: apiKey and oauthToken are secrets
+  drivers: { 'claude-code': claudeCodeDriver(), codex: codexDriver() },
+  installs: installer,
+  profileDir: (profileId) => join(root, 'profiles', profileId),
+})
+
+await reapHarnessOrphans(root) // kill CLI processes a crashed server left behind
+
+await installer.install('claude-code', '2.1.339')
+
+await manager.put({
+  id: 'work',
+  runtime: 'claude-code',
+  label: 'Claude Code',
+  settings: {
+    version: '2.1.339', // an exact pin; 'system' uses the binary on the host
+    authMethod: 'api-key',
+    apiKey: process.env.ANTHROPIC_API_KEY,
+    permissionMode: 'edit',
+    sandbox: 'os',
+    maxUsdPerRun: 2,
+  },
+})
+
+console.log(await manager.check('work')) // { ok, installed, authReady, problems, ... }
+```
+
+- `claudeCodeDriver()`, `codexDriver()`, `antigravityDriver()` and `opencodeDriver()` are the
+  drivers. Register one per runtime you use.
+- `store` is any [`ProfileStore`](/modules/providers/) of kind `harness`. The shipped store is in
+  memory. Settings can hold secrets (`apiKey`, `oauthToken`), so seal the store in production with
+  `sealedProfileStore`.
+- `profileDir` gives every profile its own isolated folder (mode 0700). The CLI keeps its config,
+  history and login there, so profiles never see each other's state.
+- `reapHarnessOrphans(root)` at boot kills CLI processes that a crashed server left behind. It
+  reads pid files from `<root>/runs/<profileId>/` and only kills a process whose command line
+  matches the recorded binary.
+
+## 2. Install a version
+
+Runtimes are pinned to an exact version so a CLI update never changes behaviour under you. The
+installer supports three sources:
+
+| Runtime | Installer | Notes |
+|---|---|---|
+| Claude Code | npm, exact pin | The installed binary must print the pinned version |
+| Codex | npm, exact pin | |
+| OpenCode | GitHub release, exact pin | 2.x is a release asset, not an npm package. A sha256 is required |
+| Antigravity | `system` only | No versioned download yet: use the binary on the host |
+
+`installer.available(runtime)` lists installable versions and tags (`latest` resolves to an exact
+version and is never stored). `installer.install(runtime, version)` installs into
+`<root>/runtimes/<runtime>/<version>`, verifies `--version`, then renames atomically. A lock keeps
+two processes from installing one version. A profile with `version: 'system'` skips the installer
+and runs the binary found on `PATH`.
+
+## 3. Choose how the CLI signs in
+
+`authMethod` on a profile decides where credentials come from:
+
+| `authMethod` | Credential | Personal |
+|---|---|---|
+| `api-key` | `apiKey` (and an optional gateway `baseURL`) | No |
+| `oauth-token` | `oauthToken`, for example the output of `claude setup-token` | Yes |
+| `cli-login` | The CLI's own login, stored in the profile folder | Yes |
+| `system` | The login of the host user (the host's `HOME`) | Yes |
+
+A **personal** profile is one person's own plan. By default only its owner (`settings.ownerId`) can
+use it; widen that with `allowPersonal` on the worker. Vendor terms generally restrict serving other
+people through one person's plan, so tell owners what you allow.
+
+For `cli-login`, drive the CLI's own flow from your UI with `startHarnessLogin`. It returns a
+session with the sign-in `url`, an optional device `code`, redacted `output`, `sendInput(text)`
+for a code the user pastes back, and a `done` promise. `checkHarnessAuth` later asks the CLI
+whether it is signed in. eharness never reads the credentials the CLI writes. OpenCode's
+interactive provider picker cannot be scripted, so use `api-key` for OpenCode on a server.
+
+## 4. Delegate with the worker plugin
+
+`harnessWorker` adds one tool per enabled profile, named `delegate_to_<id>`. The tool takes
+`{ task, resume? }`, streams progress to the UI while the CLI works, and returns a compact text
+with the final answer.
+
+```ts title="delegate.ts" sample="runtimes-worker.ts"
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { defineHarnessAgent } from 'eharness'
+import { harnessWorker } from 'eharness/harness'
+import { manager } from './runtimes-setup.ts'
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  instructions: 'Delegate code changes to the coding runtime and summarise what it did.',
+  plugins: [
+    harnessWorker({
+      manager,
+      // one scratch folder per session, never the application's own data directory
+      cwd: async ({ sessionId, profileId }) => {
+        const dir = join('/var/tmp/work', sessionId, profileId)
+        await mkdir(dir, { recursive: true })
+        return dir
+      },
+    }),
+  ],
+})
+
+// The model now has a tool named delegate_to_work.
+const run = agent.session('job-1').send('Add a README to the project.')
+console.log((await run.result).stop)
+```
+
+- `cwd` is required. Return a scratch folder per session, never your application's data directory.
+- The CLI's session id is stored in the plugin's session state. The next call resumes the same CLI
+  conversation when the profile, folder and version still match. A resumed run that fails drops the
+  handle and the next run starts fresh.
+- Enabling or disabling a profile takes effect on the next turn: the tool list is rebuilt per turn.
+- Failures return text that starts with `Error:`. They never throw into your loop.
+- `onRun` receives a record (`profileId`, `version`, `finish`, `usage`, `costUsd`, `durationMs`)
+  after each run, for audit logs.
+- Aborting the turn interrupts the run: SIGINT, then SIGTERM after 5 seconds, then SIGKILL.
+
+## 5. Use a runtime as the model
+
+`harnessLanguageModel` returns an AI SDK model whose every call is one turn of the CLI behind a
+profile. Pass it as the agent's `model`.
+
+```ts title="runtime-model.ts" sample="runtimes-model.ts"
+import { defineHarnessAgent } from 'eharness'
+import { type HarnessSessionHandle, harnessLanguageModel } from 'eharness/harness'
+import { manager } from './runtimes-setup.ts'
+
+// The application decides where the resume handle lives. This sketch keeps it in memory.
+let handle: HarnessSessionHandle | undefined
+
+export const agent = defineHarnessAgent({
+  model: harnessLanguageModel({
+    manager,
+    profileId: 'work',
+    cwd: '/var/tmp/work/chat-1',
+    session: {
+      get: () => handle,
+      set: (next) => {
+        handle = next
+      },
+    },
+  }),
+  contextWindow: 1_000_000, // the CLI keeps its own context
+  compaction: false,
+  instructions: 'You are the repository maintainer.',
+})
+```
+
+- The CLI runs with its own tools in `cwd`. Your agent's `tools` are ignored. Its tool use shows
+  as reasoning lines in the stream.
+- Give `session` a place to keep the resume handle. With a handle only the new user content is
+  sent. Without one the prompt is the instructions plus a compact transcript, capped by
+  `maxTranscriptChars` (default 60 000).
+- Turn compaction off. The CLI keeps its own context, so eharness has nothing to summarise.
+- The stream finishes with the summed usage and `providerMetadata.eharness.cost`, so the turn is
+  priced with the number the CLI reports.
+- `guard` runs before anything starts. Return a string to answer the call without running the
+  CLI, for example to keep a personal login owner-only.
+- A failed run, a disabled profile or a CLI that cannot start ends the stream with a readable
+  error. It never hangs.
+
+## Permission modes
+
+One set of names, mapped by each driver to that CLI's own flags:
+
+| `permissionMode` | Meaning |
+|---|---|
+| `read-only` (default) | May read and run read-only commands. Never edits |
+| `edit` | May edit files in the working folder. Risky actions are refused per CLI |
+| `full` | No prompts. Needs `sandbox: 'os'`, or `allowUnsandboxedFull: true` on the profile |
+
+There is no mid-run approval bridge yet. A CLI that would ask a person runs in a mode that never
+asks, so `read-only` and `edit` refuse instead. Antigravity's `read-only` is a plan-only mode that
+may still write its own plan notes, and OpenCode's `read-only` has no shell. `read-only` still
+allows reading the web (Claude Code `WebFetch`, OpenCode `webfetch`), so a prompt-injected agent
+could send what it read to a URL it fetches.
+
+Other profile limits: `maxTurns`, `maxUsdPerRun`, `timeoutMs` (default 30 minutes), `idleTimeoutMs`
+(default 5 minutes without an event) and `workdir`. `extraArgs` accepts only `--flag[=value]` of
+unreserved long flags, because flags that load code or widen access are reserved.
+
+## The OS sandbox and containers
+
+`sandbox: 'os'` wraps the CLI in the OS sandbox of [`eharness/shell`](/modules/shell/): macOS
+Seatbelt or Linux bubblewrap. Everything is readable and writes are limited to the working folder.
+
+<Aside type="caution" title="Containers often cannot run it">
+Bubblewrap needs unprivileged **user namespaces**. Most containers and hardened kernels refuse
+them, even when `bwrap` is installed. eharness probes the sandbox once per process, and a profile
+with `sandbox: 'os'` on such a host fails every run with a readable message instead of bwrap's
+own error. Your options are to enable user namespaces for the container, to set
+`sandbox: 'none'` (and keep `permissionMode` at `read-only` or `edit`, since `full` then needs
+`allowUnsandboxedFull`), or to run the CLIs on a host where the sandbox works.
+</Aside>
+
+You can run the same check yourself with `probeOsSandbox()` from `eharness/shell`, for example to
+disable the `os` option in your settings UI.
+
+## Good to know
+
+- The CLI's environment is explicit. Parent `ANTHROPIC_*`, `OPENAI_*`, `CODEX_*`, `CLAUDE_*`,
+  `GEMINI_*` and `GOOGLE_*` values never leak into it. Secrets travel in environment variables,
+  never in argv.
+- Drivers redact secret values from streamed text, tool output and errors, including a secret
+  split across two deltas.
+- A failed CLI run is a result with `finish.reason: 'error'`, never an exception.
+- Runs of one profile in one session run one at a time, because they share one resume handle.
+- Auto-update and telemetry are switched off per runtime where the CLI allows it.
+- Treat the CLI's answer as untrusted text, as you would a subagent's.
+- Test your own driver with `harnessDriverConformance` from [`eharness/testing`](/modules/testing/).
+
+## Related
+
+- Modules: [harness](/modules/harness/), [providers](/modules/providers/), [shell](/modules/shell/),
+  [subagent](/modules/subagent/).
+- API reference: [`harnessWorker`](/api/eharness-harness/functions/harnessworker/),
+  [`harnessLanguageModel`](/api/eharness-harness/functions/harnesslanguagemodel/),
+  [`createHarnessManager`](/api/eharness-harness/functions/createharnessmanager/),
+  [`nodeHarnessInstaller`](/api/eharness-harness-node/functions/nodeharnessinstaller/).
+- Guides: [Providers and profiles](/guides/integrations/providers-and-profiles/),
+  [Shell](/guides/integrations/shell/).
+- Spec: [37 External agent runtimes](https://github.com/viandwi24/eharness/blob/main/docs/specs/37-harness.md).

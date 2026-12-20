@@ -59,7 +59,7 @@
  *
  *   TEAM_BACKUP_DIR   where backups are written (default `team-backups/` in the OS temporary directory: cleared on a container restart, never on the data volume; download a backup to keep it). Schedule and retention are in Settings > Backups
  *
- * New to this file? docs/guides/walkthrough-server.md follows a request through it: the boot
+ * New to this file? https://viandwi24.github.io/eharness/examples/team-walkthrough/ follows a request through it: the boot
  * order (providers, connectors, then the reconcile pass of section 6-7), the activity feed and its
  * retention (13), `createTeamHttp` (14) and `Bun.serve` with `idleTimeout: 0` (16).
  */

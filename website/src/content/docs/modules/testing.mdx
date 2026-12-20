@@ -1,0 +1,207 @@
+---
+title: eharness/testing
+description: Scripted models, plugin test helpers, fault injection and runner-agnostic conformance suites for your adapters.
+sidebar:
+  order: 37
+---
+
+`eharness/testing` is what you import in your own test files. It gives you a scripted language
+model that plays a fixed conversation, helpers to unit-test a plugin without opening a session, a
+fault-injecting storage wrapper, and conformance suites that prove your adapters satisfy the
+contracts the core relies on. Nothing here is tied to a test runner: a suite returns a list of named
+async cases, and registering them takes one line.
+
+```ts
+import { scriptedModel, resolvePlugin, messageAdapterConformance } from 'eharness/testing'
+```
+
+It is runtime neutral and imports the core only through its public entry. It needs the `ai` peer,
+because the scripted model is built on `ai/test`.
+
+## Minimal example
+
+Script the model, run a real turn and assert on the wire.
+
+```ts
+import { tool } from 'ai'
+import { defineHarnessAgent } from 'eharness'
+import { scriptedModel } from 'eharness/testing'
+import { z } from 'zod/v4'
+
+const ping = tool({ description: 'Ping', inputSchema: z.object({}), execute: async () => 'pong' })
+
+const model = scriptedModel([
+  { toolCalls: [{ toolName: 'ping', input: {} }] }, // step 0
+  { text: 'Done.' }, // step 1
+])
+
+const agent = defineHarnessAgent({ model, contextWindow: 100_000, tools: { ping } })
+const result = await agent.session('s1').send('Ping it').result
+console.log(result.stop, result.steps) // complete 2
+console.log(model.prompts.length) // 2: the wire of every call
+```
+
+## Features
+
+### `scriptedModel(steps, options?)`
+
+Returns a `MockLanguageModelV4` that takes one entry per model call. One eharness step is one call,
+and so is a `generateText` call such as the compaction summarizer, so one script can drive a
+conversation that compacts. It records what it received:
+
+| Property | Meaning |
+|---|---|
+| `prompts` | the prompt (model wire) of every call so far, in call order |
+| `calls` | the full options of every call (tools, tool choice, provider options) |
+
+A step is an object, or a function that builds one from the call options. Without `parts`, the
+stream is: optional reasoning, optional text, tool calls, optional stream error, then finish.
+
+| Step field | Type | Meaning |
+|---|---|---|
+| `text` | `string` | the answer text |
+| `reasoning` | `string` | reasoning text, emitted before the text |
+| `toolCalls` | `{ toolName; input; toolCallId? }[]` | tool calls. The id defaults to `call-<call>-<i>` |
+| `finishReason` | `'stop' \| 'length' \| 'content-filter' \| 'tool-calls' \| 'error' \| 'other'` | defaults to `'tool-calls'` when there are tool calls, else `'stop'` |
+| `usage` | `{ inputTokens?; outputTokens?; cacheReadTokens?; cacheWriteTokens? }` | defaults to 10 in and 5 out |
+| `throws` | `unknown` | thrown by `doStream` before streaming starts, for example an `APICallError` with status 429 |
+| `streamError` | `unknown` | emitted as an `error` part before `finish` |
+| `requestBody` | `unknown` | reported as `request.body` |
+| `responseHeaders` | `Record<string, string>` | reported as `response.headers` |
+| `providerMetadata` | `Record<string, Record<string, unknown>>` | reported on the call, for example a billed cost |
+| `delayMs` | `number` | delay before every stream part, for abort and timeout tests |
+| `parts` | `ScriptedStreamPart[]` | raw stream parts. Replaces everything above except `throws` and `delayMs` |
+
+Options: `provider` (default `'mock'`, use `'anthropic.messages'` to test cache options) and
+`modelId` (default `'scripted'`). Calls honour their abort signal.
+
+### `scriptedProvider(options)`
+
+A provider definition whose models are scripted, for code that uses
+[`eharness/providers`](/api/eharness-providers/). `models` maps a model id to its steps, `info` gives
+limits and prices per id, `id` defaults to `'scripted'`. A model id that is not listed gets an empty
+script and fails when called. The `created` map holds the scripted models built so far, so you can
+assert on their prompts.
+
+### `resolvePlugin(plugin, options?)` and `fakeHarnessContext`
+
+`resolvePlugin` resolves one plugin the way a session does, without opening a session or touching
+storage. Boot checks run through `defineHarnessAgent`, so a plugin the core would refuse (a missing
+service, a duplicate tool, a bad name) is refused here with the same error.
+
+```ts
+import { definePlugin } from 'eharness'
+import { resolvePlugin } from 'eharness/testing'
+
+const plugin = definePlugin({ name: 'demo', setup: () => ({ instructions: 'Be brief.' }) })
+const resolved = await resolvePlugin(plugin)
+console.log(resolved.instructions) // ['Be brief.']
+```
+
+| Option | Meaning |
+|---|---|
+| `plugins` | other plugins of the agent, so `requires` is satisfied and their data parts are known |
+| `services` | what `ctx.services.<name>` answers. An unknown name throws `EH_SERVICE_MISSING` |
+| `ctx` | overrides of the context that tool factories, instructions and hooks receive |
+
+The result has `name`, `tools` (setup tools first, then session tools, factories already called),
+`toolSources` (not opened), `hooks` (names, setup phase first), `instructions` (dynamic ones
+evaluated), `services`, `ctx` and `runHook(name, event?, overrides?)`. `runHook` calls the hook the
+way the core does and resolves to `undefined` when the plugin does not register it. If a plugin
+registers the same hook in both phases, every registration runs and the last result is returned.
+
+`fakeHarnessContext(plugin, overrides?)` is the context on its own: a no-op stream and logger,
+plugin state kept in memory, no principal and no turn. Any `HarnessContext` field can be replaced
+(`principal`, `session`, `runtime`, `stream`, `state`, `services`, `turn`).
+
+Limits: the stream writer records nothing, session-phase contributions are not boot-validated (as in
+the core), and `session()` dispose functions are not called.
+
+### `chaosStorage(inner, options?)`
+
+Wraps the message, state, inbox and lock ports of one backend with seeded faults a real database
+produces, so you can run multi-instance behaviour against a store that conflicts, lags and loses
+leases. The fault sequence is deterministic for a `seed`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `seed` | `1` | seed of the fault sequence |
+| `conflictRate` | `0` | probability of a conflict: `setIf` answers `false`, `acquire` rejects `EH_SESSION_BUSY`, `claim` answers `[]` |
+| `conflictPorts` | all three | which of `'state' \| 'lock' \| 'inbox'` conflict |
+| `delayMs` | `0` | longest random delay added to every call |
+| `failRate` | `0` | probability that inbox `ack`, `release` or `notify` fails before taking effect |
+
+The result adds `inner` (the untouched storage), `faults` (counters), `set(rates)` to change rates
+while running, and `expireLease(sessionId)` to lose the lock holder's lease. With concurrent
+instances the order still depends on timing, so assert invariants, not exact fault counts.
+
+### Conformance suites
+
+Each suite takes a factory and returns `ConformanceCase[]`, each `{ name, run }`. Register them with
+any runner:
+
+```ts
+import { test } from 'bun:test'
+import { inMemoryMessages, inMemoryState } from 'eharness/storage/memory'
+import { messageAdapterConformance, stateAdapterConformance } from 'eharness/testing'
+
+for (const c of messageAdapterConformance(() => inMemoryMessages())) test(c.name, c.run)
+for (const c of stateAdapterConformance(() => inMemoryState(), { requireSetIf: true })) {
+  test(c.name, c.run)
+}
+```
+
+| Suite | Checks |
+|---|---|
+| `messageAdapterConformance` | `MessageAdapter`: id ordering, upsert, `fromId` / `beforeId` / `limit`, isolation, copies, optional `lastId` |
+| `stateAdapterConformance` | `StateAdapter`: get and set, and `setIf` compare-and-set (`requireSetIf`) |
+| `inboxAdapterConformance` | `InboxAdapter`: claims, expiry, release, dead letters, de-duplication |
+| `lockConformance` | `SessionLock`: never blocks, one winner, idempotent release. Optional `peer`, `expire`, `leaseOwnerTakeover` |
+| `streamLogConformance` | `StreamLogAdapter` |
+| `budgetLedgerConformance` | `BudgetLedger`. The factory receives the case's static limits |
+| `multiInstanceConformance` | a whole backend shared by several agent instances, with real agents and a scripted model |
+| `fileSystemConformance` | `FileSystem` of [`eharness/filesystem`](/modules/filesystem/) |
+| `skillSourceConformance` | `SkillSource` (the `SKILL_SOURCE_FIXTURE` skills) |
+| `idGeneratorConformance` | message id generators: monotonic, sortable |
+| `activityStoreConformance` | `ActivityStore`; the factory returns `{ store, peer? }` |
+| `httpConformance` | `eharness/http` handlers; the factory returns `{ fetch, baseUrl? }` |
+| `profileStoreConformance` | `eharness/providers` profile stores |
+| `connectionStoreConformance`, `credentialStoreConformance`, `enablementStoreConformance`, `flowStoreConformance` | `eharness/connectors` stores |
+| `personStoreConformance` | `eharness/identity` person stores |
+| `outboxStoreConformance` | `eharness/channels` outbox stores |
+| `handoffStoreConformance` | `eharness/handoff` stores |
+| `scheduleStoreConformance` | `eharness/scheduler` stores |
+| `browserProfileStoreConformance` | `eharness/browser` profile stores |
+| `harnessDriverConformance` | `eharness/harness` drivers |
+
+`multiInstanceConformance({ makeStorage, connect?, cleanup?, latencyMs? })` runs: B reads A's turn,
+an approval asked by A answered by B runs the tool once, steers and queued inputs reach the running
+turn once, a crashed turn recovers without re-executing the tool, concurrent sends neither overlap
+nor duplicate. Cases that need an inbox or a lock are skipped when the storage has none.
+
+### Other helpers
+
+| Export | Meaning |
+|---|---|
+| `assertStoredSessionInvariants(state, messages, { quiescent? })` | checks the invariants of a stored session (spec 05 §15). Every multi-instance case ends with it |
+| `schemaCheckedMessages(adapter)`, `assertValidUIMessage(message)` | wrap a `MessageAdapter` so every saved message is validated against the AI SDK UI message schema |
+| `fakeHarnessDriver(options?)`, `fakeInstallRegistry(table)` | a scripted `HarnessDriver` (records `inputs` and `interrupts`) and an install registry over a table, for `eharness/harness` |
+| `fakeCdpPeer(options?)`, `fakeCdpError`, `FAKE_PASS` | a fake Chrome DevTools peer for `eharness/browser` tests |
+
+## Behaviour and guarantees
+
+- A conformance case rejects on failure. Cases use unique session ids, so adapters can share a store.
+- Tests must not assume wall-clock timing. Wait for an event, or inject a clock (`now` options).
+- `scriptedModel` entries are consumed in call order. A call past the end of the script fails, which
+  is how you notice an agent that took more steps than you expected.
+- `scriptedModel` is for tests only: it makes no network calls.
+- Run your own adapter through every suite that applies. A suite is the contract, and the
+  memory adapters pass all of theirs.
+
+## Related
+
+- [Testing guide](/guides/production/testing/)
+- [Writing a storage adapter](/guides/production/writing-a-storage-adapter/)
+- [Evals](/guides/production/evals/)
+- [Writing a plugin](/guides/agents/writing-a-plugin/)
+- API: [`eharness/testing`](/api/eharness-testing/)

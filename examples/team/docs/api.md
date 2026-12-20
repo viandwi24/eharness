@@ -14,7 +14,7 @@ Tags: `system`, `agents`, `chats`, `library`, `memory`, `settings`, `routines`, 
 `approvals`, `events`.
 
 Chat, session reads, the attention answers and the event feed are **`eharness/http`** (spec 26,
-[guide](../../../docs/guides/http-server.md)), mounted on this app in `http/routes/harness.ts`
+[guide](https://viandwi24.github.io/eharness/guides/integrations/http-server/)), mounted on this app in `http/routes/harness.ts`
 (`createHarnessHttp` in `infra/eh/harness-http.ts`). Their OpenAPI entries are documentation only
 (hand-written in `http/schemas/harness.ts`); the library validates and answers those routes.
 

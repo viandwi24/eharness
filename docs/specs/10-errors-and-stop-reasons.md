@@ -331,7 +331,7 @@ type ObserveEvent =
 | `warning` | count | every warning (`code`), before deduplication |
 
 Counters are reported for every occurrence even when the default warning handler deduplicates the
-text. See the [observability guide](../guides/observability.md) for an OpenTelemetry bridge.
+text. See the [observability guide](https://viandwi24.github.io/eharness/guides/production/observability/) for an OpenTelemetry bridge.
 
 ## 5. Fixed texts
 

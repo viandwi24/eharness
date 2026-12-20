@@ -52,7 +52,7 @@ the schema. Two modes: `'tool'` (default, a `final_answer` tool) and `'native'` 
 `src/session/**` (send options, run/result typing, end sequence), `src/loop/**` (stop rule,
 retry continuation, per-turn tool), new `src/output/` folder inside core (not a subpath),
 `src/messages/{types,data-parts,texts}.ts`, `src/agent/session-types.ts`, specs 03 / 04 / 05 /
-10 / 11, ADR-0023, `docs/guides/structured-output.md` (new), `examples/structured-output.ts`.
+10 / 11, ADR-0023, `https://viandwi24.github.io/eharness/guides/agents/structured-output/` (new), `examples/structured-output.ts`.
 
 ## Design
 
@@ -135,7 +135,7 @@ Normative rules (spec 05 new §3.3 "Structured output"):
   - [x] budgets / `maxSteps` / abort during retry keep their stop reasons;
   - [x] plugin `turn.beforeEnd` continuation still runs first.
 - [x] Implement.
-- [x] Guide `docs/guides/structured-output.md` (+ `guides/README.md` row); offline example
+- [x] Guide `https://viandwi24.github.io/eharness/guides/agents/structured-output/` (+ `guides/README.md` row); offline example
       `examples/structured-output.ts` in `examples.test.ts`.
 - [x] `reference.md`; changeset; board.
 

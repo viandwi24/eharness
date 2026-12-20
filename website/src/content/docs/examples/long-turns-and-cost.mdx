@@ -1,0 +1,144 @@
+---
+title: "Long turns and cost"
+description: "Examples for step budgets, USD budgets, todos, context pruning, compaction flush and memory."
+sidebar:
+  order: 3
+---
+
+These examples keep long conversations affordable and on track.
+
+Every file here runs offline. Without `AI_GATEWAY_API_KEY` a scripted model plays a fixed
+conversation (`examples/shared/model.ts`). Set the key and the same file talks to a real model
+through the Vercel AI Gateway. Clone the repository and run `bun install` once.
+
+## Long-running turns
+
+No small step cap, but a progress guard that stops a turn that repeats itself (`stuck`), and a wrap-up step when the step budget runs out (`max-steps`).
+
+The progress guard stops a repeated failing call:
+
+```ts title="examples/long-running.ts"
+const looping = defineHarnessAgent({
+  model: exampleModel([again, again, again, again, again, again, { text: 'never reached' }]),
+  contextWindow: 200_000,
+  tools: { fetch_page: fetchPage },
+  loop: { progress: { repeats: 3, window: 20, errorStreak: 5, nudges: 1 } }, // the defaults
+  onWarning,
+})
+```
+
+The wrap-up asks the model for a summary when steps run out:
+
+```ts title="examples/long-running.ts"
+const busy = defineHarnessAgent({
+  model: exampleModel([
+    page(1),
+    page(2),
+    page(3),
+    { text: 'Read pages 1–3 of 10. Next: continue with page 4.' },
+  ]),
+  contextWindow: 200_000,
+  tools: { fetch_page: fetchPage },
+  loop: { maxSteps: 3, wrapUp: true }, // default: 500 steps, wrapUp on
+  onWarning,
+})
+```
+
+Run it with `bun examples/long-running.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/long-running.ts).
+
+## Budget and cost
+
+A model catalog from a models.dev excerpt prices every turn. A tool reports a nested model call with `ctx.turn.addUsage`, and budgets stop a turn with `cost-cap`. A second part shares one budget ledger between two instances.
+
+```ts title="examples/budget-and-cost.ts"
+const agent = defineHarnessAgent({
+  model,
+  models, // also supplies the context window (200k) — no `contextWindow` needed
+  budget: { maxTurnUsd: 0.5, maxSessionUsd: 0.9, warnAt: 0.8 },
+  storage: { state },
+  onWarning: (w) => console.log(`  warning ${w.code}: ${w.message}`),
+  plugins: [meter],
+```
+
+Run it with `bun examples/budget-and-cost.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/budget-and-cost.ts).
+
+## Todos
+
+The model plans with `todo_write`, the UI renders the list, and `enforce: true` keeps the turn going while todos are open, bounded by `maxNudges` and by progress.
+
+```ts title="examples/todos.ts"
+const agent = defineHarnessAgent({
+  model,
+  contextWindow: 200_000,
+  instructions: 'You edit reports.',
+  plugins: [todos({ enforce: true, maxNudges: 3, remindEvery: 5 })],
+})
+```
+
+Run it with `bun examples/todos.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/todos.ts).
+
+## Context pruning
+
+The same tool-heavy session with pruning off and on. With pruning, old tool outputs become a short placeholder in the request only, so summaries run later. Stored messages stay byte-identical.
+
+```ts title="examples/context-prune.ts"
+    compaction: {
+      model: exampleModel(Array.from({ length: TURNS }, (_, i) => ({ text: `Summary ${i + 1}.` }))),
+      maxSummaryTokens: 200,
+      ...(prune === undefined ? {} : { prune }),
+    },
+```
+
+Run it with `bun examples/context-prune.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/context-prune.ts).
+
+## Compaction flush
+
+Before history is summarised the agent gets one short internal turn to save what must survive, into memory files and through a custom tool. Both requests merge into one flush that leaves no trace in the conversation.
+
+```ts title="examples/compaction-flush.ts"
+  contextWindow: 100_000,
+  storage: { messages },
+  compaction: { model: compactionModel, keepLast: 0, maxSummaryTokens: 300 },
+  plugins: [
+    filesystem({ fs, hiddenPrefixes: ['/memories'] }),
+    memory({
+      roots: (ctx) => [{ path: `/memories/users/${String(ctx.runtime.userId)}`, write: true }],
+      flushOnCompaction: true,
+    }),
+    factLog,
+  ],
+  onWarning: (w) => console.log(`warning ${w.code}: ${w.message}`),
+})
+```
+
+Run it with `bun examples/compaction-flush.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/compaction-flush.ts).
+
+## Per-user memory
+
+Memory files per user plus a read-only organisation root, a pinned profile in every turn reminder, an audit hook, and memory hidden from the generic file tools.
+
+```ts title="examples/memory.ts"
+  plugins: [
+    // the generic file tools never see /memories
+    filesystem({ fs, hiddenPrefixes: ['/memories'] }),
+    memory({
+      roots: (ctx) => [
+        { path: `/memories/users/${String(ctx.runtime.userId)}`, write: true, label: 'this user' },
+        { path: '/memories/org', label: 'company style guide' },
+      ],
+      pinned: (ctx) => [`/memories/users/${String(ctx.runtime.userId)}/profile.md`],
+      onWrite: (e, ctx) => {
+        audit.push(`${ctx.runtime.userId} ${e.op} ${e.path} (${e.after?.size ?? 0} bytes)`)
+      },
+    }),
+  ],
+})
+
+```
+
+Run it with `bun examples/memory.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/memory.ts).
+
+## Related
+
+- Guides: [Long-running turns](/guides/agents/long-running-turns/), [Compaction](/guides/agents/compaction/), [Memory](/guides/agents/memory/), [Todos](/guides/agents/todos/), [Models and cost](/guides/integrations/models-and-cost/).
+- Modules: [todos](/modules/todos/), [memory](/modules/memory/), [limits](/modules/limits/).

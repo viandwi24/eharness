@@ -1,0 +1,136 @@
+---
+title: "Approvals and waits"
+description: "Examples for risk-based approvals, an LLM guard, parking a turn on a webhook, group bots and OpenAPI tools."
+sidebar:
+  order: 4
+---
+
+Examples about who may do what, and what an agent does while it waits for someone else.
+
+Every file here runs offline. Without `AI_GATEWAY_API_KEY` a scripted model plays a fixed
+conversation (`examples/shared/model.ts`). Set the key and the same file talks to a real model
+through the Vercel AI Gateway. Clone the repository and run `bun install` once.
+
+## Risk-based approvals
+
+Tools declare a risk in their metadata, `approval.risk` maps risks to statuses, pending approvals carry the tool input, `respond()` records who answered, and an `approval.decided` hook sees every decision for your audit table.
+
+```ts title="examples/risk-approvals.ts"
+  approval: {
+    // read runs without asking (and is audited as `by: 'risk'`); destructive, external and tools
+    // without a risk need a person. A stricter `policy` or `tool.approve` hook would still win.
+    risk: {
+      read: 'approved',
+      destructive: 'user-approval',
+      external: 'user-approval',
+      unknown: 'user-approval',
+    },
+  },
+```
+
+Run it with `bun examples/risk-approvals.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/risk-approvals.ts).
+
+## An LLM approval guard
+
+A permissive base policy lets the agent act alone and a cheap judge model reviews every non-read call. The judge sees only the user's messages and the tool calls, never tool output, so an injected instruction in a fetched page cannot talk to it. It denies, allows or escalates to a person.
+
+```ts title="examples/approval-guard.ts"
+  // permissive base: the guard decides what needs a person (it can only tighten)
+  approval: { risk: { read: 'approved', write: 'approved', external: 'approved' } },
+  plugins: [
+    guard({
+      model: judge,
+      policy: 'Internal figures may be emailed to @acme.com addresses the user asked for.',
+    }),
+  ],
+```
+
+Run it with `bun examples/approval-guard.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/approval-guard.ts).
+
+## External waits
+
+A build tool hands work to CI and the turn parks without holding a process. A webhook arriving at another instance records the result with `resolveWait()` and the same assistant message continues. A wait that never reports back resolves through its timeout.
+
+A tool that parks the turn:
+
+```ts title="examples/external-wait.ts"
+const build = externalTool({
+  description: 'Run a CI build for a git ref and wait for its result.',
+  inputSchema: z.object({ ref: z.string() }),
+  outputSchema: z.object({ ok: z.boolean(), summary: z.string() }),
+  // runs once per call, after the step ended and before the turn parks; `waitId` is stable, so a
+  // retried start is idempotent for the CI system
+  start: ({ ref }, { waitId }) => {
+    ci.set(waitId, ref)
+    return { correlationId: `ci:${ref}`, payload: { ref } }
+  },
+  timeoutMs: 60_000,
+  onTimeout: { output: { ok: false, summary: 'The build did not report back in time.' } },
+})
+```
+
+Resolve it from any instance:
+
+```ts title="examples/external-wait.ts"
+// 2. the webhook reaches another instance: record the result, continue the same message
+const webhook = worker.session('chat-1')
+console.log(`B: pending waits → ${(await webhook.pendingWaits()).map((w) => w.waitId).join(', ')}`)
+```
+
+Run it with `bun examples/external-wait.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/external-wait.ts).
+
+## Group chat
+
+One agent in a chat with two people and another bot. It answers only when mentioned or replied to, sees missed messages once and in order, and cannot be dragged into a bot-to-bot loop.
+
+```ts title="examples/group-chat.ts"
+const groupPlugin = group({
+  botId: 'harness-bot',
+  botName: 'Harness',
+  allowBots: ['helper-bot'],
+  maxBotTurns: { count: 2, windowMs: 60_000 },
+})
+
+const agent = defineHarnessAgent({
+  model,
+  contextWindow: 200_000,
+  instructions: 'You are Harness, a friendly assistant in a team chat.',
+  plugins: [groupPlugin],
+})
+```
+
+Route every incoming message through the plugin:
+
+```ts title="examples/group-chat.ts"
+for (const message of incoming) {
+  const result = await routeGroupMessage(groupPlugin, session, message)
+  if (result.responded) {
+    const done = await result.run.result
+    console.log(`${message.author.name}: answered (${done.stop})`)
+  } else {
+    console.log(`${message.author.name}: ${result.reason}`)
+  }
+```
+
+Run it with `bun examples/group-chat.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/group-chat.ts).
+
+## OpenAPI tools
+
+An OpenAPI document as agent tools, offline: curation with `include`, an application-supplied base URL and auth header (the spec's `servers` entry is ignored), risk from the HTTP method, and errors as strings. The subpath is deprecated, kept for compatibility.
+
+```ts title="examples/openapi-tools.ts"
+const orders = openApiSource({
+  spec,
+  name: 'orders',
+  baseUrl: 'https://orders.example.com/v1',
+  headers: (ctx) => ({ authorization: `Bearer ${String(ctx.runtime.token)}` }),
+  include: { tags: ['orders'] },
+  fetch: fakeFetch,
+```
+
+Run it with `bun examples/openapi-tools.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/openapi-tools.ts).
+
+## Related
+
+- Guides: [Approvals and interaction](/guides/agents/approvals-and-interaction/), [Guard](/guides/agents/guard/), [External waits](/guides/agents/external-waits/), [Group chat](/guides/agents/group-chat/), [OpenAPI tools](/guides/integrations/openapi-tools/).
+- Modules: [permissions](/modules/permissions/), [guard](/modules/guard/), [group](/modules/group/), [openapi](/modules/openapi/), [handoff](/modules/handoff/).

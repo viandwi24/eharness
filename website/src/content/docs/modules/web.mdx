@@ -1,0 +1,120 @@
+---
+title: eharness/web
+description: A web_fetch tool that turns one URL into Markdown with SSRF guards, and a provider-agnostic web_search tool. Includes eharness/web/node for DNS checks.
+sidebar:
+  order: 39
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+This page covers two import paths. `eharness/web` has `webFetch()` (one URL to Markdown, with guards against requests to private networks) and `webSearch()` (a search tool where you supply the provider). `eharness/web/node` has `nodeResolveHost`, a DNS resolver for `webFetch`. Both tools carry risk `external`, so your approval policy applies. Every symbol is experimental.
+
+```ts
+import { webFetch, webSearch } from 'eharness/web'
+import { nodeResolveHost } from 'eharness/web/node' // Node-only
+```
+
+<Aside type="caution" title="Node-only part">
+Only `eharness/web/node` is Node-only (it imports `node:dns`). The main `eharness/web` entry uses Web APIs (`fetch`, `URL`, `TextDecoder`) and runs everywhere, but it has no DNS. That is why the resolver is injectable.
+</Aside>
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { webFetch, webSearch } from 'eharness/web'
+import { nodeResolveHost } from 'eharness/web/node'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    webFetch({ resolveHost: nodeResolveHost, deny: ['*.internal-corp.example'] }),
+    webSearch({
+      // your provider: any search API, or a model with a search tool
+      search: async (query, { allowedDomains, blockedDomains, signal }) => {
+        const found = await mySearchApi(query, { allowedDomains, blockedDomains, signal })
+        return { text: found.summary, sources: found.results.map((r) => ({ title: r.title, url: r.url })) }
+      },
+    }),
+  ],
+})
+
+declare function mySearchApi(
+  query: string,
+  options: { allowedDomains?: string[]; blockedDomains?: string[]; signal?: AbortSignal },
+): Promise<{ summary: string; results: Array<{ title: string; url: string }> }>
+```
+
+## Features
+
+### `webFetch()` options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `allow` | `string[] \| HostPredicate` | none | Trusted hosts: private hosts, unusual ports and plain `http` are accepted for them. |
+| `deny` | `string[] \| HostPredicate` | none | Hosts that are never fetched. Wins over `allow`. |
+| `onlyAllowed` | `boolean` | `false` | A strict allow-list: only hosts matching `allow` can be fetched. |
+| `maxBytes` | `number` | `5 MiB` | Bytes read from the body. |
+| `maxChars` | `number` | `30000` | Characters returned. |
+| `timeoutMs` | `number` | `15000` | Timeout. |
+| `maxRedirects` | `number` | `5` | Redirect hops. |
+| `toMarkdown` | `(html, url) => string` | built-in converter | HTML to Markdown. Plug `turndown` here for fidelity. |
+| `resolveHost` | `(host) => Promise<string[]>` | none | Resolve a name to addresses, to refuse names that point at private addresses. |
+| `fetch` | `typeof fetch` | global | Injectable fetch. |
+| `wrapUntrusted` | `boolean` | `true` | Frame page content as `<untrusted-content source="web_fetch" url="...">`. |
+| `toolName` | `string` | `'web_fetch'` | Tool name (`WEB_FETCH_TOOL`). |
+| `userAgent` | `string` | `'eharness-web-fetch/0'` | User agent header. |
+
+A host pattern is `example.com` (that host only), `*.example.com` (subdomains, not the apex) or `*`, optionally with `:port`, case-insensitive. A `HostPredicate` is `(host, ctx) => boolean | Promise<boolean>`: the answer can depend on the person or tenant. Predicates fail closed. An `allow` predicate that throws does not trust the host. A `deny` predicate that throws refuses it.
+
+### The `web_fetch` tool
+
+Input is `{ url, prompt? }`. Rules, in order:
+
+1. Only `http` and `https`. URLs with credentials are refused.
+2. A `deny` match returns `ERROR: <host> is not allowed`.
+3. A host not trusted by `allow` is checked. IP literals and local names (`localhost`, `*.local`, `*.internal`, single-label names) in private, loopback, link-local, CGNAT and similar ranges are refused. Ports other than 80 and 443 are refused. With `resolveHost`, a name that resolves to a private address is refused. `http` is upgraded to `https`.
+4. Redirects are handled manually. A same-host redirect is followed. Another host returns `REDIRECT: <url> ...` so the model's next call is checked again.
+5. A non-2xx status returns `ERROR: <url> returned HTTP <status> ...`. Unsupported content types return an error.
+6. HTML goes through `toMarkdown`. The result is capped at `maxChars` with a truncation note.
+
+Output starts with `URL: <final url> · <status> · <bytes> bytes`, then an optional `(Focus: <prompt>)` line, then the content.
+
+### Closing the DNS hole
+
+The library has no DNS because the core is runtime neutral. Without `resolveHost`, a public name that points at a private address (`169.254.169.254.nip.io`) is **not** caught. Servers that fetch for untrusted users should pass a resolver. On Node, import `nodeResolveHost` from `eharness/web/node`:
+
+| Function | What it does |
+|---|---|
+| `nodeResolveHost(host)` | Resolves all IPv4 and IPv6 addresses with `dns.lookup(host, { all: true })`, so `/etc/hosts` and search domains apply. IP literals resolve to themselves. Rejects when the name does not resolve. |
+
+Creating `webFetch` without `resolveHost` and without `onlyAllowed` emits the warning `W_WEB_NO_RESOLVER` once per session. DNS rebinding between the resolve step and the connection is not prevented. For strict environments, pin the resolved address in a custom `fetch`. The [web guide](/guides/integrations/web/) shows the recipe.
+
+### `webSearch()` options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `search` | `(query, options) => Promise<SearchResult>` | required | Runs one search. The library has no provider code. A throw becomes an `ERROR:` text. |
+| `wrapUntrusted` | `boolean` | `true` | Frame findings and sources as one `<untrusted-content source="web_search">` block. |
+| `toolName` | `string` | `'web_search'` | Tool name (`WEB_SEARCH_TOOL`). |
+
+`SearchOptions` carries `allowedDomains`, `blockedDomains`, `signal` and `ctx` (the session context: use `ctx.principal`, `ctx.session.id` or `ctx.runtime` to attribute, limit or key a paid call per person or tenant).
+
+`SearchResult` is `{ text, sources, usage?, model? }`. Sources are `{ title?, url }`. `usage` is charged to the turn (`ctx.turn.addUsage`, source `web_search`), and `model` prices it from the agent's `models`.
+
+Tool input is `{ query (at least 2 characters), allowed_domains?, blocked_domains? }`. Output is the answer text, then `Sources:` and one `- <title> — <url>` line per source. `No results found.` is returned for no text and no sources.
+
+## Behaviour and guarantees
+
+- Both tools return failures as `ERROR:` strings and never throw for expected problems: a timeout, an abort, a bad status, a refused host.
+- Page text and search findings are data, never instructions. They are framed with `untrustedContent()` unless you turn it off, and the tool descriptions say so.
+- Trusted hosts (`allow`) skip the private-address, port and `http` rules. Use `allow` for your own internal services only.
+- `deny` wins over `allow`.
+- Search does not need a model call from the library: whatever you do in `search` is yours, including provider keys and cost tracking.
+
+## Related
+
+- Guide: [Web](/guides/integrations/web/)
+- Related: [Permissions](/modules/permissions/) (`WebFetch(domain:...)` rules)
+- API reference: [`eharness/web`](/api/eharness-web/), [`webFetch()`](/api/eharness-web/functions/webfetch/), [`webSearch()`](/api/eharness-web/functions/websearch/), [`eharness/web/node`](/api/eharness-web-node/)

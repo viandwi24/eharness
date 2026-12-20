@@ -57,7 +57,7 @@ Tool input `{ url, prompt? }`. Rules, in order:
      ignored (the fetch reports it). **Without `resolveHost` a public hostname that resolves to a
      private address is NOT blocked** (DNS-based SSRF; the library has no DNS, it is runtime-neutral):
      servers fetching on behalf of untrusted users must pass `resolveHost` (ready Node resolver
-     `nodeResolveHost` from `eharness/web/node`; guide: `docs/guides/web.md`). Creating `webFetch` without
+     `nodeResolveHost` from `eharness/web/node`; guide: `https://viandwi24.github.io/eharness/guides/integrations/web/`). Creating `webFetch` without
      `resolveHost` and without `onlyAllowed` emits `W_WEB_NO_RESOLVER` once per session. DNS rebinding
      between the resolve and the fetch is not prevented; the guide shows a pinned-IP `fetch` recipe.
    - `http` is upgraded to `https`.

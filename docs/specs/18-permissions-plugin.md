@@ -510,7 +510,7 @@ them.
 **`modelClassifier({ model, instructions?, environment?, maxContext?, timeoutMs?, maxRetries?, maxOutputTokens?, temperature?, cache?, onModelCall? })`**
 is the ready classifier: a thin wrapper over the **shared judge engine** (`createJudge` in core,
 role `decide`; [ADR-0060](../decisions/0060-shared-llm-judge-engine.md), guide
-[LLM judge: two modes](../guides/llm-judge.md)): one AI SDK `generateText` call with `Output.object`
+[LLM judge: two modes](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)): one AI SDK `generateText` call with `Output.object`
 (`{ decision: 'allow' | 'block', reason }`). Role `decide` is the one that may approve; the same engine
 under `guard()` (spec 15) runs with role `tighten` and never approves. The engine's
 verdict cache is **off** here by default (`cache: { maxEntries?, ttlMs? }` turns it on, in the

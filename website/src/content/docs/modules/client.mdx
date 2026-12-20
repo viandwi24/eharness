@@ -1,0 +1,313 @@
+---
+title: eharness/client
+description: The browser side of eharness/http - a typed client, a chat session with resume and steering, a live activity feed and an attention inbox, plus React bindings.
+sidebar:
+  order: 14
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/client` is the browser counterpart of [`eharness/http`](/modules/http/). It gives you a
+typed fetch client, an AI SDK chat transport, a framework-neutral chat session (history paging, resume
+after a reload, steering, stop), an activity feed over SSE with reconnect and restart detection, and
+an attention inbox. `eharness/client/react` adds React hooks without a React peer dependency.
+
+```ts
+import { createHarnessClient, createChatSession, createActivityFeed } from 'eharness/client'
+import { createReactBindings } from 'eharness/client/react'
+```
+
+The only runtime import is `ai`. Everything from `eharness/http`, `eharness/activity` and the core is
+a type. It uses Web APIs only (`fetch`, `ReadableStream`, `AbortController`): no DOM access, no
+`EventSource`, no `localStorage`. It is **experimental** (Draft): it may change in a minor release
+before 1.0.
+
+The chat object stays yours (`useChat` from `@ai-sdk/react`, or `Chat` from `@ai-sdk/svelte`). The
+module never implements a chat of its own.
+
+## Minimal example
+
+```tsx title="chat.tsx" sample="modules-client.tsx"
+import { useChat } from '@ai-sdk/react'
+import { createHarnessClient } from 'eharness/client'
+import { createReactBindings } from 'eharness/client/react'
+import * as React from 'react'
+
+// Where eharness/http is mounted. The headers function runs on every request.
+const client = createHarnessClient({
+  baseUrl: '/api',
+  headers: () => ({ authorization: `Bearer ${localStorage.getItem('token') ?? ''}` }),
+})
+
+const { useChatSession, useActivityFeed, useAttention } = createReactBindings(React)
+
+export function ChatPage({ sessionId }: { sessionId: string }) {
+  const { state, session, chat } = useChatSession(
+    {
+      client,
+      sessionId,
+      transportOptions: { ifBusy: 'steer' }, // the server must allow steer in chat.ifBusy
+      notify: (level, text) => console[level === 'error' ? 'error' : 'log'](text),
+    },
+    useChat,
+  )
+
+  // One feed per client: refetch state when the stream (re)connects or events were missed
+  const { state: feed } = useActivityFeed({
+    client,
+    isBusy: () => state.busy,
+    onResync: () => void session.refetch(),
+  })
+
+  // Everything that waits for a person in this session and its children
+  const { state: inbox, list } = useAttention({ client, sessionId })
+
+  return (
+    <div>
+      <p>Feed: {feed.status}</p>
+      {state.hasOlder && <button onClick={() => void session.loadOlder()}>Older</button>}
+      {chat.messages.map((message) => (
+        <p key={message.id}>
+          {message.parts.map((part) => (part.type === 'text' ? part.text : null))}
+        </p>
+      ))}
+      {inbox.items.map((item) => (
+        <button
+          key={item.id}
+          onClick={() =>
+            void list.answer(item, { kind: 'approval', approved: true })
+          }
+        >
+          Approve {item.toolName}
+        </button>
+      ))}
+      <button onClick={() => void session.send('Hello')} disabled={state.busy}>
+        Send
+      </button>
+      <button onClick={() => void session.stop()} disabled={!state.busy}>
+        Stop
+      </button>
+    </div>
+  )
+}
+```
+
+## Features
+
+### Stores
+
+Every stateful piece (`ChatSession`, `ActivityFeed`, `AttentionList`) is a
+[`Store<T>`](/api/eharness-client/interfaces/store/): `subscribe(run)` and `get()`. This is the Svelte
+store contract (`$store`) and what React's `useSyncExternalStore` needs.
+
+- `subscribe` calls `run` **synchronously** with the current value, then on every change. It returns the unsubscribe, which is idempotent.
+- `get()` returns an immutable, referentially stable snapshot: the same object until the state changes. Setting the same value (`Object.is`) does not notify.
+- A store with a lifecycle (the feed) starts work with the first subscriber and stops one second after the last one left.
+
+`WritableStore`, `StoreLifecycle` and `StoreTimers` are exported types.
+
+### `createHarnessClient`
+
+[`createHarnessClient(options)`](/api/eharness-client/functions/createharnessclient/) returns a typed
+[`HarnessClient`](/api/eharness-client/interfaces/harnessclient/).
+
+| Option | Type | Meaning |
+|---|---|---|
+| `baseUrl` | `string` | Where the module is mounted, such as `/api`. |
+| `fetch` | `typeof fetch` | Default `globalThis.fetch`. |
+| `headers` | `HeadersInit \| Record<string, string \| undefined> \| () => ...` | Headers of every request. A function is resolved on every request (a rotating token). `undefined` values are dropped. |
+| `credentials` | `RequestCredentials` | Passed to every request. |
+
+| Member | Meaning |
+|---|---|
+| `baseUrl`, `url(path, query?)` | The base URL without a trailing slash, and a URL builder. |
+| `request(url, init?)` | A raw request with the client's headers, credentials and `fetch`. Does not map errors. |
+| `health(options?)` | `GET /health`, never cached: the restart probe. |
+| `sessions.list({ limit?, cursor? })`, `get(id)` | Session list and snapshot. |
+| `sessions.messages(id, { before?, limit?, clip? })` | One page of messages. |
+| `sessions.message(id, messageId)` | One stored message, never clipped. |
+| `sessions.interrupt(id, reason?)` | Stop the running turn. |
+| `sessions.send(id, message, { ifBusy?, idempotencyKey?, signal?, init? })` | The chat POST without a chat framework. Returns `{ kind: 'stream', response }` for `200` (you read or cancel the body) or `{ kind: 'queued', queued }` for `202`. Sends `Idempotency-Key`. |
+| `attention.list()`, `attention.answer(id, { sessionId, answer })` | The attention routes. |
+| `activity.page({ after?, limit? })` | The polling twin of the feed. |
+
+Every JSON call takes `{ signal?, init? }`; `init` is extra `fetch` options (`cache`, `keepalive`).
+Every method except `request` rejects with `HarnessHttpError` on a non-2xx answer.
+
+### Errors
+
+[`HarnessHttpError`](/api/eharness-client/classes/harnesshttperror/) carries `status`, `code`
+(`HttpErrorCode`) and `details?`, plus the getters `isAlreadyAnswered`, `isBusy` (`EH_SESSION_BUSY` or
+`EH_SESSION_CLOSED`), `isDuplicate` and `isNotFound`. An answer that is not the documented `{ error }`
+body becomes `code: 'HTTP_<status>'`.
+
+- [`isHarnessHttpError(e, code?)`](/api/eharness-client/functions/isharnesshttperror/) is the type guard.
+- [`isNetworkError(e)`](/api/eharness-client/functions/isnetworkerror/) is true for a dropped connection, not an abort and not a server error.
+
+Nothing throws for an expected failure of a background refetch: the module reports through callbacks
+and state.
+
+### Chat transport
+
+[`createHarnessTransport({ client, sessionId?, ifBusy?, body?, onQueued? })`](/api/eharness-client/functions/createharnesstransport/)
+is a `DefaultChatTransport` with these changes:
+
+1. **Last message only.** The body is `{ id, messages: [last], trigger, messageId?, ...body }`. The server reads nothing else. The URL is `/sessions/:id/chat[?ifBusy=]`.
+2. **`Idempotency-Key`** is the last message id when it is a valid key.
+3. **`202`** (a steer into a turn on another instance) calls `onQueued(queued)` and returns a valid empty stream, so the chat finishes cleanly.
+4. **Non-OK answers** throw `HarnessHttpError`.
+5. **`409 EH_HTTP_DUPLICATE_REQUEST` with `details.active: true`** (a retried request whose turn still runs) is answered by resuming that turn.
+6. **Resume** goes to `/sessions/:id/chat/stream`. The server replays from the start and the AI SDK resets the message.
+7. `sessionId` maps the chat id to the session id (default: the identity). `body` carries `clientTools` and `pageContext` when the server enables them.
+
+### Chat session
+
+[`createChatSession({ client, sessionId, ... })`](/api/eharness-client/functions/createchatsession/)
+holds the logic around one chat. The session never owns the messages: it reads and writes
+`chat.messages`.
+
+| Option | Meaning |
+|---|---|
+| `messages?` | Initial messages. `init()` then skips the first page. |
+| `pageSize?` | History page size. Default 50. |
+| `clip?` | Ask the server to clip tool and data payloads over this many characters (`?clip=`, 200 to 100000). Use `loadFull(id)` and `isClippedPart(part)`. |
+| `transportOptions?` | `{ ifBusy?, body? }` for the default transport. |
+| `transport?` | Your own transport. A `202` is then not noticed. |
+| `notify?` | `(level: 'info' \| 'error', text) => void` for toasts. |
+| `sleep?` | Delay between `follow` retries (test seam). |
+
+The session exposes `chatInit` (spread into `new Chat({ ...session.chatInit })` or `useChat(...)`),
+and these methods:
+
+| Method | Does |
+|---|---|
+| `bind(chat)` | Connect the chat object (`ChatBridge`). `undefined` disconnects. |
+| `init()` | Idempotent. Loads the newest page, then follows the running turn when the snapshot says one runs. |
+| `follow()` | Resume the active turn (replay then follow), retried on a dropped connection, then refetch. |
+| `followServerTurn()` | A turn this tab did not start (an event announced it). |
+| `storedElsewhere()` | Refetch when idle. While streaming it is remembered and runs when the turn is over. |
+| `checkStalled()` | Call every few seconds while the chat shows a running turn. Stops the reader when the server says no turn runs, and shows the stored messages. |
+| `loadOlder()`, `refetch()` | Paging. `refetch()` replaces only the newest page. |
+| `loadFull(messageId)` | Fetch one message unclipped and replace it in place. |
+| `send(text, files?)` | While a turn runs the message is **steered**; otherwise a normal send. |
+| `stop()` | Interrupt on the server, retried up to three times, then stop reading. |
+| `continueTurn()`, `retryTurn()`, `retry()` | Continue an interrupted turn (`CONTINUE_TEXT`), regenerate it, or retry the last problem. |
+| `dismissProblem()`, `interrupted()`, `refreshBusy()` | State helpers. |
+
+`ChatSessionState` is `{ loaded, hasOlder, loadingOlder, following, notice, problem, activity, busy, stopping }`. `problem` is an inline error with an optional retry. `busy` is true while following,
+sending, streaming or stopping.
+
+Behaviours worth knowing:
+
+- **Errors.** Already-answered and duplicate requests refetch quietly. A busy `409` drops the optimistic user message and notifies. A dropped connection while following is retried, then reported as "Cannot reach the server". Everything else goes through [`describeChatError`](/api/eharness-client/functions/describechaterror/): a toast for a message the person sent, an inline `problem` for a turn the server started.
+- **Stop never lies.** If the server never confirmed the interrupt, the session notifies, keeps `stopping` true and `checkStalled()` re-sends the interrupt until the server reports no running turn.
+- **Storage is the truth.** After a turn the session refetches the stored messages, which replaces the optimistic user message and brings kind messages (events, notices).
+- Helpers: `interruptedTurn(messages)`, `isClippedPart(part)`, `CONTINUE_TEXT`.
+
+Svelte recipe:
+
+```ts
+const session = createChatSession({ client, sessionId })
+const chat = new Chat({ ...session.chatInit })
+session.bind(chat)
+session.init()
+```
+
+### Activity feed
+
+[`createActivityFeed({ client, ... })`](/api/eharness-client/functions/createactivityfeed/) tails
+`GET /activity/stream` with one `fetch` reader (not `EventSource`, which cannot send headers).
+
+| Option | Meaning |
+|---|---|
+| `onEvent(record)` | Every new record, deduplicated by `seq`. |
+| `onResync(reason)` | State should be refetched. `reason` is `'connect'`, `'resync-event'`, `'boot-changed'` or `'poll-gap'`. |
+| `onBoot(id, restarted)` | The server boot id became known, or changed. |
+| `onError(error)` | A listener threw. Listeners are isolated and never drop the connection. |
+| `initialAfter` | Start after this `seq`, for example persisted across reloads. |
+| `isBusy()` | While true the feed pings `/health` about every 5 seconds. |
+| `backoff` | Reconnect delays in ms. Default 250 ms up to 5 s, jittered. |
+| `idleMs` | No bytes for this long drops the connection. Default 13 s (8 s keep-alive plus 5 s grace). |
+| `tickMs` | Health tick period. `0` disables. Default 1000. |
+| `clock` | Test seam (`Partial<Clock>`). |
+
+The state is `{ status, lastSeq, boot }`, with `status` one of `idle`, `connecting`, `live`, `polling`,
+`stopped`, `unauthorized`. Methods: `start()`, `stop()`, `check()` (ping now: tab focus, network back),
+`subscribeEvents(fn)`, `subscribeResync(fn)`.
+
+- **Reconnect** sends `?after=<lastSeq>` and `Last-Event-ID`. A `resync` frame sets `lastSeq` to the server's mark, also when it is lower.
+- **Polling fallback.** While the stream is down the feed polls `GET /activity` between backoff pauses. The first poll without a cursor pages to the head without delivering: history is not news.
+- **Failures.** A stream that ends without a frame, or delivers `event: error`, counts as a failure and the pause grows. A `401` or `403` is terminal: `unauthorized`, no more requests. Call `start()` again after the credentials change.
+- **Restarts.** A changed boot id reconnects at once and reports `boot-changed`.
+
+### Attention list
+
+[`createAttentionList({ client, ... })`](/api/eharness-client/functions/createattentionlist/) is the
+inbox of everything that waits for a person. The state is `{ items, loaded, error }`.
+
+| Option | Meaning |
+|---|---|
+| `list?` | Where the list comes from. Default `client.attention.list()`, whose items carry the server's `decorate` output as `extra`. An app with its own view passes it and sets the `Item` type (rows need `id` and `sessionId`). |
+| `events?` | Activity types that refetch. Default `ATTENTION_EVENTS`: `pending-changed`, `approval-decided`, `attention-answered`, `turn-ended`, `session-recovered`, `child-reported`. |
+| `debounceMs?` | Debounce of event-triggered refetches. Default 250. |
+| `sessionId?` | Keep the items of that session and the sessions below it. |
+| `onError?`, `clock?` | A refresh failed; test seam. |
+
+Methods: `refresh()`, `answer(item, answer)`, `handleActivity(record)`, `handleResync()`,
+`attach(feed)` (wires the last two to a feed, returns an unsubscribe).
+
+`answer` is **optimistic**: the item leaves at once and a refetch follows after the debounce. On
+failure the item returns at its place, except when it was answered elsewhere (`409
+EH_HTTP_ALREADY_ANSWERED` or `404`): it stays gone. The error is rethrown. A generation guard keeps a
+list fetched before a newer event from overwriting a newer one.
+
+### Following a session
+
+[`followSessionStream(client, sessionId, options)`](/api/eharness-client/functions/followsessionstream/)
+is a read-only follower of a turn this tab did not start (a task, a routine, another tab). It reads
+`GET /sessions/:id/chat/stream`, folds the chunks with the AI SDK's `readUIMessageStream`, and
+resolves to `'streamed'`, `'idle'` (nothing streams) or `'error'`. It never throws.
+
+| Option | Meaning |
+|---|---|
+| `signal` | Abort. |
+| `onMessage(message)` | Every state of the message. Clone before keeping it. |
+| `onChunk(chunk)` | Every raw chunk, before merging and clipping. |
+| `deltaHoldMs` | Merge consecutive text and reasoning deltas of one part before folding. Default 50. `0` folds each on its own. |
+| `clip` | Replace long tool and data payloads with a preview, as `?clip=` reads do. Off by default. |
+| `onError` | The stream failed. |
+
+### React bindings
+
+`createReactBindings(React)` takes the React module, so there is no peer dependency. It returns
+[`ReactBindings`](/api/eharness-client-react/interfaces/reactbindings/):
+
+| Hook | Returns |
+|---|---|
+| `useStore(store)` | The store's value, through `useSyncExternalStore`. |
+| `useActivityFeed({ client, onEvent, onResync, ... })` | `{ state, feed }`. One feed per client, latest callbacks always. |
+| `useAttention({ client, sessionId? })` | `{ state, list }`. Refreshes on mount. |
+| `useChatSession({ client, sessionId, ... }, useChat)` | `{ state, session, chat }`. Calls the `useChat` you pass with `session.chatInit`, binds a bridge, runs `init()`. |
+
+[`chatBridgeOf(() => useChatResult)`](/api/eharness-client-react/functions/chatbridgeof/) adapts a
+`useChat` result to a `ChatBridge`. It shows its own writes to `messages` at once, before React
+re-renders.
+
+## Behaviour and guarantees
+
+- **Bundle.** `dist/client/*.js` and its chunks import only `ai`. A check in `check:package` enforces it.
+- **Server is the source of truth.** The client never trusts its own optimistic state beyond the next refetch.
+- **Out of scope.** Uploads, compaction, tool lists and stats stay your own routes. There is no Svelte subpath; the recipe above is the integration.
+
+<Aside type="tip">
+Put the `headers` function on the client, not on each call. It runs for the chat transport, the feed
+and the attention calls alike, so a rotating token works everywhere.
+</Aside>
+
+## Related
+
+- [Web client guide](/guides/integrations/web-client/)
+- [Rendering data parts](/guides/integrations/rendering-data-parts/)
+- [`eharness/http`](/modules/http/) is the server side.
+- [`eharness/activity`](/modules/activity/) defines the events the feed delivers.
+- [API reference: `eharness/client`](/api/eharness-client/) and [`eharness/client/react`](/api/eharness-client-react/)

@@ -3,12 +3,16 @@ sidebar:
   label: Overview
   order: 0
 title: Examples
-description: Runnable eharness programs for common harness shapes. Most run offline with a scripted model.
+description: Runnable eharness programs, from one-file demos to three full reference apps. Most run offline with a scripted model.
 ---
 
-Every file below lives in the [`examples/`](https://github.com/viandwi24/eharness/tree/main/examples)
-folder. The single-file examples run offline with a scripted model, so you can try them without an
-API key:
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+export const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+Every example lives in the [`examples/`](https://github.com/viandwi24/eharness/tree/main/examples)
+folder. The single-file examples run **offline** with a scripted model, so you can try them without
+an API key. Set `AI_GATEWAY_API_KEY` and the same file talks to a real model.
 
 ```bash
 git clone https://github.com/viandwi24/eharness && cd eharness
@@ -16,50 +20,45 @@ bun install
 bun examples/quick-start.ts
 ```
 
-## Apps
+## Reference apps
 
-| Example | What it shows |
-|---|---|
-| [`coder`](https://github.com/viandwi24/eharness/tree/main/examples/coder) | A terminal coding agent on the public API: virtual workspace, permission rules, subagents, an Ink UI. |
-| [`team`](https://github.com/viandwi24/eharness/tree/main/examples/team) | A web and server app with a team of agents: agents as data, lead and role agents, approvals, routines, several instances, SQLite adapters. |
-| [`sandbox-server`](https://github.com/viandwi24/eharness/tree/main/examples/sandbox-server) | A sandbox server for the code and browser modules. |
+<CardGrid>
+  <LinkCard
+    title="coder"
+    description="A terminal coding agent with an Ink UI. The single-process reference."
+    href={`${base}/examples/coder/`}
+  />
+  <LinkCard
+    title="team"
+    description="A multi-user workspace of agents on a web and server stack, over several instances."
+    href={`${base}/examples/team/`}
+  />
+  <LinkCard
+    title="sandbox-server"
+    description="A Docker server that gives the code and browser modules a remote sandbox."
+    href={`${base}/examples/sandbox-server/`}
+  />
+</CardGrid>
 
-## Core and sessions
+Each app has a long-form walkthrough that reads the code in build order:
+[the CLI agent](/examples/coder-walkthrough/) and
+[the multi-user server](/examples/team-walkthrough/).
 
-| Example | What it shows |
-|---|---|
-| [`quick-start.ts`](https://github.com/viandwi24/eharness/blob/main/examples/quick-start.ts) | The README quick start: a tool, a skill and the filesystem plugin. |
-| [`basic-cli.ts`](https://github.com/viandwi24/eharness/blob/main/examples/basic-cli.ts) | An agent rendered in the terminal with `readUIMessageStream`. |
-| [`next-route.ts`](https://github.com/viandwi24/eharness/blob/main/examples/next-route.ts) | Next.js App Router handlers for `useChat`, with the matching client code. |
-| [`tool-context.ts`](https://github.com/viandwi24/eharness/blob/main/examples/tool-context.ts) | A tool that reads the running chat and writes typed UI data parts. |
-| [`plugin-authoring.ts`](https://github.com/viandwi24/eharness/blob/main/examples/plugin-authoring.ts) | Writing a plugin with a service, a tool, a data part, hooks and state. |
-| [`wrap-plugin.ts`](https://github.com/viandwi24/eharness/blob/main/examples/wrap-plugin.ts) | Configuring a shipped plugin per request through the public API. |
-| [`structured-output.ts`](https://github.com/viandwi24/eharness/blob/main/examples/structured-output.ts) | A typed, validated final answer with retries. |
-| [`client-tools.ts`](https://github.com/viandwi24/eharness/blob/main/examples/client-tools.ts) | Request-scoped client tools and page context from the browser. |
-| [`subagent-tool.ts`](https://github.com/viandwi24/eharness/blob/main/examples/subagent-tool.ts) | A subagent as a tool, with usage reported to the parent turn. |
+## Single-file examples
 
-## Long turns, cost and approvals
+| Page | Files | You will see |
+|---|---|---|
+| [Core and plugins](/examples/core-and-plugins/) | `quick-start`, `basic-cli`, `tool-context`, `plugin-authoring`, `wrap-plugin`, `structured-output`, `subagent-tool` | Tools, rendering a turn, plugins, typed answers, subagents |
+| [Web and clients](/examples/web-and-clients/) | `next-route`, `next-route.demo`, `client-tools` | `useChat` route handlers, resume, client tools and page context |
+| [Long turns and cost](/examples/long-turns-and-cost/) | `long-running`, `budget-and-cost`, `todos`, `context-prune`, `compaction-flush`, `memory` | Step budgets, USD budgets, pruning, compaction, memory |
+| [Approvals and waits](/examples/approvals-and-waits/) | `risk-approvals`, `approval-guard`, `external-wait`, `group-chat`, `openapi-tools` | Risk approvals, an LLM guard, parking on a webhook, group bots |
+| [Storage and several instances](/examples/storage-and-instances/) | `json-file-storage`, `custom-fs-adapter`, `postgres-*`, `inbox`, `remote-abort`, `background-events` | Adapters that pass the conformance suites, shared inbox, remote abort |
 
-| Example | What it shows |
-|---|---|
-| [`long-running.ts`](https://github.com/viandwi24/eharness/blob/main/examples/long-running.ts) | A progress guard and a wrap-up step when the step budget runs out. |
-| [`budget-and-cost.ts`](https://github.com/viandwi24/eharness/blob/main/examples/budget-and-cost.ts) | Model catalog, per-turn cost and USD budgets. |
-| [`risk-approvals.ts`](https://github.com/viandwi24/eharness/blob/main/examples/risk-approvals.ts) | Risk-based approvals with an inbox and an audit log. |
-| [`external-wait.ts`](https://github.com/viandwi24/eharness/blob/main/examples/external-wait.ts) | Parking a turn on a webhook and resuming it from another instance. |
-| [`context-prune.ts`](https://github.com/viandwi24/eharness/blob/main/examples/context-prune.ts) | Context pruning and the thrash stop. |
-| [`compaction-flush.ts`](https://github.com/viandwi24/eharness/blob/main/examples/compaction-flush.ts) | Saving what must survive before history is summarised. |
-| [`todos.ts`](https://github.com/viandwi24/eharness/blob/main/examples/todos.ts) | A model-kept checklist that keeps the turn going. |
-| [`memory.ts`](https://github.com/viandwi24/eharness/blob/main/examples/memory.ts) | Per-user memory files with a read-only organisation root. |
+## Which one should I read first
 
-## Storage and several instances
-
-| Example | What it shows |
-|---|---|
-| [`json-file-storage.ts`](https://github.com/viandwi24/eharness/blob/main/examples/json-file-storage.ts) | Message and state adapters on JSON files, passing the conformance suites. |
-| [`postgres-storage.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-storage.ts) | Postgres messages, state with compare-and-set, and an advisory-lock session lock. |
-| [`postgres-inbox.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-inbox.ts) | A durable inbox on Postgres with `LISTEN` and `NOTIFY`. |
-| [`postgres-budget-ledger.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-budget-ledger.ts) | A shared spending ledger with atomic reservations. |
-| [`custom-fs-adapter.ts`](https://github.com/viandwi24/eharness/blob/main/examples/custom-fs-adapter.ts) | A custom `FileSystem` adapter that passes the conformance suite. |
-| [`inbox.ts`](https://github.com/viandwi24/eharness/blob/main/examples/inbox.ts) | Two instances sharing one storage and one durable inbox. |
-| [`remote-abort.ts`](https://github.com/viandwi24/eharness/blob/main/examples/remote-abort.ts) | A Stop request that reaches the instance running the turn. |
-| [`background-events.ts`](https://github.com/viandwi24/eharness/blob/main/examples/background-events.ts) | Injecting events into a session and heartbeats that end silently. |
+- New to eharness: [Core and plugins](/examples/core-and-plugins/), top to bottom.
+- Putting an agent behind a chat UI: [Web and clients](/examples/web-and-clients/).
+- Going to production: [Storage and several instances](/examples/storage-and-instances/), then the
+  [team walkthrough](/examples/team-walkthrough/) and the
+  [production checklist](/guides/production/production-checklist/).
+- Building a terminal tool: [coder](/examples/coder/).

@@ -1,0 +1,170 @@
+---
+title: eharness/subagent
+description: Let the model delegate work to child sessions through an agent tool, in the foreground or background, with three ways to answer a child's approvals.
+sidebar:
+  order: 36
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`subagent()` adds an `agent` tool. The model picks a subagent type from your catalog, writes a prompt, and a child session runs it with its own agent, tools and model. The child's report comes back as the tool result. You can run children in the background, let agents message each other, and choose how a child's approval requests are answered. Use it for research, search, review and other work that should not fill the parent's context. Every symbol is experimental.
+
+```ts
+import { subagent, subagentChild } from 'eharness/subagent'
+```
+
+The module is runtime neutral. A child agent must share storage with the parent's agent, so the parent and child index works across instances.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { subagent } from 'eharness/subagent'
+import { inMemoryMessages, inMemoryState } from 'eharness/storage/memory'
+
+const storage = { messages: inMemoryMessages(), state: inMemoryState() }
+
+const researcher = defineHarnessAgent({
+  model: 'anthropic/claude-haiku-4.5',
+  contextWindow: 200_000,
+  instructions: 'Research the question. Report findings in a short list.',
+  storage,
+})
+
+const main = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  storage,
+  plugins: [
+    subagent({
+      agents: {
+        researcher: { agent: researcher, description: 'Looks things up and reports back.', maxTurns: 12 },
+      },
+      approvals: 'policy', // children never ask a person: deny every approval
+      policy: 'deny',
+    }),
+  ],
+})
+```
+
+## Features
+
+### The `agent` tool
+
+Input is `{ subagent_type, description, prompt }`, plus `files`, `run_in_background` and `name` when those features are on. `subagent_type` is an enum of your catalog keys, so an unknown type is an invalid call the model corrects. The tool name is `AGENT_TOOL` (`'agent'`, or `toolName`).
+
+The child starts with no context. Its turn usage is added to the parent's turn, so cost shows in one place. The child session is closed when the call ends. A foreground call streams `SubagentProgress` objects (status, steps, last tool, latest text) as preliminary outputs for your UI. It also writes the persisted `data-subagent.run` part (`SubagentRunData`) so a UI can open the child transcript after a reload.
+
+### Catalog
+
+`agents` is a record of `SubagentDefinition`, or a function `(ctx) => record` evaluated before every parent turn, so the catalog can vary by person or tenant.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `agent` | agent | The agent that runs the child sessions. Must share storage with the parent. |
+| `description` | `string` | One line shown to the model in the tool description. |
+| `maxTurns` | `number` | `maxSteps` of the child's turns. |
+| `resumable` | `boolean` | Whether `send_message` can resume a finished agent of this type. Default `true`. Use `false` for one-shot types. |
+
+### Options
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `agents` | `SubagentCatalog` | required | The subagent types. |
+| `approvals` | `'inline' \| 'park' \| 'policy'` | required | How child approvals are answered. See below. |
+| `answer` | `(request, signal) => answer` | none | Required for `'inline'`. |
+| `policy` | `'deny' \| 'approve'` | `'deny'` | For `'policy'`. |
+| `toolName` | `string` | `'agent'` | Name of the tool. |
+| `maxDepth` | `number` | `2` | Nesting limit. The root is depth 0. A session at `maxDepth` does not get the tool. |
+| `maxConcurrent` | `number` | `8` | Children running at once, per depth and plugin instance. Extra calls wait. |
+| `maxChildren` | `number` | none | Cap on children one session may start. Refused with a readable error. |
+| `childSessionId` | `(parentId, toolCallId, agent) => string` | `<parentId>:agent:<toolCallId>` | Child session id. |
+| `childSession` | `(info) => SessionOptions` | none | Session options for every child opened: `lock`, `runtime`, `storage`, `toolsContext`. |
+| `parentSession` | `(sessionId) => SessionOptions` | none | The same for parent sessions this plugin opens. |
+| `background` | `boolean \| { ... }` | `false` | Offer `run_in_background`. |
+| `messageTool` | `boolean \| { name? }` | on | `send_message` and the `name` field. |
+| `outputTool` | `boolean \| { name? }` | on with `background` or `messageTool` | `agent_output`. |
+| `stopTool` | `boolean \| { name? }` | same | `agent_stop`. |
+| `maxReportChars` | `number` | `16000` | Cap of a background report injected into the parent. |
+| `files` | `SubagentFilesOptions` | off | A `files` argument on the tool. |
+| `messageLimits` | `SubagentMessageLimits` | see below | Throttling of `send_message`. |
+| `parkTimeoutMs` | `number` | none | For `'park'`: timeout of the parent's wait. |
+| `onPark` | `'step' \| 'notice'` | `'step'` | How the "child waits for a person" notice reaches the parent. |
+| `selfAgent` | `() => agent` | none | With `'park'`, heals waits and background children when a session opens. |
+| `parentAgent` | `() => agent` | none | For an agent that is itself a child of a `'park'` parent. |
+| `onParentRun` | `(run, parentSessionId) => void` | drain the run | For `'park'`: drive the continuation run. |
+
+### Three ways to answer a child's approvals
+
+| Strategy | How it works | Use it when |
+|---|---|---|
+| `'inline'` | Your `answer(request, signal)` callback is called in process. Return `{ approved, reason?, note?, remember? }`, `{ output }` or `{ errorText }`. | A CLI or a single process with a UI. |
+| `'policy'` | Every approval is approved or denied automatically (`policy`). A client tool call gets an error text. | Autonomous servers. |
+| `'park'` | The `agent` tool has no `execute`. The parent stops `tool-pending` with an external wait, nothing is held in memory, and the application answers the child from any instance. | Split web and server apps. |
+
+`SubagentApprovalRequest` is either an `approval` (with `toolName`, `input`, `risk`) or a `client-tool` request. Exported texts: `SUBAGENT_DENIED`, `SUBAGENT_NO_USER`, `SUBAGENT_NO_CLIENT`. A child that stops on its own external wait is not answerable in process: the parent gets `[subagent stopped: tool-pending] ...`.
+
+### Park mode in detail
+
+With `'park'`, install `subagentChild({ parent: () => mainAgent })` on the child's agent, or give the main plugin `parentAgent`. When a child turn ends with any stop other than `tool-pending`, a hook on the child resolves the parent's wait and the parent continues in the same assistant message. Answer a waiting child with `childAgent.session(childId).respond({ approvals })` from any instance.
+
+| Export | What it does |
+|---|---|
+| `subagentChild({ parent, onParentRun?, parentSession?, maxReportChars?, outputToolName?, onPark? })` | Child-side plugin that reports back to the parent. |
+| `pendingSubagentApprovals(parentSession, open)` | Lists child sessions waiting for an approval or a client tool answer. What a web UI shows. |
+| `reconcileSubagentWaits(parentSession, { openChild, ... })` | Crash recovery: resolve waits of children that finished while no instance ran. |
+
+### Background agents
+
+With `background: true` the call may pass `run_in_background: true`. It returns at once with `Started background subagent agent-1 (<type>): <description>.` When the child finishes, its report is injected into the parent as an `eh.event` that wakes the parent. With `'park'` the child starts durably through its own inbox, and the report arrives from whichever instance finishes it.
+
+| Background option | Default | Meaning |
+|---|---|---|
+| `default` | `false` | A call that omits `run_in_background` runs in the background. |
+| `inChildren` | `false` | Offer the field in child sessions too. Only if children stay open. |
+| `timeoutMs` | `3600000` | `'park'` plus `selfAgent`: one "timed out" report after this. `Infinity` = unbounded. |
+| `stopOnTimeout` | `true` | Also stop the child that timed out. |
+| `startGraceMs` | `90000` | A child with no turn this long is reported "failed to start". |
+| `waitingReminderMs` | `900000` | One reminder when a child waits for a person. `0` = never. |
+| `reconcileEveryMs` | `min(60000, timeoutMs / 4)` | Reconcile timer while the session is open. `0` = only at open. |
+
+`reconcileBackgroundChildren(parent, { openChild, ... })` heals background children after a crash and returns `BackgroundReconcileEntry` records (`reported`, `running`, `waiting`, `skipped`).
+
+### Messaging, naming and resume
+
+`send_message({ to, message })` (up to 8000 characters, name `SEND_MESSAGE_TOOL`) lets agents talk. `to` is `main`, a task id (`agent-2`), a child session id or a name. Names (`^[a-z0-9][a-z0-9-]{0,31}$`; `main` and `agent-<n>` are reserved) are set with the `name` field of `agent`.
+
+- A running target receives the message at its next step boundary.
+- A finished resumable agent is resumed on the same child session, in the background, and reports to the sender.
+- A message to `main` from a subagent reaches the root session, and wakes it when idle.
+- Delivered text is framed as `<agent-message from="..." relation="launcher|child|peer">`. No agent message ever grants approval or changes permissions.
+
+`messageLimits` throttles per sender and target: `perWindow` (20) per `windowMs` (60000), `duplicateWindowMs` (10000), `maxQueued` (50).
+
+`agent_output({ id, offset?, limit? })` (`AGENT_OUTPUT_TOOL`) reads the full final report of an agent in pages of 16000 characters. `agent_stop({ id })` (`AGENT_STOP_TOOL`) stops a running background agent. A stop by the model leaves the agent resumable, a stop by the user does not. A stop never loses the completion notice.
+
+### Files for the child
+
+With `files: { resolve, max? }` the tool gets a `files` argument. `resolve(ref, ctx)` turns each reference the model passes into a `SubagentFile` (`url`, `mediaType`, `filename?`) or a readable `{ error }`. `max` is the most files per call (default `5`).
+
+### The `subagentTasks` service
+
+The plugin provides `subagentTasks` for UIs: `list()`, `get(idOrName)`, `stop(id)`, `stopAll()`, `subscribe(listener)`, `moveToBackground(toolCallId?)` (not with `'park'`), and `send(to, message, { from: 'user' })`, which messages an agent as the user, resuming a finished one. Statuses are `running`, `completed`, `failed` and `stopped`.
+
+## Behaviour and guarantees
+
+- Tools return errors as strings: `ERROR: subagent failed: ...`, `ERROR: subagent was aborted before it started.`
+- A foreground child's final text is the tool result. `[subagent stopped: <stop>] <text>` marks a non-complete stop.
+- A parent abort aborts its foreground children. Background children are aborted when the parent session closes, except durable `'park'` ones.
+- Children never inherit approvals: a child's permission rules and policy are those of its own agent.
+- In `'park'` mode the child id is deterministic and `start` is idempotent, so a redispatch never sends the prompt twice.
+- Several instances sharing storage agree: the child index lives in stored state, and `maxChildren` counts from it with `'park'` plus `selfAgent`.
+
+<Aside type="note">
+Messaging, names, resume and the report-reading tools are Draft inside an already experimental module. They may change in a minor release.
+</Aside>
+
+## Related
+
+- Guides: [Subagents](/guides/agents/subagents/), [Lead and role agents](/guides/agents/lead-and-role-agents/), [External waits](/guides/agents/external-waits/)
+- API reference: [`eharness/subagent`](/api/eharness-subagent/), [`subagent()`](/api/eharness-subagent/functions/subagent/), [`subagentChild()`](/api/eharness-subagent/functions/subagentchild/)

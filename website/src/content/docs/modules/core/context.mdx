@@ -1,0 +1,181 @@
+---
+title: Context
+description: Instructions, tools, tool sources, deferred tools, the per-step prompt layout, prompt caching and tool output limits.
+sidebar:
+  order: 3
+---
+
+The context registry is everything the model sees besides the conversation: instructions, tools and
+skills. Static items are resolved at boot. Dynamic items are resolved when a session opens or when a
+turn starts. The layout is built to keep the prompt prefix identical across steps, so providers can
+cache it.
+
+## Instructions
+
+`instructions` takes a string, an array, or functions of the context.
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  instructions: [
+    'You are a support agent.',
+    (ctx) => `The customer plan is ${String(ctx.runtime.plan ?? 'free')}.`,
+    { text: () => `Now: ${new Date().toISOString()}`, refresh: 'turn' },
+  ],
+})
+```
+
+| Kind | Evaluated | Placed in |
+|---|---|---|
+| static string or `{ text, id? }` | at boot | system block 1 |
+| function, or `{ text: fn, refresh: 'session' }` | at the first turn of the session, then cached | system block 2 |
+| `{ text: fn, refresh: 'turn' }` | at the start of every turn | the turn reminder, not the system prompt |
+| `step.prepare` `reminder` | per step | the step reminder |
+
+Texts appear in plugin order, root first, joined with a blank line. An instruction function that
+throws fails the turn before anything is stored. Use `refresh: 'turn'` only for values that really
+change every turn. During this phase `ctx.turn.input` is `undefined`, so a per-turn text must not
+depend on the current user message. Put input-dependent text in a `step.prepare` reminder.
+
+## Tools
+
+`tools` is a record of AI SDK tools, a `ToolSource`, or an array of both. A value may be a function
+`(ctx) => Tool`, resolved once per session, so a static tool can capture `ctx.stream` or `ctx.state`.
+
+```ts
+import { tool } from 'ai'
+import { z } from 'zod/v4'
+
+const lookup = tool({
+  description: 'Find an order',
+  inputSchema: z.object({ id: z.string() }),
+  metadata: { risk: 'read' },
+  execute: async ({ id }) => (id === '1' ? 'Order 1: shipped' : 'ERROR: order not found'),
+})
+```
+
+Tool rules:
+
+- Names match `^[a-zA-Z0-9_-]{1,64}$`. Two static tools with one name fail at boot with `EH_DUPLICATE_TOOL`.
+- Expected failures are returned as strings, never thrown, so the model can read them and correct itself.
+- `metadata: { risk, idempotent }` declares traits for approvals. `risk` is `'read'`, `'write'`, `'destructive'` or `'external'`.
+- Reserved names (`tool_search`, `load_skill`, `read_skill_file`, `search_skills`) cannot be used by your tools. The output tool name (default `final_answer`) must not collide with a tool of a turn that asks for structured output.
+
+### Tool sources
+
+A `ToolSource` lists tools at runtime. MCP servers and the OpenAPI plugin are sources.
+
+```ts
+import { defineToolSource } from 'eharness'
+
+const crm = defineToolSource({
+  id: 'crm',
+  refresh: 'turn',
+  list: async (ctx) => loadToolsFor(String(ctx.runtime.tenant)),
+})
+```
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | `string` | required | unique id, used in warnings and dedupe |
+| `list(ctx)` | `ToolSet` | required | the tools available now |
+| `refresh` | `'session' \| 'turn'` | `'session'` | when `list` is called |
+| `defer` | `boolean` | `false` | mark every returned tool `deferLoading` |
+| `explain(name, ctx)` | `string \| undefined` | none | why a name is not listed now, shown by `tool_search` |
+| `open(ctx)`, `close()` | lifecycle | none | called at session open and close |
+
+A source that fails or times out is skipped and reported as `W_TOOL_SOURCE_FAILED`. The agent option
+`toolSources` sets `timeoutMs` (30 000) and `retryAfterMs` (5 000, with backoff up to 60 000).
+
+### Deferred tools and tool search
+
+When any tool has `deferLoading: true` (from a `defer` source, or named in `deferTools`), the core
+adds AI SDK's `toolSearch()` as `tool_search`. The model sees only non-deferred tools and
+`tool_search` at first.
+
+- `select:name1,name2` loads exactly those tools. Any other query is a keyword search.
+- A name that cannot be loaded gets a plain-words answer: already loaded, the source's `explain` text, or close matches.
+- Repeating a search that finds nothing new tells the model to stop searching.
+- Calling a deferred tool that was not discovered yet fails once with a short text. The core counts it as a discovery, so the next step has the tool.
+
+The core tracks discoveries itself, because it runs one `streamText` call per step.
+
+### Tool order
+
+The final tool list order is: static tools (plugin order, then declaration order), skill tools,
+source tools, `tool_search`, request-scoped client tools, then the per-turn output tool. Set
+`toolOrder` to list tool names first, in your order. Names that match nothing are reported once as
+`W_TOOL_ORDER`.
+
+## Prompt layout per step
+
+```
+instructions: [ block 1: static instructions + static skills index
+              , block 2: session instructions + dynamic skills index ]
+tools:        stable order, deferred tools hidden until found
+messages:     the conversation, with the TURN REMINDER before the current turn's first message
+              and the STEP REMINDER at the very end
+```
+
+Reminders are `user` messages wrapped in `<system-reminder>`. They are built fresh each step, never
+stored and never shown in the UI. The turn reminder holds `refresh: 'turn'` instructions, page
+context and the output instruction. The step reminder holds `step.prepare` reminders. The first step
+of a `respond()` continuation gets no step reminder, because its wire must end with the approval
+message.
+
+`reminders: { turnPlacement: 'end' }` moves the turn reminder after the last message. Then turn N+1
+starts with the exact bytes of turn N, so more of the history stays cached. The reminder becomes
+uncached on every step instead of once.
+
+## Prompt caching
+
+Providers cache a prefix in the order tools, system, messages. The core keeps the prefix stable:
+
+1. Tool order is fixed. Changing `activeTools` between steps, or a tool discovery, changes the list and raises `W_CACHE_BUST` once per turn. Prefer `toolChoice` or an approval denial for per-step limits.
+2. System blocks stay byte-identical for the whole session. Volatile text goes in reminders.
+3. The skills index is sorted by name and has no timestamps.
+4. Skill bodies and files arrive as tool results, never as system text.
+
+`cache` controls Anthropic markers. It does nothing for other providers.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `mode` | `'auto'` | `'auto'` sets one call-level `cacheControl`. `'breakpoints'` puts explicit markers on system block 1, the last static tool and the last stable message (at most 4) |
+| `ttl` | `'5m'` | `'1h'` costs more to write and survives longer gaps, good for schedules |
+| `include(model)` | none | opt a non-Anthropic provider that forwards Anthropic cache markers into caching |
+
+Models named `anthropic/...` behind a gateway provider get `'breakpoints'` without `include`. Cache
+reads and writes are recorded in `metadata.eharness.usage` (`cachedInputTokens`, `cacheWriteTokens`).
+
+## Tool output limits
+
+`toolOutput` bounds what a tool result can put into context. The limit applies to the projected
+output, after `tool.after` hooks.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `maxChars` | `50000` | per result |
+| `perTool` | none | per final tool name: a number, or `false` for no limit |
+| `strategy` | `'truncate'` | `'truncate'` keeps head and tail. `'evict'` stores the full output and returns a notice |
+| `keepImages` | all | keep the newest N images in tool results; older ones become a short note. Stored messages keep every image |
+
+Truncation changes the model-visible output only. The stored part keeps the full result. Other
+safety nets: `toolCalls.maxPerStep` (24), `toolCalls.maxIdenticalResults` (3), and the progress
+guard in [Agent and plugins](/modules/core/agent-and-plugins/).
+
+## Untrusted content
+
+Text that comes from outside (web pages, MCP results, group messages, page context) should be framed
+as data. `untrustedContent(text, { source, url?, name? })` wraps it in an `<untrusted-content>` block
+and neutralises tags that could close the frame. `UNTRUSTED_CONTENT_INSTRUCTIONS` is the matching
+instruction text. `neutralizeTags(text, tags)` is the building block.
+`untrustedContent` is experimental.
+
+## Related
+
+- [Tools and MCP](/guides/agents/tools-and-mcp/), [Skills](/guides/agents/skills/)
+- [`eharness/mcp`](/modules/mcp/)
+- [Compaction and skills](/modules/core/compaction-and-skills/)
+- API: [`defineToolSource`](/api/eharness/functions/definetoolsource/), [`ToolSourceDef`](/api/eharness/interfaces/toolsourcedef/), [`CacheConfig`](/api/eharness/interfaces/cacheconfig/)

@@ -1,0 +1,249 @@
+---
+title: eharness/activity
+description: A live feed of what happens in your sessions, and an attention queue of everything that waits for a person.
+sidebar:
+  order: 10
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Two things every harness app ends up building. A **feed** that tells your UI what happened in
+sessions (turn started, step finished, approval decided) across instances, and an **attention
+queue** that lists everything waiting for a person (approvals, client tools, external waits),
+across a parent and its children, with a safe way to answer.
+
+```ts
+import {
+  activity,
+  inMemoryActivityStore,
+  handleActivityStream,
+  listAttention,
+  answerAttention,
+} from 'eharness/activity'
+```
+
+The module is runtime neutral and uses Web APIs only. It is **experimental** (Draft): it may change in
+a minor release before 1.0. It needs no extra dependency.
+
+## Minimal example
+
+Register the plugin with a store, then serve the store as a server-sent events stream.
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { activity, handleActivityStream, inMemoryActivityStore } from 'eharness/activity'
+
+const store = inMemoryActivityStore()
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [activity({ store })],
+})
+
+// GET /events/stream (authenticate before this line)
+export function GET(request: Request): Response {
+  return handleActivityStream(request, { store, bootId: crypto.randomUUID() })
+}
+```
+
+## Features
+
+### The `activity()` plugin
+
+[`activity(options)`](/api/eharness-activity/functions/activity/) hooks every session of the agent
+and appends events to the store, on whichever instance runs the turn. A failing append never breaks
+a turn: it is logged with `ctx.log.warn` and skipped.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `store` | `ActivityStore` | required | Where events go. |
+| `agentOf` | `(agentId: string) => string \| undefined` | none | Map the context's agent id (the catalog slug) to the id the feed carries. |
+| `sessions` | `(sessionId, ctx) => boolean` | every session | Return `false` to keep internal sessions out of the feed. |
+| `types` | `readonly SessionActivityType[]` | all | Emit only these event types. |
+| `messages` | `boolean` | `true` | `false` turns `message-saved` off (it fires for every step of every turn). |
+| `now` | `() => number` | the store's clock | Clock for `at`, epoch ms. |
+
+### Events the library emits
+
+Every event has `sessionId` and `agentId`. The payload types are in
+[`SessionActivityPayloads`](/api/eharness-activity/interfaces/sessionactivitypayloads/);
+[`SESSION_ACTIVITY_TYPES`](/api/eharness-activity/variables/session_activity_types/) lists the names.
+
+| Type | When | Payload (main fields) |
+|---|---|---|
+| `turn-started` | a turn starts | `turnId`, `kind` (`send`, `respond`, `regenerate`, `edit`, `wake`), `source`, `queued`, `parentSessionId?` |
+| `step-finished` | a step ends | `turnId`, `stepIndex`, `finishReason`, `usage`, `costUsd?`, `toolCalls` |
+| `turn-ended` | a turn ends | `turnId`, `kind`, `stop`, `messageId?`, `steps`, `durationMs`, `usage`, `costUsd?`, `partial?`, `error?` |
+| `pending-changed` | a turn parks on pending items, or a `respond`, `regenerate` or `edit` turn ends | `waiting` and `answered` as `PendingRef[]` (a snapshot; empty means nothing waits) |
+| `approval-decided` | a person answered, and every denial (automatic approvals are skipped) | `toolName`, `toolCallId`, `approved`, `by`, `id?`, `actor?`, `reason?` |
+| `message-saved` | after `MessageAdapter.save` succeeded | `messageId`, `role`, `kind?`, `stop?`, `turnId?` |
+| `child-reported` | a child's turn ends for good; emitted on the **parent** session | `childSessionId`, `status`, `stop`, `toolCallId?`, `messageId?` |
+| `session-recovered` | recovery repaired a dead turn (`EH_TURN_INTERRUPTED` notice) | `turnId?`, `messageId`, `reason: 'interrupted'` |
+| `compaction` | after a compaction | `markerId`, `trigger?`, `tokens?` |
+| `attention-answered` | `answerAttention()` ran with a `store` | `id`, `kind`, `status`, `remaining?`, `approved?`, `actor?` |
+
+`source: 'event'` on `turn-started` means the send came from the inbox (`enqueue`). A `PendingRef`
+is `{ kind: 'approval' | 'client-tool' | 'wait', id, toolCallId, toolName }`.
+
+### Your own events in the same feed
+
+`type` is free-form, so your app can append its own events (`settings-changed`) to the same store.
+They share one `seq` with the library's events. Do not reuse a library type with another payload,
+and do not use `boot` or `resync`: they are reserved SSE event names.
+
+```ts
+await store.append({ type: 'settings-changed', payload: { key: 'theme' } })
+```
+
+### The `ActivityStore` port
+
+[`ActivityStore`](/api/eharness-activity/interfaces/activitystore/) is an append-only log with a
+strictly increasing `seq`, shared by every instance of a deployment.
+
+| Method | Meaning |
+|---|---|
+| `append(events)` | Append one event or a batch. Returns the stored `ActivityRecord[]`. |
+| `read({ after, limit, types?, sessionId? })` | Records after a cursor, oldest first, as copies. |
+| `lastSeq()` | Highest `seq` ever assigned (`0` for an empty log). |
+| `prunedThrough()` | Highest `seq` removed by retention (`0` means nothing pruned). |
+| `prune({ olderThan?, keepLast?, keepLatestOf? })` | Remove a prefix of the log. Returns `{ deleted, prunedThrough }`. |
+
+[`inMemoryActivityStore({ now? })`](/api/eharness-activity/functions/inmemoryactivitystore/) is the
+shipped adapter. Database adapters are your own; check them with `activityStoreConformance` from
+[`eharness/testing`](/api/eharness-testing/).
+
+`keepLatestOf` keeps the newest record of a `type` for every distinct `agentId` or `sessionId`
+(for example the last `message-added` of every agent, for a sidebar preview).
+
+### Streaming with SSE
+
+[`handleActivityStream(request, options)`](/api/eharness-activity/functions/handleactivitystream/)
+returns a `text/event-stream` `Response` for any framework that speaks `Request` and `Response`.
+The cursor is `?after=` or else the `Last-Event-ID` header; an invalid one is a `400`. The stream
+ends when the request aborts. Extra `headers` are merged in.
+
+[`activityStream(options)`](/api/eharness-activity/functions/activitystream/) is the byte stream
+underneath, for custom routes.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `store` | `ActivityStore` | required | The log to tail. |
+| `after` | `number` | the current head | Resume cursor, the last `seq` the client saw. |
+| `filter` | `(record) => boolean` | all | Hide records; the cursor still advances over them. |
+| `bootId` | `string` | none | Sent in a `boot` event: a changed id tells a client the server restarted. |
+| `pollMs` | `number` | `500` | Store poll interval. |
+| `keepAliveMs` | `number` | `8000` | A comment frame after this much quiet. Stays below the 10 s idle timeout of common proxies. |
+| `retryMs` | `number` | `3000` | Reconnect delay hint (`retry:`). |
+| `batch` | `number` | `200` | Records per store read. |
+| `signal` | `AbortSignal` | none | Ends the stream. |
+| `onError` | `(error) => void` | none | Called with a store failure. |
+
+Frames, in order:
+
+1. At once, before the first read: `retry:`, a `: connected` comment, and `event: boot` when you set `bootId`.
+2. When `after` is below `prunedThrough`, or beyond the head (the log was reset): one `event: resync` with `{ "seq": n }`. The client refetches its state. `after === 0` never resyncs.
+3. Records after the cursor, in `seq` order, each as `id: <seq>`, `event: <type>`, `data: <record JSON>`.
+4. `: keep-alive` comments when quiet.
+
+On a store failure the last frame is `event: error` with `{"code":"EH_STORAGE","message":"The activity store failed."}`
+(no store details), then the body closes.
+
+[`activityCursor(request)`](/api/eharness-activity/functions/activitycursor/) reads the cursor of a
+request for your own route: a number, `undefined` when none, `null` when invalid.
+
+For clients that poll,
+[`readActivityPage(store, { after, limit, filter? })`](/api/eharness-activity/functions/readactivitypage/)
+returns `{ events, lastSeq, resync? }`, the JSON twin of the stream.
+
+### The attention queue: `listAttention`
+
+[`listAttention({ roots, peek, waits?, maxDepth? })`](/api/eharness-activity/functions/listattention/)
+returns every [`AttentionItem`](/api/eharness-activity/interfaces/attentionitem/) that waits for an
+answer. Reads use `SessionPeek` (no hooks, no resume, no lock), so they work on any instance and
+never wake a parked parent.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `roots` | `Array<string \| { sessionId, agent? }>` | required | Sessions to start from. Children are walked through the child index. |
+| `peek` | `(sessionId, { agent?, parentSessionId }) => SessionPeek \| undefined` | required | The read handle of the agent that runs that session (`agent.peek(id)`). |
+| `waits` | `boolean \| (wait) => boolean` | `false` | Include external waits. A parent parked on a subagent is an external wait nobody can answer, so it is hidden by default. |
+| `maxDepth` | `number` | `8` | How deep to walk children (`0` is the roots only). |
+
+An item carries `id` (`approvalId`, `toolCallId` or `waitId`), `kind`, the owning `sessionId`,
+`parentSessionId`, `rootSessionId`, `agent?`, `name?`, `description?`, `toolCallId`, `toolName`,
+`input`, `risk` (approvals), `messageId`, `createdAt`, wait fields (`waitId`, `payload`,
+`correlationId`, `timeoutAt`) and `answeredWaiting`. Items already answered by a partial `respond()`
+are not listed, only counted in `answeredWaiting`.
+
+### The attention queue: `answerAttention`
+
+[`answerAttention(id, options)`](/api/eharness-activity/functions/answerattention/) answers one item
+on the session that owns it. It calls `respond()` for approvals and client tools, and
+`resolveWait()` for waits, never through the parent.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `sessionId` | `string` | required | The owner (`AttentionItem.sessionId`). |
+| `answer` | `AttentionAnswer` | required | See below. |
+| `open` | `(sessionId) => AttentionSession` | required | The live session (`agent.session(id)`). |
+| `peek` | `(sessionId) => SessionPeek` | required | A read handle. |
+| `actor` | `ApprovalActor` (`{ id, name?, ... }`) | none | Who answers (audit, `approval.decided`). |
+| `store` | `ActivityStore` | none | Appends an `attention-answered` event when given. |
+| `agentId` | `string` | none | The agent id that event carries. |
+| `sendOptions` | `SendOptions` | none | Options of the continuation (`runtime`, and so on). |
+| `settleMs` | `number` | `250` | How long to wait for a run to fail fast before reporting `resumed`. |
+| `busyChecks` | `number` | `6` (60 ms apart) | Re-checks of a busy session before an item counts as answered elsewhere. |
+
+`AttentionAnswer` is one of:
+
+- `{ kind: 'approval', approved, reason?, note?, remember?: 'once' | 'session', endTurn?: 'after-answers' | 'if-denied' }`
+- `{ kind: 'client-tool', output }` or `{ kind: 'client-tool', errorText }`
+- `{ kind: 'wait', output }` or `{ kind: 'wait', errorText }`
+
+The result is `{ status, id, sessionId, kind?, remaining?, done? }`:
+
+| `status` | Meaning |
+|---|---|
+| `resumed` | The answer completed the batch and the session continues. `done` settles with the continuation's `TurnResult` and never rejects. |
+| `recorded` | Stored. `remaining` items of the batch still wait. Nothing ran. |
+| `already-answered` | Answered before (another tab, another instance, the classifier). Nothing was done. |
+| `not-found` | The id is not pending and not in the last 40 messages of the session. |
+
+```ts
+const items = await listAttention({ roots: [leadSessionId], peek: (id) => agent.peek(id), waits: true })
+const item = items[0]
+if (item !== undefined) {
+  await answerAttention(item.id, {
+    sessionId: item.sessionId,
+    answer: { kind: 'approval', approved: true },
+    open: (id) => agent.session(id),
+    peek: (id) => agent.peek(id),
+    actor: { id: 'u1', name: 'Ada' },
+    store,
+  })
+}
+```
+
+## Behaviour and guarantees
+
+- **Order.** `seq` strictly increases across all appenders, also concurrent ones on several instances, within a batch, and starts at 1. It is never reused, also after pruning.
+- **Retention.** `prune` removes a prefix of the log, except the `keepLatestOf` survivors. The newest record is never removed. `prunedThrough` never goes down. A reader whose cursor is below it must refetch its state: that is the `resync` event.
+- **Idempotent answers.** Repeating an answer never changes what was decided and never runs anything twice. It is safe from any instance.
+- **Errors that stay exceptions.** A wrong answer kind or an invalid answer is `EH_INVALID_INPUT`. `EH_SESSION_BUSY` (while the item still waits), `EH_SESSION_CLOSED`, storage errors and a run that fails with another `EH_*` code are thrown.
+- **Backpressure.** The stream stops reading the store while a client's queue (512 frames) is full.
+- **Authentication is yours.** `handleActivityStream` and `answerAttention` do not authenticate. Check the caller first. [`eharness/http`](/modules/http/) wires both behind your `authorize` hook.
+
+<Aside type="note">
+`message-saved` is built on the core hook `message.saved`. It fires after `MessageAdapter.save`
+succeeds, so a feed never announces a message a reader cannot load yet.
+</Aside>
+
+## Related
+
+- [`eharness/http`](/modules/http/) serves the feed, attention and sessions over HTTP.
+- [`eharness/client`](/modules/client/) is the browser side: an activity feed and attention helpers.
+- [Debugging and activity logs](/guides/production/debugging-and-activity-logs/)
+- [Multi-instance deployments](/guides/production/multi-instance/)
+- [Approvals and interaction](/guides/agents/approvals-and-interaction/)
+- [API reference: `eharness/activity`](/api/eharness-activity/)

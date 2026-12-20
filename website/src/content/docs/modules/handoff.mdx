@@ -1,0 +1,169 @@
+---
+title: eharness/handoff
+description: The agent hands a question or decision to a person, the turn parks, and an answer from anywhere resumes it.
+sidebar:
+  order: 22
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`handoff()` gives the model an `ask_person` tool. A call creates a request in your store, notifies a
+person (a card in a chat, a row in a web inbox), and parks the turn on an external wait. An answer
+from anywhere (a web app, a chat reply, another instance) resumes the same assistant message. Use it
+for decision centers, live-chat takeover by a human, and approval steps in automation.
+
+```ts
+import { handoff, memoryHandoffStore, resolveHandoff } from 'eharness/handoff'
+```
+
+Runtime neutral, no Node-only code, no extra dependency. **Experimental** (Draft): it may change in a
+minor release before 1.0. You supply the store, the notification and the routes that answer.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { handoff, memoryHandoffStore, resolveHandoff } from 'eharness/handoff'
+
+const store = memoryHandoffStore()
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    handoff({
+      store,
+      defaultExpiryMs: 24 * 60 * 60_000,
+      notify: async (request) => {
+        console.log(`Needs an answer: ${request.title} (${request.id})`)
+      },
+    }),
+  ],
+})
+
+// Later, from a route or a chat reply handler:
+export async function answer(id: string, optionId: string, by: string) {
+  return await resolveHandoff({ store, sessions: agent, id, answer: { optionId, by } })
+}
+```
+
+## Features
+
+### The `handoff()` plugin
+
+[`handoff(options)`](/api/eharness-handoff/functions/handoff/) registers one external tool, risk
+`write` and idempotent. The tool's `start` runs after the pending state is committed and is
+idempotent by wait id.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `store` | `HandoffStore` | required | Where requests live. |
+| `notify` | `(request, ctx) => void \| Promise<void>` | none | Called once when a request is newly created, not for a retried start. A throwing `notify` is logged and the request stays open. |
+| `toolName` | `string` | `'ask_person'` (`HANDOFF_TOOL`) | Tool name. |
+| `defaultExpiryMs` | `number` | never | Requests expire this long after creation, and the wait times out then with the same text. |
+| `describe` | `string` | built in | Replaces the model-facing tool description. |
+| `now` | `() => number` | `Date.now` | Clock, epoch ms. |
+
+The tool input is `kind?` (`decision`, `question` or `takeover`), `title`, `body`, `options?`
+(1 to 8 entries of `{ id, label }`), `audience?` (role names or person ids) and `urgency?` (`low`,
+`normal`, `high`).
+
+### The request
+
+A [`HandoffRequest`](/api/eharness-handoff/interfaces/handoffrequest/) has:
+
+| Field | Meaning |
+|---|---|
+| `id` | `<sessionId>:<waitId>`: stable, so a retried start never creates a second request. |
+| `sessionId`, `toolCallId`, `waitId` | The parked call. The answer resolves `waitId`. |
+| `kind` | `decision`, `question` or `takeover`. |
+| `title`, `body` | What the person reads. |
+| `options?` | The choices, `{ id, label }[]`. |
+| `audience?` | Role names or person ids, app-defined. Empty or missing means anyone. |
+| `urgency?` | `low`, `normal` or `high`. |
+| `expiresAt?` | Epoch ms after which `expireHandoffs` gives up. |
+| `metadata?` | Free-form data your app keeps with the request. |
+| `status` | `open`, `answered`, `expired` or `cancelled`. Only `open` moves, once, to one of the others. |
+| `answer?` | `{ optionId?, text?, by, at }`. |
+| `createdAt` | Epoch ms. |
+
+### The store port
+
+[`HandoffStore`](/api/eharness-handoff/interfaces/handoffstore/) is async. The library ships
+`memoryHandoffStore()` only; a database adapter is your own and is checked with the handoff
+conformance suite from [`eharness/testing`](/api/eharness-testing/).
+
+| Method | Meaning |
+|---|---|
+| `create(input)` | Idempotent by id. Returns `{ request, created }`. |
+| `get(id)` | The request or `undefined`. |
+| `list({ status?, sessionId?, audience?, limit?, cursor? })` | Oldest first, with `nextCursor`. Default limit 50. `audience` matches requests addressed to any listed name, plus unaddressed ones. |
+| `answer(id, answer, extras?)` | Compare-and-set out of `open`. `extras.metadata` is shallow-merged in the same transition, winner only. |
+| `cancel(id)` | Compare-and-set out of `open`. |
+| `expire(now)` | Marks open requests with `expiresAt <= now` expired and returns them. |
+
+`answer` and `cancel` return `{ ok: true, request }` or
+`{ ok: false, reason: 'already-answered' | 'expired' | 'cancelled' | 'not-found', alreadyAnswered?, request? }`.
+With parallel callers, exactly one wins.
+
+### Resolving an answer
+
+[`resolveHandoff({ store, sessions, id, answer, output?, resume?, metadata? })`](/api/eharness-handoff/functions/resolvehandoff/)
+validates the option id, compare-and-sets the store, then calls `session.resolveWait` so the parked
+tool call receives the answer. `sessions` is anything with `session(id)`, normally the agent.
+
+| Argument | Meaning |
+|---|---|
+| `answer` | `{ optionId?, text?, by, at? }`. An unknown option id is `invalid` and nothing changes. |
+| `output` | `(request, answer) => unknown`: what the parked tool call receives. Default `formatHandoffAnswer`. |
+| `resume` | The third argument of `resolveWait`: `SendOptions` plus `actor` (output spec, `maxSteps`, `ifBusy`, and so on). |
+| `metadata` | Stored with the answer, winner only. |
+
+The default text is `<by> chose <label>: <text>`, `<by> answered`, or `<by> took over` for a
+`takeover`. [`formatHandoffAnswer(request, answer)`](/api/eharness-handoff/functions/formathandoffanswer/)
+is exported for your own `output`.
+
+The result is a [`HandoffResolution`](/api/eharness-handoff/type-aliases/handoffresolution/):
+
+| `status` | Meaning |
+|---|---|
+| `resolved` | The answer won and was delivered. `wait` is the `ResolveWaitResult`; `continued` carries the run. |
+| `already-answered` | Answered before. **Nothing is delivered**, so a losing answer never races the winner. |
+| `closed` | The request is `expired` or `cancelled` (`reason`). |
+| `not-found` | No such request. |
+| `invalid` | Unknown or empty answer. `error` explains. |
+
+### Cancel, expire and recover
+
+- [`cancelHandoff({ store, sessions, id })`](/api/eharness-handoff/functions/cancelhandoff/) cancels the request and resolves the wait with `HANDOFF_CANCELLED_TEXT`.
+- [`expireHandoffs({ store, sessions, now? })`](/api/eharness-handoff/functions/expirehandoffs/) expires every due request and resolves each wait with `HANDOFF_EXPIRED_TEXT`. Returns one entry per request, with `wait` or `error`. Run it from a sweeper, for example the scheduler.
+- [`redeliverHandoff({ store, sessions, id, output?, resume? })`](/api/eharness-handoff/functions/redeliverhandoff/) is explicit crash recovery. When the request is `answered` and the session's `pendingWaits()` still lists its wait, it delivers the stored answer. Otherwise it returns `already-answered` without a delivery. `sessions` must also offer `pendingWaits()` (`HandoffRedeliverSessions`). Run it from a sweeper, not concurrently with the answer being delivered.
+
+### Your own handoff tool: `startHandoff`
+
+[`startHandoff(args)`](/api/eharness-handoff/functions/starthandoff/) is what the plugin's `start`
+does, exported as a building block. Call it from your own `externalTool()` (your own input schema,
+categories or attribution) and return its result: an idempotent create, one `notify`, and the wait
+descriptor (`correlationId`, `payload.handoffId`, and `timeoutAt` with an `onTimeout` output when the
+request expires). `request.id` may override the default `<sessionId>:<waitId>`.
+
+## Behaviour and guarantees
+
+- **A tool call never stays without a result.** Cancel and expire answer the wait with a readable text (ADR-0014).
+- **One winner.** Parallel answers race in the store; the loser sees `already-answered` and nothing is delivered twice.
+- **Notify once.** A retried `start` finds the existing request and does not notify again.
+- **Works across instances.** The answer can come from any instance, because the store and the session storage are shared.
+- **Authorization is yours.** `audience` is app-defined. Check who may answer before you call `resolveHandoff`.
+
+<Aside type="tip">
+Handoff pairs with [`eharness/channels`](/modules/channels/): `notify` posts a card through the
+outbox, and the reply handler calls `resolveHandoff`.
+</Aside>
+
+## Related
+
+- [External waits](/guides/agents/external-waits/)
+- [Approvals and interaction](/guides/agents/approvals-and-interaction/)
+- [`eharness/activity`](/modules/activity/) lists waiting items across sessions.
+- [Scheduler](/guides/integrations/scheduler/) for the expiry sweeper.
+- [API reference: `eharness/handoff`](/api/eharness-handoff/)

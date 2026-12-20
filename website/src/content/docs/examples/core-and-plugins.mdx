@@ -1,0 +1,337 @@
+---
+title: "Core and plugins"
+description: "Single-file examples of the core API: an agent with tools, rendering a turn, tool context, plugins, structured output and subagents."
+sidebar:
+  order: 1
+---
+
+These examples cover the core API in one file each. Start with the quick start and read down.
+
+Every file here runs offline. Without `AI_GATEWAY_API_KEY` a scripted model plays a fixed
+conversation (`examples/shared/model.ts`). Set the key and the same file talks to a real model
+through the Vercel AI Gateway. Clone the repository and run `bun install` once.
+
+## Quick start
+
+The smallest useful agent: a plain AI SDK tool, a skill and the filesystem plugin on an in-memory file system. It is the quick start of the README, and a test keeps both identical.
+
+```ts title="examples/quick-start.ts"
+import { tool } from 'ai'
+import { defineHarnessAgent, defineSkill } from 'eharness'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+import { z } from 'zod/v4'
+
+const agent = defineHarnessAgent({
+  model: demoModel,
+  contextWindow: 200_000,
+  instructions: 'You are a careful assistant. Keep notes as files under /notes.',
+  tools: {
+    get_time: tool({
+      description: 'Current time as an ISO string',
+      inputSchema: z.object({}),
+      execute: async () => new Date().toISOString(),
+    }),
+  },
+  skills: [
+    defineSkill({
+      name: 'note-style',
+      description: 'Use before writing a note.',
+      content: 'Bullets only.',
+    }),
+  ],
+  plugins: [filesystem({ fs: inMemoryFs() })],
+})
+
+const session = agent.session('demo')
+const run = session.send('Write the current time to /notes/now.md')
+for await (const chunk of run.stream) {
+  if (chunk.type === 'text-delta') process.stdout.write(chunk.delta) // or, in a route: await run.toResponse()
+}
+
+const result = await run.result // never rejects: errors end the turn with stop: 'error'
+console.log(`\n${result.stop} after ${result.steps} steps`)
+if (result.stop === 'error') console.error(result.error?.code, result.error?.message) // e.g. EH_PROVIDER_AUTH: set AI_GATEWAY_API_KEY
+console.log(`${(await session.messages()).length} messages stored`)
+```
+
+Run it with `bun examples/quick-start.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/quick-start.ts).
+
+## Basic CLI
+
+Renders a turn in the terminal with the AI SDK `readUIMessageStream`: text deltas, tool calls with their result kind, and file changes from the `data-filesystem.change` part.
+
+The agent and the file system:
+
+```ts title="examples/basic-cli.ts"
+const agent = defineHarnessAgent({
+  model: exampleModel([
+    {
+      toolCalls: [
+        {
+          toolName: 'write_file',
+          input: { path: '/notes/todo.md', content: '# Todo\n\n- [ ] Try eharness\n' },
+        },
+      ],
+    },
+    { text: 'I created /notes/todo.md with a first item.' },
+  ]),
+  contextWindow: 200_000,
+  instructions: 'You are a concise assistant. Keep notes as Markdown files under /notes.',
+  plugins: [filesystem({ fs })],
+})
+
+type Message = InferHarnessUIMessage<typeof agent>
+```
+
+Rendering walks the UI message parts as they stream:
+
+```ts title="examples/basic-cli.ts"
+/** Print a turn as it streams: text deltas, tool calls with their result kind, file changes. */
+async function render(run: HarnessRun<Message>): Promise<void> {
+  const printed = new Map<string, number>() // part key → characters or states already printed
+  for await (const message of readUIMessageStream<Message>({ stream: run.stream })) {
+    for (const [index, part] of message.parts.entries()) {
+      const key = `${index}`
+      if (part.type === 'text') {
+        const done = printed.get(key) ?? 0
+        process.stdout.write(part.text.slice(done))
+        printed.set(key, part.text.length)
+      } else if (isToolUIPart(part)) {
+        const stage = part.state === 'output-available' || part.state === 'output-error' ? 2 : 1
+        if ((printed.get(key) ?? 0) >= stage || part.state === 'input-streaming') continue
+        if (stage === 1) {
+          console.log(`\n→ ${getToolName(part)} ${JSON.stringify(part.input)}`)
+        } else if (part.state === 'output-available') {
+          const kind = classifyToolResult(part.output)
+          console.log(`← ${kind}: ${String(part.output).split('\n')[0]}`)
+        } else if (part.state === 'output-error') {
+          console.log(`← error: ${part.errorText}`)
+        }
+        printed.set(key, stage)
+      } else if (part.type === 'data-filesystem.change' && !printed.has(key)) {
+        console.log(`✎ ${part.data.action} ${part.data.path}`)
+        printed.set(key, 1)
+      }
+    }
+  }
+}
+```
+
+Run it with `bun examples/basic-cli.ts "Start a todo list in /notes/todo.md"`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/basic-cli.ts).
+
+## Tool context
+
+A tool that receives the session context: the running turn, your `runtime` values, persisted state and a stream writer for typed UI data parts. A persistent part is stored with the message, a transient part only streams.
+
+Declare two data parts:
+
+```ts title="examples/tool-context.ts"
+const agent = defineHarnessAgent({
+  model,
+  contextWindow: 200_000,
+  dataParts: {
+    // stored in the assistant message; the same `id` updates it in place
+    invoice: defineDataPart({ schema: z.object({ total: z.number(), status: z.string() }) }),
+    // streamed only, never stored (progress, spinners)
+    progress: defineDataPart({ schema: z.object({ percent: z.number() }), transient: true }),
+  },
+  tools: {
+```
+
+A tool can be a function of the context:
+
+```ts title="examples/tool-context.ts"
+    create_invoice: (ctx) =>
+      tool({
+        description: 'Create and send an invoice',
+        inputSchema: z.object({ total: z.number() }),
+        // AI SDK's second argument: this call's id, the model messages so far, the abort signal
+        execute: async ({ total }, { toolCallId, messages, abortSignal }) => {
+          const userText = ctx.turn?.input?.parts.find((p) => p.type === 'text')?.text
+          const userId = String(ctx.runtime.userId) // from agent.session(id, { runtime }) / send()
+          const count = (ctx.state.get<number>('invoices') ?? 0) + 1
+          ctx.state.set('invoices', count) // persisted with the session
+
+          ctx.stream.data('progress', { percent: 50 }) // names and payloads are type-checked
+          ctx.stream.data('invoice', { total, status: 'draft' }, { id: toolCallId })
+          if (abortSignal?.aborted) return 'Cancelled.'
+          ctx.stream.data('invoice', { total, status: 'sent' }, { id: toolCallId })
+
+          return `Invoice #${count} for ${userId} in session ${ctx.session.id} (${messages.length} messages so far, request: "${userText}")`
+        },
+      }),
+  },
+})
+
+const session = agent.session('chat-1', { runtime: { userId: 'u_42' } })
+const run = session.send('Invoice 120 for me')
+for await (const chunk of run.stream) {
+  if (chunk.type === 'data-progress') console.log(`progress ${chunk.data.percent}%`)
+  if (chunk.type === 'data-invoice') console.log(`invoice ${chunk.data.status}`)
+}
+const result = await run.result
+
+const [, assistant] = await session.messages()
+const stored = assistant?.parts.filter((p) => p.type === 'data-invoice') ?? []
+```
+
+Run it with `bun examples/tool-context.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/tool-context.ts).
+
+## Writing a plugin
+
+A `checklist` plugin with a service, a tool, a persistent data part, hooks and per-session state, plus a second plugin that depends on its service. Everything uses the public API, the same API the shipped plugins use.
+
+```ts title="examples/plugin-authoring.ts"
+export function checklist(): HarnessPlugin<'checklist', typeof checklistParts> {
+  return definePlugin({
+    name: 'checklist',
+    provides: ['checklist'],
+    dataParts: checklistParts,
+    // Agent phase: pure and synchronous. Static contributions keep the prompt prefix stable.
+    setup: () => ({
+      instructions: 'For work with several steps, keep a checklist with checklist_write.',
+    }),
+    // Session phase: runs once per live session; I/O is allowed here.
+    session(ctx) {
+      // Plugin state is namespaced (`plugins.checklist.items`) and saved with the session state.
+      const items = (): ChecklistItem[] => ctx.state.get<ChecklistItem[]>('items') ?? []
+      const open = () => items().filter((item) => !item.done).length
+
+      return {
+        services: { checklist: { items, open } },
+        tools: {
+          checklist_write: tool({
+            description: 'Replace the whole checklist. Mark items done as you finish them.',
+            inputSchema: z.object({ items: z.array(checklistItem) }),
+            execute: async ({ items: next }) => {
+              ctx.state.set('items', next)
+              ctx.stream.data('list', { items: next }, { id: 'checklist' }) // typed by the schema
+              return `Saved ${next.length} items (${open()} open).`
+            },
+          }),
+        },
+        hooks: {
+          // Volatile context goes into a per-step reminder, never into the instructions.
+          'step.prepare': () => (open() > 0 ? { reminder: `Open items: ${open()}.` } : undefined),
+          // Keep the agent going while items are open. The core bounds continuations by progress
+          // (`loop.maxIdleContinues`, default 3) and optionally by `loop.maxContinues`.
+          'turn.beforeEnd': (_ctx, e) =>
+            e.stop === 'complete' && open() > 0
+              ? { continue: { reason: `${open()} items are still open. Finish them.` } }
+              : undefined,
+        },
+      }
+    },
+  })
+}
+```
+
+Run it with `bun examples/plugin-authoring.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/plugin-authoring.ts).
+
+## Wrapping a plugin
+
+`wrapPlugin` configures a shipped plugin per request without touching its internals. Here the guard judge is chosen per request, trusted requests skip review, and every decision is logged. A wrapper can only tighten approval, never loosen it.
+
+```ts title="examples/wrap-plugin.ts"
+const guarded = wrapPlugin(guard({ model: defaultJudge }), {
+  // per-request options: build the guard from the request and delegate to its session phase
+  session: (ctx, next) =>
+    ctx.runtime.judge === undefined
+      ? next()
+      : next.using(guard({ model: ctx.runtime.judge as typeof strictJudge })),
+  hooks: {
+    'tool.approve': async (ctx, e, next) => {
+      // trusted requests skip the review; the wrapper never returns 'approved' (tighten-only)
+      if (ctx.runtime.trusted === true) return 'not-applicable'
+      const status = await next()
+      console.log(
+        `guard on ${e.toolName}: ${typeof status === 'string' ? status : (status?.type ?? 'none')}`,
+      )
+      return status === 'approved' ? 'not-applicable' : status
+    },
+  },
+})
+```
+
+Run it with `bun examples/wrap-plugin.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/wrap-plugin.ts).
+
+## Structured output
+
+`send(input, { output: { schema } })` returns a typed, validated answer in `result.output`. A wrong answer is fed back to the model and retried. Native mode uses the provider's structured output.
+
+The schema:
+
+```ts title="examples/structured-output.ts"
+const triage = z.object({
+  label: z.enum(['bug', 'feature', 'question']),
+  priority: z.number().int().min(1).max(3),
+  summary: z.string(),
+})
+```
+
+Ask for it per turn:
+
+```ts title="examples/structured-output.ts"
+const run = session.send('Ticket: "Login times out after 30 seconds."', {
+  output: { schema: triage },
+})
+```
+
+Run it with `bun examples/structured-output.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/structured-output.ts).
+
+## A subagent as a tool
+
+A tool that runs a child session of another agent, streams the child's progress into the parent message as preliminary tool results, and reports the child's usage to the parent turn so budgets see it. For a ready-made version use the subagent module.
+
+The child agent:
+
+```ts title="examples/subagent-tool.ts"
+const researcher = defineHarnessAgent({
+  id: 'researcher',
+  model: exampleModel([{ text: 'Finding: UUIDv7 ids sort by creation time.' }]),
+  contextWindow: 200_000,
+  instructions: 'You research one question and answer with short findings.',
+})
+```
+
+The parent tool:
+
+```ts title="examples/subagent-tool.ts"
+    research: (ctx) =>
+      tool({
+        description: 'Delegate one research question to a researcher subagent.',
+        inputSchema: z.object({ question: z.string() }),
+        // An async generator streams preliminary results; the last value is the final output.
+        async *execute({ question }, { toolCallId, abortSignal }) {
+          const turn = ctx.turn
+          if (turn === undefined) {
+            // expected failure: an error string the model can read, never a throw
+            yield { status: 'failed', text: 'ERROR: research runs only inside a turn.' }
+            return
+          }
+          const child = researcher.session(`${ctx.session.id}:research:${toolCallId}`, {
+            parent: {
+              sessionId: ctx.session.id,
+              turnId: turn.id,
+              toolCallId,
+              depth: (ctx.session.parent?.depth ?? 0) + 1,
+            },
+          })
+          const run = child.send(question, { abortSignal })
+          let text = ''
+          for await (const message of readUIMessageStream({ stream: run.stream })) {
+            const next = message.parts.map((p) => (p.type === 'text' ? p.text : '')).join('')
+            if (next === text) continue
+            text = next
+            yield { status: 'working' as const, text } // shown live in the parent's tool part
+          }
+```
+
+Run it with `bun examples/subagent-tool.ts`. [Full file](https://github.com/viandwi24/eharness/blob/main/examples/subagent-tool.ts).
+
+## Related
+
+- [Quick start](/quick-start/) and [Core concepts](/core-concepts/).
+- Guides: [Writing a plugin](/guides/agents/writing-a-plugin/), [Structured output](/guides/agents/structured-output/), [Subagents](/guides/agents/subagents/).
+- Modules: [core](/modules/core/), [filesystem](/modules/filesystem/), [subagent](/modules/subagent/), [guard](/modules/guard/).

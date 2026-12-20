@@ -1,0 +1,204 @@
+---
+title: eharness/sqlite
+description: One SQLite implementation of every storage port eharness defines, with Bun and Node drivers and a versioned schema.
+sidebar:
+  order: 34
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/sqlite` is a durable storage layer for one machine. It implements every port the library
+defines (messages, state, session lock, inbox, stream log, budget ledger, activity feed, schedules,
+outbox, handoffs, people and provider profiles) on one SQLite file, so you do not copy adapters from
+`examples/`. Use it when you want sessions to survive a restart without running a database server.
+
+It covers three entry points:
+
+| Entry | Contents |
+|---|---|
+| `eharness/sqlite` | `createSqliteStorage`, each adapter, `migrate`, `schemaSql`, the `SqlDriver` type |
+| `eharness/sqlite/bun` | `bunSqlite(db, options?)` for a `bun:sqlite` handle |
+| `eharness/sqlite/node` | `nodeSqlite(db, options?)` for a `node:sqlite` handle (Node 22.5 or newer) |
+
+No entry imports a `bun:` or `node:` module. The drivers take the handle you opened and describe it
+with a small structural type. There is no extra dependency.
+
+<Aside type="caution">
+SQLite fits one machine. Several processes on one local file are supported. A file on a network
+share is not. For a fleet, write an adapter for a shared database
+([storage adapter guide](/guides/production/writing-a-storage-adapter/)).
+</Aside>
+
+## Minimal example
+
+```ts
+import { Database } from 'bun:sqlite'
+import { defineHarnessAgent } from 'eharness'
+import { createSqliteStorage, migrate } from 'eharness/sqlite'
+import { bunSqlite } from 'eharness/sqlite/bun'
+
+const driver = bunSqlite(new Database('app.db'), { owned: true })
+migrate(driver)
+const storage = createSqliteStorage(driver)
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  storage: {
+    messages: storage.messages,
+    state: storage.state,
+    inbox: storage.inbox,
+    streams: storage.streams,
+  },
+})
+
+const session = agent.session('chat-1', { lock: storage.lock })
+await session.send('Hello').result
+await agent.close()
+```
+
+On Node, swap the first and third imports:
+
+```ts
+import { DatabaseSync } from 'node:sqlite'
+import { nodeSqlite } from 'eharness/sqlite/node'
+
+const driver = nodeSqlite(new DatabaseSync('app.db'), { owned: true })
+```
+
+## Features
+
+### Drivers
+
+`bunSqlite(db, options?)` and `nodeSqlite(db, options?)` return a `SqlDriver`. They never open a
+database. Both take the same `DriverOptions`:
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `owned` | `boolean` | `false` | the handle was opened for this package: the driver sets `journal_mode = WAL`, `foreign_keys = ON` and `busy_timeout` |
+| `busyTimeoutMs` | `number` | `5000` | `busy_timeout` when `owned` |
+| `onWarn` | `(message: string) => void` | `console.warn` | called when a borrowed handle's `busy_timeout` is raised |
+
+Without `owned`, the handle keeps your pragmas, except `busy_timeout`, which is raised to at least
+1 000 ms with a warning. The driver caches up to 128 prepared statements.
+
+### The `SqlDriver` port
+
+The adapters talk to a small synchronous interface. Write your own driver for another binding by
+implementing it.
+
+| Method | Meaning |
+|---|---|
+| `exec(sql)` | run statements without parameters (DDL, pragmas) |
+| `query(sql, params?)` | rows of a query |
+| `run(sql, params?)` | a statement that changes rows. Returns `{ changes, lastInsertRowid }` |
+| `transaction(fn)` | one write transaction taking the write lock up front (`BEGIN IMMEDIATE`). `fn` must be synchronous. Nested calls join the outer one |
+
+`SqlParam` is `string | number | bigint | boolean | null | Uint8Array`. Booleans bind as 0 or 1 and
+`undefined` as `null`. A `transaction` function that returns a promise is a programmer error: it is
+rolled back and a `TypeError` is thrown.
+
+The port is synchronous on purpose. An adapter call is `async` toward eharness, but inside it every
+read-modify-write is one `transaction` with no `await`, so two processes on one WAL file serialize
+on the write lock. Async drivers (libsql, D1) are not supported.
+
+### `createSqliteStorage(driver, options?)`
+
+Builds every adapter on one driver and returns a `SqliteStorage`. It never creates tables: call
+`migrate` first.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `prefix` | `string` | `eh_` | table prefix (letters, digits and underscores only) |
+| `lease` | `{ ms?: number; owner?: string }` | `30000`, random id | `SessionLock` lease length and the instance owner string |
+| `inbox` | `{ dedupeWindowMs?: number }` | 24 hours | how long an acked item's caller id keeps de-duplicating |
+| `pollMs` | `number` | `250` | cross-process wake-up polling of `subscribe` |
+| `now` | `() => number` | `Date.now` | clock in epoch ms (tests) |
+| `vault` | `SecretVault` | none | seals the `profiles` store at rest |
+
+| Field | Port | Used for |
+|---|---|---|
+| `messages` | `MessageAdapter` | `storage.messages` |
+| `state` | `StateAdapter` with `setIf` | `storage.state` |
+| `lock` | `SessionLock` | the `lock` session option |
+| `inbox` | `InboxAdapter` | `storage.inbox` |
+| `streams` | `StreamLogAdapter` | `storage.streams` |
+| `budget` | `BudgetLedger` | `budget.ledger.adapter` |
+| `activity` | `ActivityStore` | [`eharness/activity`](/api/eharness-activity/) |
+| `schedules` | `ScheduleStore` | [`eharness/scheduler`](/api/eharness-scheduler/) |
+| `outbox` | `OutboxStore` | [`eharness/channels`](/api/eharness-channels/) |
+| `handoffs` | `HandoffStore` | [`eharness/handoff`](/api/eharness-handoff/) |
+| `people` | `PersonStore` | [`eharness/identity`](/api/eharness-identity/) |
+| `profiles` | `ProfileStore`, or `SealedProfileStore` when `vault` is set | [`eharness/providers`](/api/eharness-providers/) |
+
+### Single adapters
+
+Each adapter is also a function of `(driver, options?)`, for an app that wants one store only:
+`sqliteMessages`, `sqliteState`, `sqliteLock`, `sqliteInbox`, `sqliteStreamLog`,
+`sqliteBudgetLedger`, `sqliteActivityStore`, `sqliteScheduleStore`, `sqliteOutboxStore`,
+`sqliteHandoffStore`, `sqlitePersonStore`, `sqliteProfileStore`, `sqliteSealedProfileStore`.
+All take `prefix` and `now` (`AdapterOptions`). Some add their own:
+
+| Adapter | Extra options |
+|---|---|
+| `sqliteLock` | `ms` (lease, default 30 000), `owner` |
+| `sqliteInbox` | `dedupeWindowMs`, `pollMs` |
+| `sqliteStreamLog` | `retentionMs` (default 10 minutes), `pollMs` |
+| `sqliteBudgetLedger` | `period: (now) => periodStartMs` (default: UTC calendar month) |
+| `sqlitePersonStore` | `ids: { next(): string }` (default UUIDv7) |
+| `sqliteProfileStore` | `onChange(change)`, `pollMs` |
+| `sqliteSealedProfileStore` | the profile options plus the sealing options (`vault`) |
+
+### Budget helpers
+
+`setBudgetLimit(driver, scope, limitUsd | null, options?)` sets, or clears with `null`, the limit
+of a scope from the current period on. `utcMonthStart(now)` returns the first instant of the UTC
+month of `now`, the default period.
+
+### Schema and migrations
+
+| Function | Meaning |
+|---|---|
+| `migrate(driver, { prefix? })` | creates what is missing and records the version in `<prefix>schema_version`. Idempotent. Takes the write lock |
+| `schemaSql({ prefix? })` | the same DDL as an ordered array of `{ version, sql }`, for apps that run their own migrations |
+| `SCHEMA_VERSION` | the highest version this package knows (currently 1) |
+| `SqliteSchemaError`, `isSqliteSchemaError(error)` | thrown by `migrate` when the database is newer than the package. `code` is `'EH_SQLITE_SCHEMA_NEWER'`, with `found` and `supported` |
+
+All tables carry the prefix: `messages`, `state`, `locks`, `inbox`, `inbox_keys`, `stream_log`,
+`stream_chunks`, `budget_scope`, `budget_reservation`, `budget_record`, `activity`, `activity_meta`,
+`schedules`, `outbox`, `handoffs`, `people`, `person_accounts`, `person_codes`, `person_events`,
+`profiles` and `schema_version`. A migration is additive: a column or table is never dropped inside
+one major version, and `migrate` never downgrades.
+
+## Behaviour and guarantees
+
+- **Lock.** One row per session with an owner and an expiry. `acquire` takes it when no lease is
+  live and rejects with `EH_SESSION_BUSY` otherwise. The holder renews every third of the lease. A
+  holder that died stops renewing and the lease expires. When `acquire` is given an `owner` that
+  survives a restart, a lease held under that owner by a holder this object does not know is taken
+  over at once.
+- **Inbox.** Head-of-line claims per session, retry with backoff, dead letters, `enqueueOnce`
+  de-duplication for `dedupeWindowMs` after the ack. `subscribe` polls every `pollMs`.
+- **Stream log.** Chunks are keyed by session, turn and sequence. Retention is enforced on read and
+  by `expire`.
+- **Activity.** The sequence number is assigned in the write transaction, so it is unique across
+  processes on one file.
+- **Budget ledger.** Per scope and per period (UTC calendar month by default). Unpriced usage is not
+  counted. A new period inherits the limit of the scope's latest row.
+- **People.** Person events live in their own table, so they outlive `delete`. A linked account of
+  one platform user id is unique.
+- **Profiles.** `subscribe` fires at once after a local put or delete and, for another process on
+  the same file, by polling `PRAGMA data_version`.
+- Wake-ups can take up to `pollMs`, because SQLite has no notification channel.
+- There is no encryption at rest. `SealedProfileStore` seals profile values with the vault you pass.
+- `node:sqlite` is experimental in Node 22. The Node driver follows its API.
+- Every adapter passes its conformance suite from [`eharness/testing`](/modules/testing/), against
+  `bun:sqlite` and `node:sqlite`.
+
+## Related
+
+- [Writing a storage adapter](/guides/production/writing-a-storage-adapter/)
+- [Multi-instance deployments](/guides/production/multi-instance/)
+- [Production checklist](/guides/production/production-checklist/)
+- [`eharness/storage/memory`](/modules/storage-memory/): memory adapters for tests
+- API: [`eharness/sqlite`](/api/eharness-sqlite/), [`eharness/sqlite/bun`](/api/eharness-sqlite-bun/), [`eharness/sqlite/node`](/api/eharness-sqlite-node/)

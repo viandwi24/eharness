@@ -8,7 +8,7 @@
  * (docs/engineering/api-stability.md).
  *
  * @experimental
- * @deprecated Write tools over your HTTP client or use MCP (docs/guides/openapi-tools.md). Removed in 1.0 (ADR-0062).
+ * @deprecated Write tools over your HTTP client or use MCP (https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/). Removed in 1.0 (ADR-0062).
  * @see docs/specs/17-openapi-plugin.md
  */
 export {

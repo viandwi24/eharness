@@ -1,0 +1,99 @@
+---
+title: eharness/codes
+description: Stop reasons and notice codes as constants, in an entry that imports no runtime code.
+sidebar:
+  order: 17
+---
+
+`eharness/codes` exports `STOP_REASONS` and `NOTICE_CODES` as plain constants, with their types
+`KnownStopReason` and `NoticeCode`. They are the same objects the package root exports, but this
+entry pulls in nothing else. Use it in a browser or a TUI that talks to the core over HTTP and
+must not load the whole runtime just to compare a string.
+
+```ts
+import { NOTICE_CODES, STOP_REASONS } from 'eharness/codes'
+```
+
+It runs everywhere (Node 22 or newer, Bun, browsers). It has no runtime import, and the package
+check verifies that the built entry imports nothing.
+
+## Minimal example
+
+```ts
+import { type KnownStopReason, NOTICE_CODES, STOP_REASONS } from 'eharness/codes'
+
+function describeStop(stop: string): string {
+  if (stop === STOP_REASONS.COMPLETE) return 'done'
+  if (stop === STOP_REASONS.TOOL_PENDING) return 'waiting for you'
+  if (stop === STOP_REASONS.INTERRUPTED) return 'the server restarted mid-turn'
+  return stop
+}
+
+const known: KnownStopReason = STOP_REASONS.MAX_STEPS
+console.log(describeStop(known), NOTICE_CODES.EH_COST_CAP)
+```
+
+## Features
+
+### `STOP_REASONS`
+
+One key per fixed stop reason, in upper snake case. The value is the string a finished turn
+stores in `metadata.eharness.stop` and returns as `result.stop`.
+
+| Key | Value | Meaning |
+|---|---|---|
+| `COMPLETE` | `'complete'` | the model answered without tool calls |
+| `TOOL_PENDING` | `'tool-pending'` | waiting for `respond()` or `resolveWait()`: an approval, a client tool or an external wait |
+| `LENGTH` | `'length'` | the provider finished with `length` |
+| `CONTENT_FILTER` | `'content-filter'` | the provider finished with `content-filter` |
+| `ERROR` | `'error'` | a provider, stream, storage or overflow error; tool errors do not end the turn |
+| `ABORTED` | `'aborted'` | `run.abort()`, `session.abort()` or an abort signal |
+| `TIMEOUT` | `'timeout'` | `loop.turnTimeoutMs` or an AI SDK step timeout |
+| `BLOCKED` | `'blocked'` | an `input.submit` hook blocked the input |
+| `STUCK` | `'stuck'` | the progress guard found the turn repeating or failing and a reminder did not help |
+| `CONTEXT_THRASH` | `'context-thrash'` | the context filled up again right after a compaction |
+| `INTERRUPTED` | `'interrupted'` | the process died mid-turn; set by crash recovery |
+| `MAX_STEPS` | `'max-steps'` | the step budget was reached |
+| `COST_CAP` | `'cost-cap'` | an output-token cap or a budget was exceeded, or a ledger reservation was refused |
+| `OUTPUT_INVALID` | `'output-invalid'` | `SendOptions.output` found no valid final answer within `maxRetries` |
+
+`StopReason` also admits `` `plugin:${string}` ``, the stop of a `step.end` hook
+(`plugin:<plugin>:<reason>`). That form has no constant.
+
+### `KnownStopReason`
+
+The union of the values in `STOP_REASONS`. It equals `StopReason` without the plugin form. Use it
+when you need an exhaustive `switch` over the fixed reasons.
+
+### `NOTICE_CODES`
+
+Every library code an `eh.notice` message can carry in `NoticePayload.code`. Each key equals its
+value. Two groups:
+
+| Group | Codes |
+|---|---|
+| Notice codes (never thrown) | `EH_TURN_INTERRUPTED`, `EH_INPUT_BLOCKED`, `EH_TURN_TIMEOUT`, `EH_CONTEXT_THRASH`, `EH_COST_CAP` |
+| Error codes a failed turn stores as its notice | `EH_CONFIG_INVALID`, `EH_MCP_TIMEOUT`, `EH_DUPLICATE_TOOL`, `EH_DUPLICATE_SKILL`, `EH_DUPLICATE_DATA_PART`, `EH_SERVICE_CONFLICT`, `EH_SERVICE_MISSING`, `EH_PLUGIN_ORDER`, `EH_SESSION_BUSY`, `EH_SESSION_CLOSED`, `EH_INVALID_INPUT`, `EH_PENDING_RESPONSE`, `EH_INVALID_MESSAGE`, `EH_STORAGE`, `EH_COMPACTION_FAILED`, `EH_CONTEXT_OVERFLOW`, `EH_LOCK_UNAVAILABLE`, `EH_EVENTS_OVERFLOW`, `EH_PROVIDER_AUTH`, `EH_PROVIDER`, `EH_RUN_FAILED` |
+
+What each code means is in [Errors and stop reasons](/modules/core/errors-and-stop-reasons/).
+
+### `NoticeCode`
+
+The union of the values of `NOTICE_CODES`. Apps may also store codes of their own in an
+`eh.notice`, so treat the field as an open string when you render it.
+
+## Behaviour and guarantees
+
+- The constants are the single source of truth. Tests keep `STOP_REASONS` equal to the stop reason
+  list in spec 10 and `NOTICE_CODES` equal to the notice codes plus the error codes.
+- The root `eharness` and `eharness/codes` export the identical objects. A test checks it.
+- `eharness/client` cannot re-export them, because it may import only `ai` at runtime. This entry
+  is the place for client code to get them.
+- `W_*` warning codes are not part of this entry. They are the `WarningCode` type of `eharness`.
+- `eharness/http` adds its own `EH_HTTP_*` wire codes. They are not here either.
+
+## Related
+
+- [Errors and stop reasons](/modules/core/errors-and-stop-reasons/): every code, thrown or not
+- [Debugging and activity logs](/guides/production/debugging-and-activity-logs/)
+- API: [`eharness/codes`](/api/eharness-codes/), [`STOP_REASONS`](/api/eharness/variables/stop_reasons/), [`NOTICE_CODES`](/api/eharness/variables/notice_codes/)

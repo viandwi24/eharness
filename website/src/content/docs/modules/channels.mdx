@@ -1,0 +1,242 @@
+---
+title: eharness/channels
+description: Platform-neutral delivery for chat products - a rate governor, a reliable outbox with a circuit breaker, and safe mentions.
+sidebar:
+  order: 13
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Every chat-platform product (team chat, live chat, automation) needs the same delivery machinery:
+rate limiting, a reliable outbox with retries, and mentions that a model cannot forge.
+`eharness/channels` gives you those three pieces. It does not include the gateway (platform
+adapters, inbound routing, native actions): you write that, and you map platform specifics (flood
+waits, per-chat windows) onto the options and errors here.
+
+```ts
+import { createOutbox, createRateGovernor, memoryOutboxStore, neutralizeHandles } from 'eharness/channels'
+```
+
+Runtime neutral, no Node-only code, no fetches. Timers go through an injectable `sleep`. **Experimental**
+(Draft): it may change in a minor release before 1.0. Storage is yours: the library ships a memory
+store only.
+
+## Minimal example
+
+```ts
+import {
+  createOutbox,
+  createRateGovernor,
+  memoryOutboxStore,
+  PermanentSendError,
+  RetryAfter,
+} from 'eharness/channels'
+
+const governor = createRateGovernor({
+  classes: { message: { capacity: 20, refillPerSec: 1 } },
+})
+
+const outbox = createOutbox({
+  store: memoryOutboxStore(),
+  governor,
+  rate: (item) => ({ class: 'message', key: item.target }),
+  send: async (item, { signal }) => {
+    const res = await fetch('https://chat.example.com/send', {
+      method: 'POST',
+      body: JSON.stringify({ chat: item.target, payload: item.payload }),
+      signal,
+    })
+    if (res.status === 429) throw new RetryAfter(Number(res.headers.get('retry-after') ?? 5) * 1000)
+    if (res.status === 403) throw new PermanentSendError('the user blocked the bot')
+    if (!res.ok) throw new Error(`send failed: ${res.status}`)
+    return { ok: true }
+  },
+  onEvent: (event) => console.log(event.type),
+})
+
+await outbox.enqueue({ id: 'msg-1', target: 'chat-42', payload: { text: 'hello' } })
+outbox.start()
+```
+
+## Features
+
+### Rate governor
+
+[`createRateGovernor({ classes, now?, sleep? })`](/api/eharness-channels/functions/createrategovernor/)
+makes token buckets per call class and key, plus a park state for "the platform said retry after N
+seconds".
+
+A class is a fixed [`RateClass`](/api/eharness-channels/interfaces/rateclass/)
+(`{ capacity, refillPerSec }`, both above 0) or a function of the key, for limits that differ per
+connection or change at runtime. It is read on every use. Each `(class, key)` pair has one bucket
+that starts full and refills continuously; `key` defaults to `''`.
+
+| Method | Meaning |
+|---|---|
+| `acquire(cls, key?, cost?, { signal?, reserve? })` | Wait until the bucket holds `cost` tokens and no park holds the key, then take them. Rejects with `signal.reason` when aborted. |
+| `tryAcquire(cls, key?, cost?, { reserve? })` | Take the tokens now if free and not parked, else return `false` and take nothing. |
+| `charge(cls, key?, cost?)` | Take tokens now without waiting and without a park check. The balance may go negative, so the next `acquire` waits for the debt too. |
+| `waitFor(cls, key?, cost?, { reserve? })` | Milliseconds until `acquire` would return. Takes nothing. |
+| `resetBuckets(key)` | Buckets of `key` start full again. Parks are untouched. |
+| `park(key, untilMs, reason)` | Hold every call for `key` until `untilMs`. A park only extends and expires by itself. |
+| `parkedFor(key?)` | Milliseconds `key` is still parked for (`0` is free). |
+| `unpark(key)` | Lift a park. |
+| `state()` | `{ buckets, parks }` for diagnostics. |
+
+`PARK_ALL` (`'*'`) is the park key that holds every call. Use it for whole-connection limits.
+
+`reserve` is for patient background callers: they wait until `cost + reserve` tokens are free but
+take only `cost`, so interactive calls are never starved. It is clamped to `capacity - cost`.
+
+A `cost` above the class capacity, or an unknown class, is a programmer error.
+
+### The outbox store port
+
+[`OutboxStore`](/api/eharness-channels/interfaces/outboxstore/) is async. `memoryOutboxStore({ now? })`
+is the shipped adapter; write your own for a database and check it with `outboxStoreConformance` from
+[`eharness/testing`](/api/eharness-testing/).
+
+| Method | Contract |
+|---|---|
+| `enqueue(item)` | Idempotent by `item.id`: an existing id changes nothing and returns `created: false`. |
+| `claim(now, owner, leaseMs, limit, { reclaimExpired? })` | Atomic lease of due items, oldest `availableAt` then id. Each claim increments `attempts`. An expired-lease item that used `maxAttempts` is dead-lettered, not claimed. |
+| `holdExpired(now)` | `claimed` items whose lease ended become `held`. Never dead-letters. |
+| `release(id, 'retry' \| 'drop', now)` | `held` only: `retry` makes it `pending`, `drop` settles it `skipped`. |
+| `skip(id, owner, reason)` | Settle as `skipped`. |
+| `succeed(id, owner, result?)` | Mark `done`. |
+| `fail(id, owner, { retryAt?, error, permanent? })` | Back to `pending`, or `dead` when permanent or attempts are used up. |
+| `defer(id, owner, availableAt)` | Give back **without** counting the attempt. |
+| `get(id)`, `list({ state?, limit? })` | Read. |
+| `purge(olderThan)` | Delete finished (`done`, `dead`, `skipped`) records older than the cutoff. |
+
+States: `pending`, `claimed`, `held`, `done`, `dead`, `skipped`. The last three are terminal. An
+[`OutboxItem`](/api/eharness-channels/interfaces/outboxitem/) is `{ id, target, payload, availableAt, attempts, maxAttempts }`;
+`payload` must be JSON.
+
+### The outbox worker
+
+[`createOutbox(options)`](/api/eharness-channels/functions/createoutbox/):
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `store` | `OutboxStore` | required | Where items live. |
+| `send` | `(record, { signal, attempt }) => Promise<Json \| undefined>` | required | Deliver one item. Return a JSON result or throw (see below). `attempt` is 1-based. |
+| `rate` | `(record) => { class, key?, cost? }` | none | Charged on the governor before every send. |
+| `governor` | `RateGovernor` | none | A parked target defers its items without using an attempt. |
+| `backoff` | `{ baseMs?, maxMs?, jitter? }` | `1000`, `60000`, `0.2` | Retry delay is `min(maxMs, baseMs * 2^(attempt-1))`, reduced by up to `jitter`. |
+| `breaker` | `{ threshold?, cooldownMs? }` | `5`, `30000` | Circuit breaker per target. `cooldownMs` may be a function of the target. |
+| `floodStorm` | `{ count?, windowMs?, scope?, stormKey? }` | `5`, `600000`, `'target'` | Flood detection (below). |
+| `expiredLeases` | `'retry' \| 'hold'` | `'retry'` | What happens to an item whose lease ran out mid-send. |
+| `now`, `random`, `sleep` | functions | `Date.now`, `Math.random`, `setTimeout` | Test seams. |
+| `owner` | `string` | random | Lease owner. Two workers need different owners. |
+| `pollMs` | `number` | `1000` | Idle wait between polls while started. |
+| `leaseMs` | `number` | `60000` | Lease length. |
+| `batch` | `number` | `10` | Items claimed per poll. |
+| `onEvent` | `(event) => void` | none | Logs and alerts. A throwing listener never breaks delivery. |
+
+The returned [`Outbox`](/api/eharness-channels/interfaces/outbox/):
+
+| Method | Meaning |
+|---|---|
+| `enqueue({ id, target, payload, availableAt?, maxAttempts? })` | Idempotent by id. Defaults: `availableAt` is now, `maxAttempts` is `5`. |
+| `tick()` | Claim and process one batch. Resolves with the number claimed. |
+| `start()`, `stop()` | Start the poll loop. `stop()` aborts the `send` signal and awaits in-flight work. |
+| `drain()` | Process everything due now, and what becomes due meanwhile, until nothing is. |
+| `flush(id)` | Drain, then return the record of `id`. |
+| `breaker(target)` | `{ state: 'closed' \| 'open' \| 'half-open', failures, until }`. |
+| `resetBreaker(target)` | Close a breaker and clear its flood counter. |
+| `openBreaker(target, untilMs, reason?)` | Open a breaker from outside, for a fatal platform error you saw elsewhere. Only extends. |
+| `noteRateLimit(parkKey, retryAfterMs)` | Report a rate limit from a call that skipped the worker (a read, an edit). Feeds the flood detector; does not park the governor. |
+| `floods(key)` | Rate limits counted in the window (diagnostics). |
+| `release(id, 'retry' \| 'drop')` | Resolve a `held` item. |
+
+### What `send` can throw
+
+| Throw | Effect |
+|---|---|
+| `RetryAfter(ms, { parkKey?, message?, counted? })` | The platform said wait. Parks `parkKey` (default the target) in the governor, retries after `ms`. Does not count against the breaker. `counted: true` says you already reported it with `noteRateLimit`, so it is not counted twice. |
+| `PermanentSendError(message, { cause? })` | Dead-letter now. |
+| `SkipSend(reason)` | Nothing to send any more. The item settles `skipped`. No attempt is blamed and the breaker is untouched. |
+| anything else | Retryable. Counts toward the breaker. After `maxAttempts` the item is `dead`. |
+
+### Circuit breaker and flood storms
+
+- **Breaker.** Per target. `threshold` consecutive retryable failures open it for `cooldownMs`. While open, items are deferred and nothing is sent. After the cool-down one trial send passes (half-open): success closes it, failure reopens it. `RetryAfter`, `SkipSend` and permanent errors do not count.
+- **Flood storm.** `count` `RetryAfter`s within `windowMs` for one key open that key's breaker for the longer of `cooldownMs` and the longest retry-after in the window, then the counter resets. `count: 0` disables it. `scope: 'global'` counts across all keys and holds every target (`breaker(x)` reports `open`, the event target is `'*'`). `stormKey` maps a park key to the key that is counted together, so floods in several chats of one connection can open the connection's breaker. `count` and `windowMs` may be functions of the storm key.
+- **Connection-wide park.** A `RetryAfter` with `parkKey: PARK_ALL` parks every call in the governor.
+
+### Expired leases
+
+A worker that crashes mid-send leaves an item that may or may not have been delivered.
+
+- `'retry'` (default): the item is claimed again and resent. Delivery is at least once. Use the item id as the platform's idempotency key when you need exactly once.
+- `'hold'`: the worker does not resend. The item becomes `held`, emits a `held` event, and waits for `outbox.release(id, 'retry' | 'drop')`. Check the platform first if you must not send a duplicate. At boot you may call `store.holdExpired(Number.MAX_SAFE_INTEGER)` to hold everything a previous process left claimed.
+
+### Events
+
+`onEvent` receives one of:
+
+| `type` | Fields |
+|---|---|
+| `sent` | `id`, `target` |
+| `retry` | `id`, `target`, `at`, `error` |
+| `dead` | `id`, `target`, `error` |
+| `skipped` | `id`, `target`, `reason` |
+| `held` | `id`, `target` |
+| `breaker-open` | `target`, `until`, `reason?` |
+| `breaker-close` | `target` |
+| `lease-lost` | `id` |
+| `rate-limited` | `id`, `target`, `parkKey`, `retryAfterMs`, `until` (`id` is `''` for `noteRateLimit`; the audit and alert hook) |
+| `storm` | `target` (`'*'` for global), `count`, `until` |
+
+### Mentions
+
+A mention travels in text as a token built from three private-use characters, an id and an encoded
+label. Free text from a model or a person must never be able to forge one.
+
+| Function | Does |
+|---|---|
+| [`mentionToken(id, label)`](/api/eharness-channels/functions/mentiontoken/) | Builds a token. Forged control characters in `id` and `label` are removed. |
+| [`parseMentionTokens(text)`](/api/eharness-channels/functions/parsementiontokens/) | Every well-formed token, as `ParsedMention` (`id`, `label`, `start`, `end`). |
+| [`hasMentionTokens(text)`](/api/eharness-channels/functions/hasmentiontokens/) | Does the text carry a token? |
+| [`plainMentions(text)`](/api/eharness-channels/functions/plainmentions/) | Tokens become plain labels, with no `@`, so nothing can ping. For adapters without id mentions. |
+| [`readableMentions(text)`](/api/eharness-channels/functions/readablementions/) | Tokens become `@label`, for logs and readers. |
+| [`neutralizeHandles(text, allowed?)`](/api/eharness-channels/functions/neutralizehandles/) | Makes free text safe to post (below). |
+
+`neutralizeHandles` strips the private-use characters (a model cannot forge a token) and inserts a
+zero-width space after every `@` that starts a handle. URLs (`https://`, `www.`, `t.me/`) and emails
+are left alone. It is idempotent. With `allowed` (`AllowedHandle[]`: `handle`, `id`, `label`) the
+`@handle` of people your app resolved for this post becomes a real mention token where it is
+written, and every other handle is neutralized.
+
+```ts
+import { mentionToken, neutralizeHandles } from 'eharness/channels'
+
+const safe = neutralizeHandles('thanks @ana, cc @everyone', [
+  { handle: 'ana', id: '123', label: 'Ana' },
+])
+const front = mentionToken('456', 'Lead') // built from structured input only
+```
+
+Rule for apps: free text always passes `neutralizeHandles`. Only tokens your app builds from
+structured input become real mentions.
+
+## Behaviour and guarantees
+
+- **At-least-once by default.** See expired leases above.
+- **Per-target order.** Items of one target are sent one at a time in claim order. Different targets run in parallel. Strict order across retries is not guaranteed, because a failed item is retried later.
+- **Parked target.** A parked target defers its items. No attempt is used.
+- **Programmer errors throw.** An unknown rate class or a cost above the class capacity throws `EH_INVALID_INPUT`.
+- **No platform code.** Telegram-style flood waits and per-chat windows are options and errors you map onto this module.
+
+<Aside type="note">
+The gateway (platform adapters, inbound routing, identities, native actions) is not part of this
+module. The team example in `examples/team` shows one way to build it.
+</Aside>
+
+## Related
+
+- [`eharness/handoff`](/modules/handoff/) to ask a person through a chat and resume on the reply.
+- [`eharness/identity`](/modules/identity/) for persons, platform accounts and pairing codes.
+- [Production patterns](/guides/production/production-patterns/)
+- [API reference: `eharness/channels`](/api/eharness-channels/)

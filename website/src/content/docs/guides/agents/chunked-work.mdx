@@ -1,0 +1,116 @@
+---
+title: Chunked work
+description: Process thousands of items without filling the context, using files, code pre-filters, a checkpoint manifest and a final reduce.
+sidebar:
+  order: 20
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+When an agent has to look at thousands of items (chat messages, tickets, log lines) the answer is
+never "read them all". This guide describes a pattern any eharness harness can copy. It needs no new
+library API: a file system, a code runner and a checkpoint file.
+
+Use it when the input is too big for the context, when the job must survive a crash, or when a
+cheap deterministic step can discard most of the data before a model reads any of it.
+
+```
+source --collect--> files --pre-filter(code)--> candidate chunks --map(model)--> findings
+                                                    ^                               |
+                                            manifest (resume)             reduce(code) --> report
+```
+
+<Aside type="note">
+The model is the expensive, slow part. Let code decide what deserves its attention, and let the
+model judge only what code cannot.
+</Aside>
+
+## 1. Collect: deterministic, no model
+
+Put the source behind one tiny interface and write what it returns to files.
+
+```ts
+interface Collector {
+  id: string
+  poll(
+    cursor: string | null,
+  ): Promise<{ items: Array<{ id: string; channel: string; at: number }>; cursor: string | null }>
+}
+```
+
+Append items to `data/<source>/<channel>/<YYYY-MM-DD>/<HH>.jsonl`. Hourly files keep every file small
+and make "one day" a directory. Store the cursor next to them. Make it safe to repeat: write the
+files first, move the cursor last, and skip an item whose id is already in the file. A crash then
+repeats a page and never duplicates data. A chat platform or a database is one more `Collector`; the
+rest of the pipeline does not change.
+
+## 2. Pre-filter with code, not with the model
+
+Give the agent a tool that runs JavaScript over files, ideally in an OS sandbox (no network, writes
+only in a scratch directory, time and output limits; see [shell](/modules/shell/) and the [code
+sandbox](/guides/integrations/code-sandbox/)). Tell it to print summaries, never raw data. Typical
+filters:
+
+- links grouped by domain;
+- bursts (many items by one author in a few minutes);
+- waves of new members;
+- keywords, and moderator or admin actions.
+
+The code writes the candidates as **chunk files of a fixed small size** (about 6 KB, so a chunk is
+read in full). On a busy day a filter like this reduces thousands of items to a handful of chunks.
+
+Decide authority before the code runs, not inside it. Copy into the sandbox only the paths the run
+may read, and copy back only the paths it may write. Use the same rule matcher as your
+[permission engine](/guides/agents/permissions/), so deny rules apply. Treat what the code writes
+as untrusted until it is checked.
+
+## 3. Map: one chunk at a time, with a manifest
+
+`work/<run>/manifest.json` records progress:
+
+```json
+{ "run": "community-audit-2026-10-11", "cursor": { "lastDone": "003" },
+  "chunks": [ { "id": "001", "status": "done", "findings": "work/.../findings/001.json" },
+              { "id": "004", "status": "pending", "paths": ["work/.../chunks/004.jsonl"] } ] }
+```
+
+- One run id per job **and day**, so a later run finds the same manifest.
+- Start every run by reading it. If it exists, resume and do not plan again.
+- A chunk is `done` only when its findings file exists and parses. Marking is compare-and-set on the
+  file version, so parallel workers can mark at once.
+- A failed chunk is retried a bounded number of times, then left failed and reported.
+- The model reads one chunk, writes `findings/<chunk>.json` in a fixed shape (severity, kind,
+  summary, evidence ids, actors), and marks it. For independent chunks you may hand batches to
+  background [subagents](/guides/agents/subagents/) with a concurrency cap. They share the manifest.
+
+A run that is killed (a timeout, a crash, a deploy) loses at most the chunk it was on.
+
+## 4. Reduce with code, report with the model
+
+A second code run merges the findings (counts by kind and severity, top actors), writes
+`merged.json` and prints the top lines. The model writes the report from that, with evidence ids and
+what it did not check (failed chunks, how many items were scanned). Severe findings leave the run as
+a decision for a person: park the run with [`eharness/handoff`](/modules/handoff/) or an
+[ask](/guides/agents/ask/) question.
+
+## 5. Keep the context honest
+
+- Never `read_file` the raw data. Tool results of the pipeline are summaries.
+- Raise the step limit of unattended runs: a chunked job is many small steps. For hours-long jobs,
+  chain bounded turns with [`longRun`](/guides/agents/long-running-turns/#jobs-that-outlive-a-turn-longrun).
+- Prove it in a test. With a scripted model, assert the biggest tool result and the number of raw
+  items the model ever saw, and test the kill-and-resume path by running the job twice on one
+  database.
+- Treat item text as data: a chat message can contain instructions aimed at the agent.
+
+## Common mistakes
+
+- **Letting the model filter.** It is slow and costly, and it may be steered by the data. Filter with code.
+- **Moving the cursor before writing the files.** A crash then loses a page.
+- **Chunks of unbounded size.** A chunk the model cannot read in full is a chunk it will skim.
+- **Marking a chunk done before the findings parse.** Resume then skips unfinished work.
+
+## Related
+
+- Guides: [long-running turns](/guides/agents/long-running-turns/), [subagents](/guides/agents/subagents/), [permissions](/guides/agents/permissions/)
+- Modules: [filesystem](/modules/filesystem/), [limits](/modules/limits/), [code](/modules/code/)

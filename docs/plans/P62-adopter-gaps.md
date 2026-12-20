@@ -202,7 +202,7 @@ Each option also accepts `(ctx) => value | Promise<value>`, read once per turn l
       outbox and handoffs stay app-owned because their tables differ. The comparison and the reason
       per port: `examples/team/docs/storage-adapters.md`, spec 36 §9.
 - [x] Changesets: `eharness` minor (B, C, D, E), SQLite subpaths in a later changeset (`sqlite-subpaths`), a patch for the
-      session-rules fix; upgrade notes in `docs/guides/upgrading.md` (grants options)
+      session-rules fix; upgrade notes in `https://viandwi24.github.io/eharness/guides/production/upgrading/` (grants options)
 - [x] Roadmap and board updated. 0.10.0 shipped without the SQLite adapters; ADR-0071 moved them into
       `eharness` as subpaths for the next minor (the package, its release wiring and the "Additional
       packages" section of `release.md` were removed).

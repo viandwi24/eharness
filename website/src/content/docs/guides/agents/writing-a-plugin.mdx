@@ -1,0 +1,230 @@
+---
+title: Writing a plugin
+description: Bundle tools, skills, instructions, hooks, services and data parts behind one definePlugin call, then wrap, test and share it.
+sidebar:
+  order: 21
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A plugin bundles capabilities (tools, skills, instructions, hooks, services, data parts and message
+kinds) behind one `definePlugin()` call. Write one when a capability has to travel together: a tool
+plus the reminder that explains it, or a hook plus the state it keeps.
+
+The shipped `filesystem()` plugin is written with exactly the public API described here, and so is
+`todos()` from [`eharness/todos`](/modules/todos/). Use that one if you need a real checklist. The
+plugin below is a minimal teaching version.
+
+## A minimal plugin
+
+This plugin has a tool, session state, a typed data part, a hook and a service. The last lines test
+it offline with a scripted model.
+
+```ts title="checklist.ts" sample="guide-plugin.ts"
+import { tool } from 'ai'
+import { defineDataPart, defineHarnessAgent, definePlugin } from 'eharness'
+import { scriptedModel } from 'eharness/testing'
+import { z } from 'zod/v4'
+
+// Declare the service type once; any plugin can then require it.
+declare module 'eharness' {
+  interface HarnessServices {
+    checklist: { items(): string[] }
+  }
+}
+
+export function checklist() {
+  return definePlugin({
+    name: 'checklist', // namespace: data part `data-checklist.list`, state `plugins.checklist.*`
+    provides: ['checklist'], // services this plugin returns from session()
+    dataParts: { list: defineDataPart({ schema: z.object({ items: z.array(z.string()) }) }) },
+
+    // Agent phase: once, synchronous, no I/O. Static contributions are validated at boot.
+    setup: () => ({ instructions: 'Keep a checklist with checklist_write for multi-step work.' }),
+
+    // Session phase: once per live session, I/O allowed (connect clients, read config).
+    session(ctx) {
+      const items = () => ctx.state.get<string[]>('items') ?? []
+      return {
+        services: { checklist: { items } },
+        tools: {
+          checklist_write: tool({
+            description: 'Replace the checklist.',
+            inputSchema: z.object({ items: z.array(z.string()) }),
+            execute: async ({ items: next }) => {
+              ctx.state.set('items', next) // persisted with the session state
+              ctx.stream.data('list', { items: next }, { id: 'checklist' }) // typed, namespaced
+              return `Saved ${next.length} items.`
+            },
+          }),
+        },
+        hooks: {
+          'step.prepare': () => ({ reminder: `Open items: ${items().length}` }),
+        },
+        dispose: () => {}, // close clients on session close or eviction
+      }
+    },
+  })
+}
+
+// Test it offline: every entry of the script is one model call.
+const model = scriptedModel([
+  { toolCalls: [{ toolName: 'checklist_write', input: { items: ['outline'] } }] },
+  { text: 'Planned.' },
+])
+const agent = defineHarnessAgent({ model, contextWindow: 200_000, plugins: [checklist()] })
+const result = await agent.session('t').send('Plan an article').result
+console.log(result.stop) // 'complete'; model.prompts[1] is the wire of step 1, reminder included
+```
+
+Register it with `defineHarnessAgent({ model, plugins: [checklist()] })`. Plugins run in array order,
+after the implicit root plugin `app` that holds the top-level config. That order is the order of
+instructions and hooks.
+
+The two phases:
+
+| Phase | Runs | Allowed |
+|---|---|---|
+| `setup()` | Once per agent, at boot. | Synchronous and pure: instructions, static tools, hooks, skills. No network, files or timers. Contributions are validated at boot. |
+| `session(ctx)` | Once per live session. | I/O is allowed: connect clients, read config. Return `dispose` to close them when the session closes or is evicted. |
+
+## The context object
+
+Hooks, `session()` and tool functions (`tools: { x: (ctx) => tool(...) }`, from `setup()` or
+`session()`) receive `ctx` (`HarnessContext<DP>`, typed with this plugin's data parts), one per
+session and plugin.
+
+| Field | Use |
+|---|---|
+| `ctx.state` | `get` and `set` JSON values, namespaced per plugin, saved with the session. |
+| `ctx.stream.data(name, data, { id?, transient? })` | Write this plugin's data parts. `name` and `data` are type-checked ([rendering data parts](/guides/integrations/rendering-data-parts/)). |
+| `ctx.services` | Typed services of all plugins (see below). |
+| `ctx.turn` | The running turn: `id`, `kind`, `queued`, `input`, `options`, `model`, `settings`, `abortSignal`, `addUsage(usage, { model or costUsd, source })`. `undefined` outside a turn. |
+| `ctx.step` | `{ index, model }` of the running step. `undefined` between steps. |
+| `ctx.runtime` | What the app passed as `SessionOptions.runtime` or `SendOptions.runtime` (user id, tenant, ...). |
+| `ctx.session`, `ctx.log`, `ctx.warn()`, `ctx.signal` | Session id and parent, logger, warnings, session-close signal. |
+
+## Services
+
+A service is a typed object shared between plugins without imports. Declare its type once with
+declaration merging (the sample above does), provide it from exactly one plugin through `provides`
+and `services`, and require it from others:
+
+```ts
+import { definePlugin } from 'eharness'
+
+const report = definePlugin({
+  name: 'checklist-report',
+  requires: ['checklist'], // boot error if missing, or if this plugin comes before the provider
+  setup: () => ({
+    hooks: { 'turn.end': (ctx) => console.log(ctx.services.checklist.items()) },
+  }),
+})
+```
+
+## Hooks
+
+| Hook | Typical use |
+|---|---|
+| `input.submit` | Validate, rewrite or block user input; add context. |
+| `turn.prepare`, `step.prepare` | Pick model and settings, restrict active tools, add a volatile `reminder`. |
+| `tool.before`, `tool.after` | Normalize input or transform output (chainable). |
+| `tool.approve` | Human-in-the-loop decisions. Gets the tool's `risk` ([approvals](/guides/agents/approvals-and-interaction/)). |
+| `approval.decided` | Observe every approval decision (automatic, and `respond()` answers with `actor`) for audit logs and inboxes. |
+| `step.end` | After each step: `usage`, `totalUsage`, `costUsd` (turn so far), `toolCalls`, `toolResults`, the AI SDK `step`. Return `{ stop }` or `{ context }`. |
+| `turn.beforeEnd` | Keep going (`{ continue: { reason } }` or `{ extendSteps }`) for `complete`, `max-steps`, `length`. The core refuses continuations after `loop.maxIdleContinues` idle ones ([long-running turns](/guides/agents/long-running-turns/)). |
+| `turn.start`, `turn.end`, `session.start`, `session.close` | Lifecycle side effects. |
+| `message.beforeSave`, `compaction.before`, `compaction.prompt`, `compaction.after`, `skill.load` | Storage, compaction (including the pre-compaction flush) and skill integration. |
+
+Chainable hooks see the previous hook's result. A throwing hook is skipped with `W_HOOK_FAILED`,
+except `tool.approve` and `input.submit`, which fail closed (denied, blocked). Every hook the core
+awaits is also bounded by the turn abort signal and `hooks.timeoutMs` (default 30 000). A hook that
+does not settle is treated like a throwing one (`W_HOOK_TIMEOUT`), so do slow work (network, model
+calls) with its own timeout or outside hooks.
+
+## Wrapping a plugin
+
+Shipped plugins take their options when you construct them, but some configuration is only known per
+request (a judge model, a tenant, a policy). Wrap the plugin with `wrapPlugin()` instead of reaching
+into its internals. The result is a normal plugin with the same name, data parts, kinds and services.
+You intercept the session phase and hooks, with `next` calling the inner plugin.
+
+- `setup(ctx, next)` and `session(ctx, next)` return the contribution that is used. `next()` is the
+  inner phase, `next.using(other)` the session phase of another plugin.
+- `hooks.<name>(ctx, event, next)` takes the hook's own arguments plus `next` last. Order does not
+  change: the override wraps the inner hook where it was registered.
+- Wrapping twice works. Boot validation (duplicate names, services, ordering) applies to the result.
+  Keep the default `name` for plugins that already have stored sessions.
+
+To change what a single tool does, for example to catch errors from its `execute`, return a copy with
+`withToolExecute`. To flip `deferLoading`, set `metadata` or replace `toModelOutput`, use
+`withToolFields`. Both keep every other field and never mutate the original.
+
+```ts title="wrap.ts" sample="guide-wrap.ts"
+import { tool } from 'ai'
+import type { LanguageModel } from 'ai'
+import { errorText, withToolExecute, wrapPlugin } from 'eharness'
+import { guard } from 'eharness/guard'
+import { z } from 'zod/v4'
+
+declare const defaultJudge: LanguageModel // yours: the default judge model
+
+export const perRequestGuard = wrapPlugin(guard({ model: defaultJudge }), {
+  // per-request options: build the plugin from ctx.runtime and delegate to its session phase
+  session: (ctx, next) =>
+    ctx.runtime.judge === undefined
+      ? next()
+      : next.using(guard({ model: ctx.runtime.judge as LanguageModel })),
+  hooks: {
+    // combine with the inner answer yourself; never return 'approved' to stay tighten-only
+    'tool.approve': async (_ctx, _event, next) => {
+      const status = await next()
+      return status === 'approved' ? 'not-applicable' : status
+    },
+  },
+})
+// register perRequestGuard in `plugins`; pass the judge per request:
+// session.send('...', { runtime: { judge } })
+
+const base = tool({
+  description: 'Look up an order',
+  inputSchema: z.object({ id: z.string() }),
+  execute: async ({ id }) => `Order ${id}`,
+})
+
+export const safe = withToolExecute(base, async (input, options) => {
+  try {
+    return await base.execute?.(input, options)
+  } catch (error) {
+    return `Failed: ${errorText(error)}`
+  }
+})
+```
+
+`withToolExecute` throws `EH_CONFIG_INVALID` if the tool has no `execute` (client and
+provider-executed tools). Check `typeof tool.execute === 'function'` first. Both helpers are
+`@experimental`. The `guard` plugin in the example is only a stand-in for any shipped plugin.
+
+## Rules that keep a plugin well-behaved
+
+- **Tools return errors as strings** for expected failures (`ERROR: file not found`). The model reads
+  them and corrects itself. Throw only for bugs.
+- **`setup()` is pure.** No network, files or timers. Do that in `session()`.
+- **Volatile context goes into `step.prepare` reminders**, not into instructions. The system prompt
+  stays byte-identical, so provider prompt caches keep hitting.
+- **`tool.before` must be deterministic** and approval logic side-effect free: the AI SDK re-runs them
+  for approved calls.
+- **State is small JSON** (guideline: under 64 KB for the whole session). Large data belongs in your
+  own storage or a `FileSystem`.
+
+## Common mistakes
+
+- Doing I/O in `setup()`. It runs at agent definition, before any session exists.
+- Requiring a service from a plugin listed **after** the requirer. Order the provider first.
+- Putting per-user text in `instructions`. Use a reminder, or the prompt cache misses.
+- Mutating `ctx.state` values in place. Call `set` with a new value so it is saved.
+
+## Related
+
+- Guides: [tools, instructions and MCP](/guides/agents/tools-and-mcp/), [skills](/guides/agents/skills/), [testing](/guides/production/testing/)
+- API: [`definePlugin`](/api/eharness/functions/defineplugin/), [`wrapPlugin`](/api/eharness/functions/wrapplugin/), [`withToolExecute`](/api/eharness/functions/withtoolexecute/)

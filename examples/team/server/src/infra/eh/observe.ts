@@ -4,7 +4,7 @@
  * the handler runs synchronously inside the runtime: it logs a span only when it is slow or
  * failed, and counts every failure and every counter in memory (`snapshot()` for a metrics
  * endpoint, a test or a shutdown line). Ship the counts to a real metrics backend by replacing
- * the Map; see docs/guides/observability.md for an OpenTelemetry bridge.
+ * the Map; see https://viandwi24.github.io/eharness/guides/production/observability/ for an OpenTelemetry bridge.
  */
 import type { ObserveEvent } from 'eharness'
 

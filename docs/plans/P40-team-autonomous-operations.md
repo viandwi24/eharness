@@ -282,7 +282,7 @@ deliberately conservative.
 - [x] Generic scenario format (fixture files, tasks, deterministic checks, JSON rubric files graded
   by a structured-output judge), reports as markdown + JSON under `evals/results/` (git-ignored).
 - [x] Scenarios `community-audit` (recall/precision vs `truth()`), `research-queue`,
-  `writer-drafts`; guide [Evals](../guides/evals.md); walkthrough section 23.
+  `writer-drafts`; guide [Evals](https://viandwi24.github.io/eharness/guides/production/evals/); walkthrough section 23.
 - [x] Tests with scripted models only (`evals/test`, `bun run test:evals`).
 - Not done on purpose: real runs await the client's example outputs and an approved budget.
 
@@ -327,7 +327,7 @@ the run is re-checked when that turn ends.
 - [x] Tests: `server/test/bigdata.test.ts` (fixture, ingest, manifest, sandbox, no-program tools),
       `server/test/bigdata-audit.test.ts` (5 000-message auditor in chunks, the model's view
       measured, kill and restart resumes from the manifest, authority limits, ingest program).
-- [x] Docs: walkthrough section 20, guide `docs/guides/chunked-work.md`.
+- [x] Docs: walkthrough section 20, guide `https://viandwi24.github.io/eharness/guides/agents/chunked-work/`.
 
 Decided in phase D:
 
@@ -456,7 +456,7 @@ All are fixed in the team example; `src/` is untouched (the per-turn `settings.m
 
 A browser pass (S0 to S11) found defects D1 to D18. The server-side ones are fixed in the team example
 (`src/` untouched); the web ones are another change. Details and design choices:
-[walkthrough 27b](../guides/walkthrough-server.md). Tests: `server/test/e2e-fixes.test.ts` (scripted
+[walkthrough 27b](https://viandwi24.github.io/eharness/examples/team-walkthrough/). Tests: `server/test/e2e-fixes.test.ts` (scripted
 models), plus changed expectations in `routines`, `threads` and `agent-factory` tests.
 
 - [x] D4 a decline note is the user's own words; D6 program authority satisfies "Ask first" (Off wins,

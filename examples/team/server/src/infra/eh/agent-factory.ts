@@ -19,7 +19,7 @@
  * of resumed turns find their way back. All instances build the same plugin set, which waits
  * and reconcile need.
  *
- * Read with the walkthrough (docs/guides/walkthrough-server.md): sections 1 (definition, model,
+ * Read with the walkthrough (https://viandwi24.github.io/eharness/examples/team-walkthrough/): sections 1 (definition, model,
  * prompt-cache order), 3 and 6 (`lock` with `takeOver`, `recovery.instanceId`), 7 (park +
  * background delegation), 8 (per-session permission engines), 11 (compaction, tool output) and
  * 12 (the shared budget ledger) explain what each block below is for and what breaks without it.

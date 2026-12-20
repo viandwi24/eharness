@@ -1,0 +1,105 @@
+---
+title: Ask the user
+description: Let the model ask the user a multiple-choice question - in a terminal, a web chat or an autonomous server with nobody to answer.
+sidebar:
+  order: 7
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`ask()` from [`eharness/ask`](/modules/ask/) gives the model an `ask_user_question` tool: one to four
+multiple-choice questions, two to four options each, single or `multiSelect`. The UI always offers
+"Other" and notes. Use it when the model needs a decision it cannot guess (which framework, which
+environment) instead of letting it pick silently.
+
+## A minimal example
+
+By default `ask()` is a client tool: the turn stops with `tool-pending`. Read the questions, ask the
+user, and answer with `respond({ toolOutputs })`:
+
+```ts title="ask.ts" sample="guide-ask.ts"
+// Sample: ask the user a question and answer it from the pending state. Shown on "Ask the user".
+import { defineHarnessAgent } from 'eharness'
+import { answerOutput, ask, pendingQuestions } from 'eharness/ask'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [ask()],
+})
+
+const session = agent.session('setup-1')
+const result = await session.send('Set up the project').result
+
+if (result.stop === 'tool-pending') {
+  const toolOutputs = []
+  for (const call of pendingQuestions(result.pending)) {
+    // Show call.questions in your UI; here the first option of every question is picked.
+    const answers = call.questions
+      ? { answers: call.questions.map((q) => ({ selected: [q.options[0]?.label ?? ''] })) }
+      : null
+    toolOutputs.push(answerOutput(call, answers))
+  }
+  await session.respond({ toolOutputs }).result
+}
+```
+
+`pendingQuestions(result.pending)` returns one entry per waiting call, `{ toolCallId, questions }` or
+`{ toolCallId, error }`. `answerOutput(call, answers)` builds the tool output for that call.
+
+## Options
+
+| Option | Default | What |
+|---|---|---|
+| `toolName` | `ask_user_question` | name of the tool |
+| `maxQuestions` | `4` (also the maximum) | questions per call |
+| `interactive` | `true` | `false`, or a function of the session context, for headless runs |
+| `whenNoHuman` | `'dismiss'` | what a non-interactive call answers: `'dismiss'`, `'error'` or a function |
+
+## Web apps
+
+In a split web and server app, the browser sees the same pending state. It renders a dialog and
+posts the answers back, and the server calls `respond({ toolOutputs })` (or `handleChatRequest`, see
+[Approvals and interaction](/guides/agents/approvals-and-interaction/)).
+
+- A dismissed dialog is `answerOutput(call, null)`. A timeout can add a note:
+  `answerOutput(call, null, 'The question timed out.')`.
+- If the pending input was too large (`inputTruncated`), pass `storedInputs` from the stored message
+  part.
+- Answer every pending call, including other pending approvals, in the same `respond()`.
+
+## Autonomous server (nobody to answer)
+
+When no human is available, the tool executes in the same step and the turn never stops:
+
+```ts
+ask({ interactive: false }) // dismissed text; the model decides
+ask({ interactive: false, whenNoHuman: 'error' }) // ERROR: no user is available...
+ask({
+  interactive: false,
+  whenNoHuman: (questions) => ({
+    // a policy answer: the first option of each question
+    answers: questions.map((q) => ({ selected: [q.options[0]!.label] })),
+  }),
+})
+ask({ interactive: (ctx) => ctx.runtime.human === true }) // decide per session
+```
+
+## Good to know
+
+<Aside>
+`ask` is for decisions, not for tool approvals. To confirm a risky tool call, use
+[approvals](/guides/agents/approvals-and-interaction/) or [permissions](/guides/agents/permissions/).
+In the permission engine, the ask tool has its own kind (`ask`) and never needs an allow rule.
+</Aside>
+
+- Tell the model when to ask in your `instructions`, for example "ask before choosing a database".
+- If a turn must park for a long time while a person answers elsewhere, see
+  [handoff](/modules/handoff/).
+
+## Related
+
+- Modules: [ask](/modules/ask/), [handoff](/modules/handoff/)
+- API: [`ask`](/api/eharness-ask/functions/ask/), [`pendingQuestions`](/api/eharness-ask/functions/pendingquestions/), [`answerOutput`](/api/eharness-ask/functions/answeroutput/)
+- Guides: [Approvals and interaction](/guides/agents/approvals-and-interaction/), [Frontend tools](/guides/agents/client-tools/)
+- Contract: [spec 21](https://github.com/viandwi24/eharness/blob/main/docs/specs/21-ask-plugin.md)

@@ -1,0 +1,93 @@
+---
+title: eharness
+description: The core entry point of eharness. An overview of what it contains, with links to the detailed pages.
+sidebar:
+  order: 1
+---
+
+`eharness` is the core. Every agent imports it, and every other module plugs into it. It gives you an
+agent that is a plain configuration value, sessions that keep history and state in storage you
+choose, a plugin system, a message and stream model built on AI SDK types, compaction, skills,
+approvals and structured output. Storage, infrastructure and domain logic stay yours.
+
+```ts
+import { defineHarnessAgent, definePlugin } from 'eharness'
+```
+
+The core is runtime neutral (Node 22 or newer, Bun) and needs the peers `ai` and `zod`. Parts marked
+experimental (the model catalog and cost, `createJudge`, `observe`, stream resume) may change in a
+minor release before 1.0.
+
+## Minimal example
+
+This sample shows what the [quick start](/quick-start/) does not: a plugin with hooks, a risky tool
+that pauses for approval, and a `respond()` continuation.
+
+```ts title="modules-core.ts" sample="modules-core.ts"
+import { tool } from 'ai'
+import { defineHarnessAgent, definePlugin, STOP_REASONS } from 'eharness'
+import { z } from 'zod/v4'
+
+const audit = definePlugin({
+  name: 'audit',
+  setup: () => ({
+    instructions: 'Never delete anything without being asked to.',
+    hooks: {
+      'approval.decided': (ctx, e) => {
+        ctx.log.info('approval', { tool: e.toolName, approved: e.approved, by: e.by })
+      },
+      'turn.end': (ctx, result) => {
+        ctx.log.info('turn', { stop: result.stop, steps: result.steps })
+      },
+    },
+  }),
+})
+
+const deleteRecord = tool({
+  description: 'Delete a record by id',
+  inputSchema: z.object({ id: z.string() }),
+  metadata: { risk: 'destructive' },
+  execute: async ({ id }) => `Deleted ${id}`,
+})
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [audit],
+  tools: { delete_record: deleteRecord },
+  approval: { risk: { destructive: 'user-approval' } }, // pause before destructive tools
+  loop: { maxSteps: 20 },
+})
+
+const session = agent.session('ticket-42', { runtime: { tenant: 'acme' } })
+const result = await session.send('Delete record r-9').result
+
+if (result.stop === STOP_REASONS.TOOL_PENDING && result.pending) {
+  // Show result.pending.approvals to a person, then continue the same assistant message.
+  const approvals = result.pending.approvals.map((a) => ({ id: a.approvalId, approved: true }))
+  const next = await session.respond({ approvals }).result
+  console.log(next.stop, next.usage.totalTokens)
+}
+
+await agent.close()
+```
+
+## What is in the core
+
+| Area | What you get | Page |
+|---|---|---|
+| Agent and plugins | `defineHarnessAgent`, every config option, `definePlugin`, hooks, the context, services, `wrapPlugin` | [Agent and plugins](/modules/core/agent-and-plugins/) |
+| Context | instructions, tools, tool sources, deferred tools, prompt layout and caching, tool output limits | [Context](/modules/core/context/) |
+| Messages and streaming | `HarnessUIMessage`, data parts, message kinds, the turn stream, `HarnessRun`, `handleChatRequest`, resume | [Messages and streaming](/modules/core/messages-and-streaming/) |
+| Interaction | approvals, grants, client tools, external waits, steer, queue, regenerate, edit | [Interaction](/modules/core/interaction/) |
+| Sessions and storage | the session API, `MessageAdapter`, `StateAdapter`, lock, inbox, recovery, fork, children | [Sessions and storage](/modules/core/sessions-and-storage/) |
+| Compaction and skills | automatic summaries, prune, flush, the guard, skills and skill sources | [Compaction and skills](/modules/core/compaction-and-skills/) |
+| Errors and stop reasons | `HarnessError`, codes, warnings, stop reasons, fixed texts | [Errors and stop reasons](/modules/core/errors-and-stop-reasons/) |
+| Models, output and judge | model catalog, cost and budgets, structured output, `createJudge`, `observe`, model call observation | [Models, output and judge](/modules/core/models-output-judge/) |
+
+## Related
+
+- [Quick start](/quick-start/) and [Core concepts](/core-concepts/)
+- [Writing a plugin](/guides/agents/writing-a-plugin/)
+- [Production checklist](/guides/production/production-checklist/)
+- API: [`eharness`](/api/eharness/)

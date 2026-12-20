@@ -107,7 +107,7 @@ statuses); exclude such tools with `skipTools` to save the call.
 
 The guard is a thin wrapper over the **shared judge engine** (`createJudge` in core, role
 `tighten`; [ADR-0060](../decisions/0060-shared-llm-judge-engine.md), guide
-[LLM judge: two modes](../guides/llm-judge.md)). The engine owns the model call, the restricted
+[LLM judge: two modes](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)). The engine owns the model call, the restricted
 transcript renderer, the truncation rule, the verdict cache, the circuit breaker, retries and
 timeouts; permissions auto mode (spec 18 §12) uses the same engine with role `decide`. The guard
 supplies the instructions (internal), the policy, and the plugin-state store

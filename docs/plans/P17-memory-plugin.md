@@ -44,7 +44,7 @@ takes no dependency on `@ai-sdk/anthropic`.
 `memory/index`, `scripts/check-imports.ts` subpaths list, `scripts/smoke.mjs`), `CLAUDE.md` rule 4
 list, `src/filesystem/{types,memory}.ts` + `src/testing/file-system.conformance.ts` (optional
 `move`), new spec `docs/specs/14-memory-plugin.md`, spec 08 §1, ADR-0022,
-`docs/guides/memory.md` (new), `examples/memory.ts`.
+`https://viandwi24.github.io/eharness/guides/agents/memory/` (new), `examples/memory.ts`.
 
 ## Design
 
@@ -145,7 +145,7 @@ export interface MemoryWriteEvent {
       `tsdown.config.ts` `'memory/index': 'src/memory/index.ts'`, `scripts/check-imports.ts`
       subpaths list, `scripts/smoke.mjs` import + one scripted turn, `CLAUDE.md` rule 4 list and
       layout block, `api-stability.md` subpath list.
-- [x] Guide `docs/guides/memory.md`: per-user namespace + read-only org root, pinned profile,
+- [x] Guide `https://viandwi24.github.io/eharness/guides/agents/memory/`: per-user namespace + read-only org root, pinned profile,
       provider tool snippet, flush note, hiding roots from file tools; `guides/README.md` row;
       offline example `examples/memory.ts` with `memoryFs` in `examples.test.ts`.
 - [x] `reference.md` (shipped plugins table); README entry point / example / guide rows;

@@ -1,0 +1,176 @@
+---
+title: Skills
+description: Give the model playbooks it opens on demand - static skills, skills from a file system, or your own source - without growing the system prompt.
+sidebar:
+  order: 4
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+A skill is a playbook the **model** opens when it is relevant. A name and a one-line description are
+always in the prompt; the body and the supporting files load on demand. This is progressive
+disclosure: you can ship dozens of skills and pay for the full text only when one is used. The
+format follows the Agent Skills convention (`SKILL.md` plus files).
+
+Use a skill for knowledge that is long, rarely needed and procedural: how you write release notes,
+how to review a pull request, house style. Use `instructions` for things the model needs on every
+turn.
+
+## A minimal example
+
+A static skill with one supporting file, and a skill source that lists skills at runtime:
+
+```ts title="skills.ts" sample="guide-skills.ts"
+// Sample: a static skill and a skill source. Shown on "Skills".
+import { defineHarnessAgent, defineSkill, defineSkillSource, parseSkillMarkdown } from 'eharness'
+
+const releaseNotes = defineSkill({
+  name: 'release-notes', // lowercase words joined by hyphens, max 64
+  description: 'How we write release notes. Use when drafting a changelog or release post.',
+  content: 'Group changes by user impact. Read template.md first.',
+  files: [{ path: 'template.md', content: '## Highlights\n\n## Fixes\n' }],
+})
+
+// A source: metadata first, body on demand, files on demand.
+const tenantSkills = defineSkillSource({
+  id: 'db:tenant-skills',
+  refresh: 'turn',
+  async list(ctx) {
+    return [{ name: 'house-style', description: `House style of ${String(ctx.runtime.tenant)}.` }]
+  },
+  async load(name) {
+    const parsed = parseSkillMarkdown('---\nname: house-style\ndescription: House style.\n---\nBe brief.')
+    if ('error' in parsed || parsed.meta.name !== name) return null
+    return { ...parsed.meta, content: parsed.body, manifest: [] }
+  },
+  async readFile() {
+    return null // no extra files in this skill
+  },
+})
+
+export const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  skills: [releaseNotes, tenantSkills],
+})
+```
+
+What the model gets:
+
+- an index in the system prompt, one line per skill: `- release-notes: How we write release notes. ...`
+  (sorted by name; above `skillsIndexLimit` skills, default 50, it switches to a `search_skills(query)`
+  tool);
+- `load_skill(name)`, which returns the body plus a `Files:` list;
+- `read_skill_file(name, path)`, which returns one file. Paths are relative to the skill
+  (`template.md`), never filesystem paths, so a skill works unchanged from any source.
+
+Skill content enters the conversation as tool results, never the system prompt, so the prompt-cache
+prefix stays stable.
+
+## Skill names and versions
+
+A name matches `^[a-z0-9]+(-[a-z0-9]+)*$` and is at most 64 characters. A skill may carry a
+`version` of 1 to 64 printable characters: `defineSkill({ ..., version: '2.1.0' })`, or `version: 2.1.0`
+in the `SKILL.md` frontmatter (always read as text, so `1.0` stays `"1.0"`). `load_skill` shows it
+after the description, and `skill.load` hooks receive it as `e.version`, so you can audit which
+version a turn used:
+
+```ts
+// in a plugin's hooks; `audit` is your own logger
+hooks: {
+  'skill.load': (ctx, e) => void audit.log({ turn: ctx.turn?.id, skill: e.skill.name, version: e.version }),
+}
+```
+
+The skills index never shows versions, so bumping one does not break the prompt cache.
+
+## Skills from a file system
+
+Put one folder per skill, each with a `SKILL.md`, under one root:
+
+```text
+/skills/release-notes/SKILL.md
+/skills/release-notes/template.md
+```
+
+```md
+---
+name: release-notes
+description: How we write release notes. Use when drafting a changelog or release post.
+license: MIT
+---
+Group changes by user impact. Read template.md first.
+```
+
+Point the [filesystem plugin](/modules/filesystem/) at the root:
+
+```ts
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+
+const plugin = filesystem({
+  fs: inMemoryFs(), // or your own FileSystem adapter, with the SKILL.md files in it
+  skills: { root: '/skills', refresh: 'turn' }, // 'turn': new SKILL.md files appear next turn
+})
+```
+
+The skills root is hidden from the file tools by default (`hideSkillsRoot: true`): the model reads
+skills only through the skill tools and cannot edit them. Without the plugin, pass
+`fsSkillSource({ fs, root: '/skills' })` from `eharness/filesystem` directly in `skills`.
+
+## Your own source: database, API, per tenant
+
+A source is the right shape for skills in a database, an API or per tenant. It has three levels,
+each loaded only when needed:
+
+| Method | Level | Called | Returns |
+|---|---|---|---|
+| `list(ctx)` | metadata | at the first turn, or every turn with `refresh: 'turn'` | `name` and `description` for each skill |
+| `load(name)` | body | when the model calls `load_skill` | body plus a manifest (paths and sizes), or `null` |
+| `readFile(name, path)` | file | when the model calls `read_skill_file` | the file, or `null`; the path is already validated |
+
+The full source is in the sample above. `parseSkillMarkdown` parses a `SKILL.md` string into
+`meta` and `body`, or returns `{ error }`.
+
+Rules:
+
+- A static skill always wins a name collision with a dynamic source (`W_SHADOWED`). Between sources,
+  the first one wins.
+- A source that throws is skipped for that turn with `W_SKILL_SOURCE_FAILED`. The turn still runs.
+
+### Test a source
+
+The factory must serve exactly the fixture skills it receives:
+
+```ts
+import { test } from 'bun:test'
+import { skillSourceConformance } from 'eharness/testing'
+
+// mySource(skills) builds your source over exactly these skills (e.g. rows in a test database)
+for (const c of skillSourceConformance((skills) => mySource(skills))) test(c.name, c.run)
+```
+
+## Executable skills
+
+A skill may ship scripts. Reading them needs only the logical address; running them needs an
+executor, which the core does not provide. A source can expose a physical location with
+`locate(name)`, and a `skill.load` hook can add a note such as "Executable copy: /skills/x" to the
+`load_skill` result ([spec 07 section 7](https://github.com/viandwi24/eharness/blob/main/docs/specs/07-skills.md)).
+
+## Good to know
+
+<Aside>
+Skills are for the model to pull, not for you to push. If a rule must hold on every turn, put it in
+`instructions`; if the model should only know it exists, a skill is enough.
+</Aside>
+
+- Write the `description` as a trigger: say what the skill does and when to use it. The model picks
+  skills from that line alone.
+- Skill file paths are relative to the skill. Never put filesystem paths in a skill body.
+- Names `load_skill`, `read_skill_file` and `search_skills` are reserved tool names.
+
+## Related
+
+- Modules: [filesystem](/modules/filesystem/), [testing](/modules/testing/)
+- API: [`defineSkill`](/api/eharness/functions/defineskill/), [`defineSkillSource`](/api/eharness/functions/defineskillsource/), [`parseSkillMarkdown`](/api/eharness/functions/parseskillmarkdown/)
+- Guides: [Tools, instructions and MCP](/guides/agents/tools-and-mcp/)

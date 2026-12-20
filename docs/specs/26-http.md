@@ -10,7 +10,7 @@ import type { SessionSnapshot, MessagesPage, ChatQueued, InterruptResult, Attent
 ```
 
 Web APIs only: `Request` in, `Response` out. The module is a `fetch` handler; mounting it in a
-framework is one line (guide `docs/guides/http-server.md`).
+framework is one line (guide `https://viandwi24.github.io/eharness/guides/integrations/http-server/`).
 
 The public surface is `createHarnessHttp`, `openAccess`, the `Authorize` / hook option types and the
 wire types. Body sanitising (`sanitizeChatBody`, `classifyChatBody`) and the error mapping

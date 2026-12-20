@@ -1395,7 +1395,7 @@ without it releases carry only `owner` and rules 1–10 are the whole contract.
     a new owner would return an item.
 15. **Redrive.** `redrive(ids)` resets `attempts` to 0 (and clears `lastError`) and makes the
     items claimable in their original id order; the core exposes no wrapper (it is an adapter
-    operation; `docs/guides/multi-instance.md` shows an admin route). `abort` items are never
+    operation; `https://viandwi24.github.io/eharness/guides/production/multi-instance/` shows an admin route). `abort` items are never
     dead-lettered (they are acked when stale, rule 4).
 
 16. **Wait timeouts (0.5.0, ADR-0027).** `{ kind: 'wait-timeout'; waitId; at; availableAt }` is a
@@ -1435,7 +1435,7 @@ without it releases carry only `owner` and rules 1–10 are the whole contract.
       covers at-least-once producers (a retried tick, two instances firing the same schedule),
       not long-term uniqueness.
     The "routines on the inbox" pattern (schedule row, compare-and-set tick, deterministic fire id,
-    overlap skip, missed-fire skip, pause) is in `docs/guides/multi-instance.md`.
+    overlap skip, missed-fire skip, pause) is in `https://viandwi24.github.io/eharness/guides/production/multi-instance/`.
 
 18. **Caller id on the turn, app metadata on the input (ADR-0043).**
     - The caller id (`dedupeKey`) of an item reaches the turn it becomes: `ctx.turn.source =
@@ -1454,7 +1454,7 @@ without it releases carry only `owner` and rules 1–10 are the whole contract.
       or remove it. A `collect` burst merges the objects shallowly (later
       items win). A steer delivered mid-turn stores it as `app` on its `data-eh.input` part.
     - Not provided, by decision: mapping `pending()` session ids back to agents (the id carries
-      no agent identity, so that is app code: see `docs/guides/multi-instance.md` sweeper).
+      no agent identity, so that is app code: see `https://viandwi24.github.io/eharness/guides/production/multi-instance/` sweeper).
 
 19. **Principal on the item (ADR-0069, §2.3).** `enqueue(input, { principal })` stores the principal
     in `SerializedInput.principal` of the `send` item; a durable wake stores it as `principal` of the

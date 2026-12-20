@@ -1,0 +1,346 @@
+---
+title: eharness/filesystem
+description: The FileSystem contract, the file tools plugin, in-memory and on-disk adapters, mounts, checkpoints and project instructions.
+sidebar:
+  order: 19
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`eharness/filesystem` lets the model read and write files. It defines a small `FileSystem` contract,
+a `filesystem()` plugin that turns any adapter into safe file tools (`list_files`, `read_file`,
+`write_file`, `edit_file`, `delete_file`, `grep`, `glob`), and helpers for skills, checkpoints and
+project instructions. Use it when the agent works on documents or code, or when you load skills from
+files. The module is the reference plugin: it is built only with the public core API.
+
+Three entry points cover it:
+
+| Entry | Contents | Runtime |
+|---|---|---|
+| `eharness/filesystem` | contract types, `filesystem()`, `fsSkillSource`, `projectInstructions`, checkpoints, helpers | Node 22 or newer, Bun, any runtime |
+| `eharness/filesystem/memory` | `inMemoryFs` | any runtime |
+| `eharness/filesystem/node` | `diskFs`, `mountFs`, `nodeWorkspace`, `nodeCheckpointStore`, `compileIgnore`, `nodeRealpath`, `nodeContainsProtected` | **Node-only** (imports `node:` built-ins) |
+
+<Aside type="note">
+Everything except `eharness/filesystem/node` is runtime neutral. Paths are virtual, absolute and
+POSIX-style (`/src/main.ts`), whatever the adapter stores them in.
+</Aside>
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { filesystem } from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [filesystem({ fs: inMemoryFs({ seed: { 'notes/todo.md': '- write the docs\n' } }) })],
+})
+
+await agent.session('s1').send('Read /notes/todo.md and summarise it').result
+```
+
+For a real directory, swap the adapter: `filesystem({ fs: diskFs({ root: '/home/me/project' }) })` with
+`diskFs` from `eharness/filesystem/node`.
+
+## Features
+
+### The `filesystem(options)` plugin
+
+It provides three services (`fs`, `toolOutputs`, `filePolicy`) and one data part
+(`data-filesystem.change`). Tools, services and the skill source are built per session, so a
+resolver function can return a different file system for each session or project. Invalid options
+throw `EH_CONFIG_INVALID`.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `fs` | `FileSystem` or `(ctx) => FileSystem` | required | the adapter, or a resolver called once per live session. A resolver that returns no file system fails session open with `EH_CONFIG_INVALID` |
+| `skills` | `{ root; refresh?; hideSkillsRoot? }` | none | load skills from `<root>/<name>/SKILL.md`. `refresh` is `'session'` or `'turn'`. `hideSkillsRoot` hides the root from the file tools |
+| `allowedExtensions` | `string[]` | any | extensions writes may use. The dot is optional, matching is case-insensitive |
+| `readonlyPrefixes` | `string[]` | none | writes and deletes under these are `REJECTED` |
+| `hiddenPrefixes` | `string[]` | none | invisible to every file tool. `read_file` answers as if the file were missing |
+| `isUndeletable` | `(path) => boolean` | none | files that may be edited but never deleted |
+| `maxReadChars` | `number` | `50000` | most characters one `read_file` returns (`DEFAULT_MAX_READ_CHARS`) |
+| `tools` | `FileToolName[]` | all seven | which tools to expose |
+| `onAdapterError` | `(error, { tool, path }) => string \| undefined` | `ERROR: <message>` | maps an adapter exception to model-visible text. Return `undefined` to rethrow |
+| `toolOutputs` | `false` or `{ dir? }` | `{ dir: '/.eharness/tool-outputs' }` | where evicted tool outputs go (`DEFAULT_TOOL_OUTPUTS_DIR`). `false` turns the service off |
+| `toolMedia` | `false` or `{ dir?; keep? }` | `{ dir: '/.eharness/tool-media', keep: 20 }` | where the media of MCP-style tool results is kept outside stored messages |
+| `checkpoints` | `CheckpointStore` | off | record files before each turn's first change (see below) |
+| `media` | `{ images?; pdf?; maxBytes? }` | images `true`, pdf `false`, 5 MiB | binary files `read_file` shows to the model. Needs an adapter with `readBytes` |
+
+Prefix options use directory semantics (`/skills` covers `/skills` and `/skills/**`, not
+`/skillsx`) and are compared case-insensitively on normalised segments, so `/Secrets` is under
+`/secrets`.
+
+### The file tools
+
+| Tool | Input | Behaviour |
+|---|---|---|
+| `list_files` | `{ prefix? }` | paths and sizes, hidden prefixes excluded |
+| `read_file` | `{ path, offset?, limit?, charOffset? }` | numbered line window (up to 2000 lines). Shows images, and PDFs with `media.pdf` |
+| `write_file` | `{ path, content }` | create, or overwrite after a read of the same version |
+| `edit_file` | `{ path, old_string, new_string, replace_all? }` or `{ path, edits }` | smart replace. `edits` is 1 to 50 edits, all or nothing |
+| `delete_file` | `{ path }` | needs a prior read. Respects `isUndeletable` |
+| `grep` | `{ pattern, prefix? }` | regex per line, at most 50 hits |
+| `glob` | `{ pattern, path? }` | files matching `**`, `*`, `?`, `[abc]`, `{a,b}`, at most 200 |
+
+Every tool returns a string, except `read_file` of an image or PDF, which returns a media
+reference. Expected failures start with a prefix the model and your UI can recognise:
+
+| Prefix | Meaning |
+|---|---|
+| `ERROR:` | invalid input, not found, adapter failure |
+| `STALE:` | the file changed since the last read. The current content is included so the model can retry at once |
+| `CONFLICT:` | a concurrent write was detected through `ifVersion` |
+| `REJECTED:` | policy denial: hidden, read-only, undeletable, extension not allowed |
+
+`classifyToolResult(text)` returns `'ok' | 'error' | 'stale' | 'conflict' | 'rejected'` for UIs.
+
+### Editing rules
+
+- **Read before write.** Overwriting, editing or deleting needs a prior `read_file` of the path in
+  this session. Creating a new file does not. A successful write records the new version, so the
+  model can keep editing its own changes.
+- **Staleness.** If the file changed since the read, the tool returns `STALE:` with the current
+  content and the retry succeeds.
+- **Smart replace.** Exact match, then line-trimmed match, then whitespace-normalised match. More
+  than one match without `replace_all` is an error: the tool never guesses the location.
+- **Optimistic lock.** Every write uses `ifVersion` with the version it read. A lost race is
+  `CONFLICT:`.
+- The read record lives in plugin state (500 paths, least recently used), so it survives restarts
+  with a persistent `StateAdapter`.
+- `grep` accepts a safe subset of regular expressions: at most 512 characters, one variable-width
+  quantifier, no quantified groups, backreferences or lookarounds. A leading `(?i)`, `(?s)` or `(?m)`
+  becomes a flag.
+
+### Services
+
+| Service | Meaning |
+|---|---|
+| `fs` | the session's `FileSystem`. Other plugins reach it with `ctx.services.fs` |
+| `toolOutputs` | `put(toolCallId, text)` stores a full tool output and returns a path the model reads with `read_file`. Used by `toolOutput.strategy: 'evict'` |
+| `toolMedia` | keeps tool media outside messages (`put`, `read`) |
+| `filePolicy` | `isHidden`, `isReadonly`, `extensionAllowed`, `isUndeletable`, so other plugins (the code sandbox, for one) honour the same path rules |
+
+### Data part `data-filesystem.change`
+
+A persistent part with `id` equal to the path, written once per successful mutation. Its data is
+`FileChangeData`: `{ path, action: 'create' | 'write' | 'edit' | 'delete', version: string | null, bytes? }`.
+Failed attempts write nothing. The model never sees it again, because it already saw the tool result.
+
+### The `FileSystem` contract
+
+Implement it to put files anywhere (a database, object storage, a sandbox disk).
+
+| Method | Required | Meaning |
+|---|---|---|
+| `read(path)` | yes | `FileEntry` or `null` |
+| `write(path, content, { ifVersion?, author? })` | yes | `ifVersion`: a string needs that version, `null` needs a missing file, `undefined` is unconditional. Result `{ ok: true, version }` or `{ ok: false, reason: 'conflict' \| 'exists' }` |
+| `delete(path, { ifVersion? })` | yes | `{ ok: true }` or reason `'missing'` / `'conflict'` |
+| `list(prefix?)` | yes | files whose path starts with `prefix`, sorted by path |
+| `stat`, `grep`, `glob` | optional | fast paths. The plugin falls back to `list` and `read` |
+| `move(from, to, { ifVersion? })` | optional | atomic rename that never overwrites |
+| `readBytes`, `writeBytes` | optional | binary files. Without them everything is text |
+| `versions`, `readVersion` | optional | history, newest first |
+
+Rules adapters follow: paths are normalised absolute POSIX (use `normalizePath`); `version` is
+opaque and must change if and only if the content changes (`contentVersion(text)` is SHA-1 hex of
+the UTF-8 bytes, `bytesVersion(bytes)` for binary); `size` is UTF-8 bytes; returned objects are
+copies. `fileSystemConformance` in [`eharness/testing`](/modules/testing/) checks all of it.
+
+Helpers for adapter authors: `normalizePath`, `contentVersion`, `bytesVersion`, `looksBinary`,
+`detectMediaType`, `compileGlob`, `splitLines`, `statelessPattern` and `GREP_SCAN_CHARS`.
+
+### `inMemoryFs(options?)` (`eharness/filesystem/memory`)
+
+A map-backed adapter that implements every optional method: `stat`, `grep`, `glob`, `move`,
+`readBytes`, `writeBytes`, `versions` and `readVersion`. It is not persistent. Use it for tests,
+demos and agents whose files need not survive a restart.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `seed` | `Record<string, string \| Uint8Array>` | none | initial files. Keys are normalised, so `'src/a.md'` is `/src/a.md` |
+| `maxVersions` | `number` | `100` | states kept per path for `versions` |
+
+### `diskFs(options)` (`eharness/filesystem/node`)
+
+A file system over a real directory that becomes the virtual `/`. Node-only. It implements every
+optional method.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `root` | `string` | required | real absolute directory |
+| `readonly` | `boolean` | `false` | `write`, `delete` and `move` throw `read-only directory` |
+| `ignore.gitignore` | `boolean` | `true` | apply the root `.gitignore`. `.git/` and `node_modules/` are always hidden |
+| `ignore.hidden` | `string[]` | none | extra patterns in `.gitignore` syntax |
+| `maxFileBytes` | `number` | 2 MiB | largest text file handled |
+| `maxBinaryBytes` | `number` | 10 MiB | largest binary file handled |
+| `grep` | `'auto' \| 'js'` | `'auto'` | use ripgrep when on `PATH`, else JavaScript. `'js'` never spawns |
+| `grepTimeoutMs` | `number` | `30000` | ripgrep is killed past this and the JavaScript path runs |
+| `grepMaxOutputBytes` | `number` | 64 MiB | same fallback when ripgrep prints more |
+| `onGrepFallback` | `(reason) => void` | none | called whenever a search falls back to JavaScript |
+
+- **Containment.** Every call resolves the path below the root and through symlinks. A result outside
+  the real root throws `path outside the workspace`. Relative paths, `..` and NUL do too. Reads
+  re-check after opening, and writes re-check the parent before and after the temp file, so a symlink
+  swapped in between cannot escape.
+- **Writes** go to a temp file and are renamed over the target. The mode of an existing file is kept.
+  `ifVersion` is a compare-and-set under a per-path mutex inside one process. Two processes writing
+  one file can still race.
+- **Text and binary.** A file is binary when its first 8000 bytes hold a NUL or it is not valid UTF-8.
+  `read` throws for binary and oversized files, and the plugin turns that into `ERROR:`.
+- **Ignore rules** hide paths from `list`, `grep` and `glob`. Explicit reads and writes still work.
+  The matcher is a dependency-free subset of gitignore (`compileIgnore`).
+
+Helpers: `nodeRealpath` (the loose realpath the permissions engine's `realpath` option takes) and
+`nodeContainsProtected(realDir, patterns, limits?)` (a bounded, fail-closed walk that tells whether
+anything below a directory matches patterns like `.env*`).
+
+### Mounts and workspaces
+
+`mountFs({ mounts })` composes several file systems. `mounts` is a function read on every call, so a
+mount added later is visible at once. A `FsMount` is `{ virtual, fs, readonly? }`, with `virtual`
+starting and ending in `/`. The longest matching prefix serves a path. `list`, `grep` and `glob` merge
+over the mounts, and a path outside every mount throws. A move across mounts is not atomic: it
+creates the target if absent, then deletes the source.
+
+`nodeWorkspace(options)` is the convenience for "a project plus a few directories":
+
+| Option | Meaning |
+|---|---|
+| `root` | the project directory, mounted at `/` |
+| `extraDirs` | more directories, mounted at `/@dirs/<basename>/` |
+| `toolOutputsDir` | a real directory mounted writable at `/.eharness/tool-outputs/`, so evicted outputs stay out of the project |
+| `diskFs` | options applied to every mount |
+
+It returns `{ root, fs, mounts(), addDirectory(real), toReal(virtual), toVirtual(real) }`. Pass `fs`
+to `filesystem({ fs })`.
+
+### Binary files and images
+
+With an adapter that has `readBytes`, `read_file` shows PNG, JPEG, GIF and WebP images to the model
+(and PDFs with `media.pdf: true`), up to `media.maxBytes`. The stored output is a small reference
+(`FileMediaRef`, test it with `isFileMediaRef`), not base64. The bytes are re-read from the file
+system when the history is projected, and only while the file still has the recorded version.
+The tools never create binary files. Your app writes them with `writeBytes`.
+
+### Checkpoints: undo the agent's file edits
+
+With `checkpoints`, the plugin records each file's content before the first change of every turn, for
+`write_file`, `edit_file`, `delete_file` and any plugin that writes through `ctx.services.fs`.
+
+| Export | Meaning |
+|---|---|
+| `inMemoryCheckpointStore({ keepTurns? })` | for tests and processes that need no restart. Default `keepTurns` is 50 |
+| `nodeCheckpointStore({ dir, keepTurns? })` | durable, one JSON file per turn, atomic writes (`eharness/filesystem/node`) |
+| `CheckpointStore` | the port: `save` (first write wins), `load`, `list`, `delete`, optional `copy` |
+| `checkpointsSince({ store, sessionId, sessionIds?, fromTurnKey, fs? })` | the earliest snapshot per path from a point on. With `fs`, `changed` says whether the file differs now |
+| `rewindFiles({ fs, store, sessionId, sessionIds?, fromTurnKey, keepRecords? })` | writes the snapshots back, or deletes files that did not exist. Returns `{ restored, deleted, unchanged, failed }` |
+| `checkpointedFs({ fs, store, sessionId, turnKey, skip?, onError? })` | the recording wrapper the plugin uses, for your own write paths |
+
+The turn key is the id of the turn's user message, or the turn id when there is none. Both sort by
+time, so "at or after a point" is a string comparison. Not recorded: writes outside a turn, the tool
+outputs directory, binary files, and anything that does not go through the `fs` service (the shell,
+other processes). Pass `sessionIds` (from `session.children()`) to include child sessions.
+Forking the conversation copies the checkpoints before the cut. Rewinding files and rewinding the
+conversation are separate operations that your app combines.
+
+```ts title="modules-filesystem.ts" sample="modules-filesystem.ts"
+import { defineHarnessAgent } from 'eharness'
+import {
+  checkpointsSince,
+  filesystem,
+  inMemoryCheckpointStore,
+  rewindFiles,
+} from 'eharness/filesystem'
+import { inMemoryFs } from 'eharness/filesystem/memory'
+
+const fs = inMemoryFs({
+  seed: {
+    'notes/todo.md': '- write the docs\n',
+    'skills/review/SKILL.md':
+      '---\nname: review\ndescription: Review a change. Use when asked to review code.\n---\nRead the diff first.\n',
+  },
+})
+const checkpoints = inMemoryCheckpointStore({ keepTurns: 20 })
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    filesystem({
+      fs,
+      skills: { root: '/skills', hideSkillsRoot: true },
+      allowedExtensions: ['.md'],
+      readonlyPrefixes: ['/skills'],
+      tools: ['list_files', 'read_file', 'edit_file', 'write_file', 'grep'],
+      checkpoints,
+    }),
+  ],
+})
+
+const session = agent.session('files-1')
+const run = session.send('Add a line "- ship it" to /notes/todo.md')
+const result = await run.result
+
+// Undo what the agent changed, starting from the turn that just ran.
+const fromTurnKey = result.messages[0]?.id
+if (fromTurnKey !== undefined) {
+  const changed = await checkpointsSince({ store: checkpoints, sessionId: 'files-1', fromTurnKey, fs })
+  console.log(changed.map((c) => `${c.path} changed=${c.changed}`))
+  const rewound = await rewindFiles({ fs, store: checkpoints, sessionId: 'files-1', fromTurnKey })
+  console.log(rewound.restored, rewound.failed)
+}
+
+await agent.close()
+```
+
+### Skills from files
+
+`filesystem({ skills })` is the shortcut. `fsSkillSource({ fs, root, refresh? })` is the same source
+on its own: every `<root>/<name>/SKILL.md` one level deep is a skill and the other files below the
+folder are its supporting files. A binary asset is returned as binary content. See the
+[skills guide](/guides/agents/skills/).
+
+### Project instructions (experimental)
+
+`projectInstructions(options?)` loads `CLAUDE.md` or `AGENTS.md` through the `fs` service. Place it
+after `filesystem()`. `loadProjectInstructions(fs, options?)` is the same loader without a plugin.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `files` | `['CLAUDE.md', 'AGENTS.md']` | candidate names in priority order. Per directory the first existing one wins |
+| `root` | `'/'` | directory of the root file and base of the nested search |
+| `maxChars` | `40000` | cap of the root file |
+| `maxNested` | `50` | most nested files listed |
+| `nested` | `true` | list instruction files of sub directories |
+| `exclude` | none | prefixes never searched |
+| `frame`, `nestedFrame` | built in | wrap the root text and the nested list |
+
+The root file becomes one static instruction, read once per session open so the prompt-cache prefix
+stays stable. Nested files are listed, not inlined: the model reads them with `read_file` before
+working in that folder. The plugin provides a `projectInstructions` service describing what was
+loaded. These APIs may change in a minor release before 1.0.
+
+## Behaviour and guarantees
+
+- Tools return errors as strings and never throw for expected failures. Adapter exceptions are mapped
+  by `onAdapterError`.
+- Order of checks for a mutation: path, policy (`REJECTED`), existence, read-before-write, staleness,
+  then the operation (`CONFLICT`).
+- A hidden path behaves as if it did not exist for reads and listings, and mutations are rejected.
+- Evicted tool outputs are never cleaned up by the library. You own retention.
+- `list_files`, `grep` and `glob` omit the tool outputs and tool media directories unless the
+  requested prefix is inside them.
+- Keep the filesystem plugin before plugins that require `fs`, such as memory, todos with files, or
+  the code sandbox.
+
+## Related
+
+- [Filesystem guide](/guides/integrations/filesystem/)
+- [Skills](/guides/agents/skills/)
+- [Permissions](/guides/agents/permissions/)
+- [Writing a storage adapter](/guides/production/writing-a-storage-adapter/)
+- API: [`eharness/filesystem`](/api/eharness-filesystem/), [`eharness/filesystem/memory`](/api/eharness-filesystem-memory/), [`eharness/filesystem/node`](/api/eharness-filesystem-node/)

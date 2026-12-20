@@ -3,7 +3,7 @@
  * it imports `node:dns`.
  *
  * It closes the "public name that points at a private address" hole, not DNS rebinding between
- * the check and the connection (see docs/guides/web.md for the pinned-IP fetch recipe).
+ * the check and the connection (see https://viandwi24.github.io/eharness/guides/integrations/web/ for the pinned-IP fetch recipe).
  *
  * **Draft:** every symbol of this subpath is experimental and may change in a minor release
  * (docs/engineering/api-stability.md).

@@ -52,7 +52,7 @@ Design and rejected options: [ADR-0064](../decisions/0064-browser-module.md). Co
 - `package.json` exports `./browser`, `./browser/node`; the exports snapshot; CLAUDE.md layout and
   hard rule 4 list.
 - `examples/team/**` browser parts (phase E); `examples/sandbox-server/**` browser runtime (phase F).
-- Docs: spec 35, ADR-0064, `docs/guides/browser-agents.md`, `docs/architecture.md` module row.
+- Docs: spec 35, ADR-0064, `https://viandwi24.github.io/eharness/guides/integrations/browser-agents/`, `docs/architecture.md` module row.
 
 ## Research summary (2026-10-14)
 
@@ -277,7 +277,7 @@ Design and rejected options: [ADR-0064](../decisions/0064-browser-module.md). Co
 
 - [x] Design note for `@eharness/browser-camoufox` (pinned release, persistent context per profile,
       polled frames, takeover via `page.mouse` / `page.keyboard`, no telemetry)
-- [x] Guide `docs/guides/browser-agents.md`: adapters and modes, hosted services as manual
+- [x] Guide `https://viandwi24.github.io/eharness/guides/integrations/browser-agents/`: adapters and modes, hosted services as manual
       profiles, profiles and logins, screenshots and token cost, takeover, security, why no
       CAPTCHA solving
 - [x] `docs/architecture.md` row, examples README, production checklist entry

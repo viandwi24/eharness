@@ -1,0 +1,160 @@
+---
+title: eharness/shell
+description: A bash tool with live output, background tasks and a local sandbox with optional OS isolation. Node-only.
+sidebar:
+  order: 33
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`shell()` gives the agent a command-line tool. `bash` runs a command with live output, caps and timeouts. With `background` on, the model can start long commands, read their output later and get notified when they exit or print something. `localSandbox()` is the shipped driver: child processes in their own process groups, with optional OS isolation (Seatbelt on macOS, bubblewrap on Linux). Every symbol is experimental.
+
+<Aside type="caution" title="Node-only">
+`eharness/shell` uses `node:child_process` and `node:fs`. It runs on Node 22 or newer and on Bun, never in a browser or an edge runtime (ADR-0036).
+</Aside>
+
+```ts
+import { shell, localSandbox } from 'eharness/shell'
+```
+
+The sandbox type is the AI SDK's `Experimental_SandboxSession`. Any driver that implements it (a container, a remote VM) works with `shell()`.
+
+## Minimal example
+
+```ts
+import { defineHarnessAgent } from 'eharness'
+import { localSandbox, shell } from 'eharness/shell'
+
+const agent = defineHarnessAgent({
+  model: 'anthropic/claude-sonnet-4.6',
+  contextWindow: 200_000,
+  plugins: [
+    shell({
+      sandbox: localSandbox({ root: process.cwd(), os: { enabled: true } }),
+      background: true,
+    }),
+  ],
+})
+```
+
+## Features
+
+### Options of `shell()`
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `sandbox` | `Sandbox \| (ctx) => Sandbox \| Promise<Sandbox>` | required | Where commands run. A factory is called once per session. |
+| `timeoutMs` | `number` | `120000` | Default timeout of a foreground command. |
+| `maxTimeoutMs` | `number` | `600000` | Upper bound for the model-chosen timeout. |
+| `maxOutputChars` | `number` | `30000` | Cap of the output returned to the model (head plus tail). |
+| `background` | `boolean \| { maxTasks?, notify?, monitorIntervalMs? }` | `false` | Background tasks. `true` = defaults. |
+| `onTaskEvent` | `(event: ShellTaskEvent) => void` | inject into the session | Override how a task event reaches the session. |
+| `toolName` | `string` | `'bash'` | Name of the command tool. |
+| `risk` | `ToolRisk` | `'external'` | `metadata.risk` of the command tool. |
+
+Background options: `maxTasks` (running at once per session, default `8`), `notify` (`'wake'` default, `'next-step'`, or `false`), `monitorIntervalMs` (minimum time between two `notify_on` events, default `5000`). Invalid numbers throw `EH_CONFIG_INVALID`.
+
+### The `bash` tool
+
+Input is `{ command, description?, timeoutMs? }`, plus `run_in_background` and `notify_on` when `background` is on. Results are always strings:
+
+| Situation | Result |
+|---|---|
+| Finished | The output, then `Exit code <n> · <s>s`. A non-zero code is not an error. |
+| Timed out | The output, then `(timed out after <n>s)`. The process group is killed. |
+| Aborted | The output, then `(aborted after <s>s)`. |
+| Cannot start | `ERROR: could not start the command: <message>` |
+
+Output is stdout and stderr interleaved. It is capped at `maxOutputChars`: the first third (at most 10000 characters), an omission marker, and the tail. Memory use is bounded by that cap, not by the output size. `capOutput(text, max)` is the same function, exported. When the OS sandbox blocks something, a short note tells the model why.
+
+### Background tasks
+
+With `background`, the model can pass `run_in_background: true`. The command starts and returns `Started background task bash-1. Use bash_output to read its output.` at once. The process is not tied to the turn, so it lives until it exits, is killed, or the session closes.
+
+| Tool | Risk | What it does |
+|---|---|---|
+| `bash_output` | `read` | Input `{ id, filter? }`. Returns the status and the output since the last read. `filter` is a safe regex. |
+| `kill_shell` | `write` | Input `{ id }`. Stops a task (SIGTERM to the group, SIGKILL after 2 s). |
+
+`notify_on` is a regex: each new output line that matches is reported to the model. The tool names are exported as `BASH_TOOL`, `BASH_OUTPUT_TOOL` and `KILL_SHELL_TOOL`. Patterns use the same safe regex subset as the `grep` tool, so a pattern prone to catastrophic backtracking is rejected.
+
+### Task events
+
+When a background task exits (not when stopped) or `notify_on` lines match, the plugin builds a `ShellTaskEvent` and injects it into the session as an `eh.event`:
+
+- `notify: 'wake'` delivers it to the next step of a running turn, or starts a new turn when the session is idle. Watch idle turns through `session.events()`.
+- `notify: 'next-step'` delivers only into a running turn.
+- `notify: false` sends nothing. The model polls `bash_output`.
+
+Set `onTaskEvent` to take over delivery, for example to inject through your own handle and drive the returned run.
+
+### The `shellTasks` service
+
+Plugins and UIs can use the `shellTasks` service of the session:
+
+| Method | What it does |
+|---|---|
+| `list()`, `get(id)` | `ShellTask` records: `id`, `label`, `command`, `status` (`running`, `completed`, `failed`, `stopped`), `exitCode`, `startedAt`, `endedAt`, `tail`. |
+| `output(id)` | The retained output, up to 1 MB (newest kept). |
+| `stop(id)`, `stopAll()` | Stop tasks. |
+| `subscribe(listener)` | Called with the list on every change, throttled to 100 ms for output. Returns an unsubscribe function. |
+| `moveToBackground(toolCallId?)` | Detach running foreground calls into tasks (the "Ctrl+B" action). Returns the new task ids. |
+
+### Live output part
+
+`data-shell.output` is a transient part (never persisted, never given to the model): `{ toolCallId, stream, chunk }`, one per output chunk of a foreground command. Render it under the tool call with that id. The plugin's part types are `ShellDataParts` and `ShellOutputData`.
+
+### `localSandbox()`
+
+`localSandbox(options)` returns a `LocalSandbox`: the AI SDK sandbox contract plus `state()` and `setOs()`.
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `root` | `string` | required | Absolute project root: the default working directory. |
+| `os` | `OsSandboxOptions` | off | OS isolation of commands. |
+| `env` | `Record<string, string>` | none | Extra environment variables for every command. |
+| `inheritEnv` | `boolean` | `false` | Pass the whole `process.env`. By default only `SAFE_ENV_NAMES` and `LC_*` are inherited, so API keys of the host do not reach the model's commands. |
+| `shell` | `string` | `/bin/bash`, else `/bin/sh` | Shell binary (`<shell> -c <command>`). |
+| `limits` | `SandboxLimits` | none | `ulimit` limits: `cpuSeconds`, `fileBytes`, `memoryBytes`, `processes`. Integers of at least 1. On macOS, memory is enforced by a sampling watchdog. |
+
+`OsSandboxOptions`: `enabled`, `network` (default `false`), `allowWrite` (extra writable directories), `denyRead`, `denyReadHome` (default `false`), `allowRead`, `home`. With the OS sandbox on, writes go only to the root, `allowWrite` and temp directories.
+
+`sandbox.state()` returns a `SandboxState` (`enabled`, `kind`, `network`, `writableRoots`, `denyRead`). `enabled` is true only when requested and the platform tool exists. `sandbox.setOs(options)` changes the settings for commands started afterwards, so a CLI can toggle isolation live.
+
+Without `os.enabled`, commands run with the user's privileges. That is a thin adapter, not a jail. Pair it with [permissions](/modules/permissions/) or turn the OS sandbox on.
+
+### Checking the OS sandbox
+
+| Function | What it tells you |
+|---|---|
+| `detectOsSandbox()` | `{ kind: 'seatbelt' \| 'bubblewrap' \| 'none', path? }`: the tool exists. |
+| `probeOsSandbox({ timeoutMs? })` | An `OsSandboxProbe` with `ok` and `reason`: the tool really works here. Never rejects. Bubblewrap needs user namespaces, which many containers refuse. Call it at start-up. |
+
+### Scratch sandboxes and cleanup
+
+- `scratchSandbox(options?)` creates a `localSandbox` over a fresh temporary directory (`parent`, `prefix`, default `eh-code-`). `dispose()` kills its commands and removes the directory. It is idempotent.
+- `removeStaleScratch({ parent?, prefix?, olderThanMs? })` removes leftovers of crashed processes (default 24 hours). Run it at start-up. Returns how many were removed.
+- `killAllSandboxProcesses(signal?)` terminates every live command of every local sandbox in the process. Call it from exit handlers. With `SIGKILL` it returns at once. Otherwise a `SIGKILL` follows after 2 s.
+
+### File operations of the sandbox
+
+`localSandbox` implements `spawn`, `run`, `readFile`, `readTextFile`, `readBinaryFile`, `writeFile`, `writeTextFile`, `writeBinaryFile`, `stat`, `listDirectory` and `deleteFile`. File operations run in your process, not inside the OS sandbox, but they never leave the root: the nearest existing ancestor is resolved with `realpath` and must lie inside the root (or an `allowWrite` directory), and a symlink at the final component is refused.
+
+## Behaviour and guarantees
+
+- Tools never throw for expected failures. They return `ERROR: ...` text.
+- Each command runs in its own process group. An abort, a timeout or `kill()` sends SIGTERM to the group and SIGKILL after 2 s.
+- stdin is closed. Commands cannot read input.
+- A foreground command stops with the turn's abort signal. A background task does not, but it is stopped when the session closes.
+- The plugin adds no instructions, so it does not change the prompt-cache prefix. Tool order is `bash`, `bash_output`, `kill_shell`.
+- The shell tool has risk `external` by default. Configure approval so it runs unattended only where that is intended.
+
+<Aside type="tip">
+For an untrusted model, run commands in an OS sandbox and turn on a permission mode. Shell command analysis in `eharness/permissions` is a gate, not a sandbox.
+</Aside>
+
+## Related
+
+- Guide: [Shell](/guides/integrations/shell/)
+- Related: [Permissions](/modules/permissions/), [Code sandbox](/guides/integrations/code-sandbox/)
+- API reference: [`eharness/shell`](/api/eharness-shell/), [`shell()`](/api/eharness-shell/functions/shell/), [`localSandbox()`](/api/eharness-shell/functions/localsandbox/)
