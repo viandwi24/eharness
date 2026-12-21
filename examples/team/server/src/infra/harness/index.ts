@@ -7,7 +7,8 @@
  * the database; a deleted install is installed again from the page).
  */
 
-import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, readdir, rm, stat, utimes } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { errorText, HarnessError } from 'eharness'
@@ -100,6 +101,11 @@ export interface HarnessServiceOptions extends HarnessServiceOverrides {
   store: ProfileStore
   fetch?: typeof fetch
   log?: { warn(message: string): void }
+  /**
+   * Ids of the provider profiles. A runtime profile and a provider profile share one id space (an
+   * agent's model profile is looked up in both), so ids used there are not taken here.
+   */
+  providerProfileIds?: () => readonly string[]
   /** Books the run of a "Test" click (`model_calls`, kind `harness`, note `test`). */
   recordTest?: (run: HarnessRunRecord) => void
 }
@@ -174,6 +180,21 @@ const DEFAULT_WORK_MAX_AGE_MS = 7 * 24 * 3_600_000
 const DEFAULT_WORK_SWEEP_MS = 6 * 3_600_000
 const TEXT_CAP = 200
 const safeSegment = (text: string): string => text.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120)
+/** A folder name that stays unique: a name that was altered or cut gets a short hash of the full id. */
+const uniqueSegment = (text: string): string => {
+  const safe = text.replace(/[^A-Za-z0-9._-]/g, '_')
+  if (safe === text && text.length <= 120) return text
+  const hash = createHash('sha256').update(text).digest('hex').slice(0, 10)
+  return `${safe.slice(0, 100)}-${hash}`
+}
+/** A personal plan: a CLI login, the host's login or a token of a plan (stored profiles may lack the flag). */
+export const isPersonal = (s: { personal?: unknown; authMethod?: unknown }): boolean =>
+  s.personal === true ||
+  s.authMethod === 'cli-login' ||
+  s.authMethod === 'system' ||
+  s.authMethod === 'oauth-token'
+/** A failed sandbox probe is tried again after this long (a success is kept for the process). */
+const SANDBOX_RETRY_MS = 60_000
 
 const realHome = (): string => process.env.HOME || homedir()
 
@@ -301,7 +322,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
           runtime: p.definitionId,
           label: p.label,
           enabled: p.enabled,
-          personal: p.settings.personal === true || p.settings.authMethod === 'oauth-token',
+          personal: isPersonal(p.settings),
           ...(p.settings.model === undefined || p.settings.model === ''
             ? {}
             : { model: p.settings.model }),
@@ -557,9 +578,23 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     return out
   }
 
+  const providerIds = (): readonly string[] => {
+    try {
+      return options.providerProfileIds?.() ?? []
+    } catch {
+      return []
+    }
+  }
+
   async function createProfile(input: HarnessProfileInput) {
     if ((await manager.get(input.id)) !== undefined) {
       throw conflict(`Runtime profile "${input.id}" already exists.`, 'PROFILE_EXISTS')
+    }
+    if (providerIds().includes(input.id)) {
+      throw conflict(
+        `"${input.id}" is already the id of a model provider profile: pick another id for the runtime profile.`,
+        'PROFILE_EXISTS',
+      )
     }
     try {
       await manager.put({
@@ -747,14 +782,28 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
   // --- sandbox probe and the Connect flow ----------------------------------------------------
 
   let probing: Promise<HarnessSandboxView> | undefined
+  let probeFailedAt: number | undefined
   const sandbox = (): Promise<HarnessSandboxView> => {
+    // a success is kept for the process; a failure (a slow first start, a missing tool installed
+    // since) is looked at again after a minute
+    if (
+      probing !== undefined &&
+      probeFailedAt !== undefined &&
+      Date.now() - probeFailedAt >= SANDBOX_RETRY_MS
+    ) {
+      probing = undefined
+      probeFailedAt = undefined
+    }
     probing ??= (async () => {
+      let view: HarnessSandboxView
       try {
         const r = await (options.probeSandbox ?? (() => probeOsSandbox()))()
-        return { ok: r.ok, ...(r.reason === undefined ? {} : { reason: r.reason }) }
+        view = { ok: r.ok, ...(r.reason === undefined ? {} : { reason: r.reason }) }
       } catch (error) {
-        return { ok: false, reason: errorText(error).slice(0, 200) }
+        view = { ok: false, reason: errorText(error).slice(0, 200) }
       }
+      if (!view.ok) probeFailedAt = Date.now()
+      return view
     })()
     return probing
   }
@@ -763,7 +812,27 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
   /** Short profile id of a runtime (`claude-code` is `claude`). */
   const SHORT_ID: Record<string, string> = { 'claude-code': 'claude' }
 
-  async function connect(
+  // one connect per runtime at a time: a double click gets the result of the first (a "new
+  // account" click waits its turn)
+  const connecting = new Map<string, Promise<HarnessConnectView>>()
+  function connect(
+    runtime: string,
+    opts: { newAccount?: boolean } = {},
+  ): Promise<HarnessConnectView> {
+    const running = connecting.get(runtime)
+    if (running !== undefined && opts.newAccount !== true) return running
+    const mine = (running ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => doConnect(runtime, opts))
+    connecting.set(runtime, mine)
+    const forget = (): void => {
+      if (connecting.get(runtime) === mine) connecting.delete(runtime)
+    }
+    void mine.then(forget, forget)
+    return mine
+  }
+
+  async function doConnect(
     runtime: string,
     opts: { newAccount?: boolean } = {},
   ): Promise<HarnessConnectView> {
@@ -784,6 +853,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
         runtime,
         profileId: first.id,
         created: false,
+        source: first.settings.version === 'system' ? 'system' : 'installed',
         version: first.settings.version,
       }
     }
@@ -816,7 +886,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
           version = job.installedVersion
         } else if (job?.state === 'installing') {
           return { state: 'installing', runtime, job: { ...job } }
-        } else if (job?.state === 'error' && opts.newAccount === undefined) {
+        } else if (job?.state === 'error') {
           // a failed attempt is shown once; the next click tries again
           jobs.delete(key)
           return {
@@ -830,7 +900,8 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
         }
       }
     }
-    const ids = new Set((await manager.list()).map((p) => p.id))
+    // one id space with the provider profiles: an agent's model profile is looked up in both
+    const ids = new Set([...(await manager.list()).map((p) => p.id), ...providerIds()])
     const base = SHORT_ID[runtime] ?? runtime
     let n = 1
     while (ids.has(n === 1 ? base : `${base}-${n}`)) n++
@@ -965,8 +1036,19 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     profileRev: () => knownRev,
     profile: (id) => manager.get(id),
     async workDir(agentId, sessionId) {
-      const dir = join(config.root, 'work', safeSegment(agentId), safeSegment(sessionId))
+      const agentDir = join(config.root, 'work', uniqueSegment(agentId))
+      let dir = join(agentDir, uniqueSegment(sessionId))
+      // a folder an earlier version made for an id that only had characters replaced keeps being
+      // used (its CLI session resumes by folder); a cut (long) id never shares one
+      if (sessionId.length <= 120 && safeSegment(sessionId) !== sessionId) {
+        const legacy = join(agentDir, safeSegment(sessionId))
+        if ((await stat(legacy).catch(() => undefined))?.isDirectory() === true) dir = legacy
+      }
       await mkdir(dir, { recursive: true, mode: 0o700 })
+      // editing a file does not move the folder's time: a run starting here does, so the sweeper
+      // sees the session as in use
+      const now = new Date()
+      await utimes(dir, now, now).catch(() => undefined)
       return dir
     },
     runtimes,

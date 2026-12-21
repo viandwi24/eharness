@@ -142,8 +142,8 @@ Not at parity and why:
 
 - A run killed before it finishes (live-run TTL, abort, restart) never reports its CLI cost, so the
   ledger misses it. The CLI only reports one cost at the end of the run.
-- A child session on a personal login is refused by design, so an owner's lead on a runtime cannot
-  delegate to another personal-login runtime agent; a non-personal profile can.
+- A child session on a personal login follows the turn that started it (see "Delegation under
+  personal logins"): an owner's lead can delegate to another personal-login runtime agent.
 - The screenshot card of a browser tool through the bridge was not seen live (test host had no
   browser network); covered by the unit test of image results.
 - Context window numbers follow the CLI model, not what the CLI keeps after its own compaction.
@@ -154,8 +154,39 @@ Not at parity and why:
 
 ### Delegation under personal logins
 
-A child, worker or sub-agent session of a personal-login runtime agent follows the turn that
-started it: the owner's own web turn or 1:1 chat DM counts, a chain started in a group, by someone
-else, by a script or after the parent turn ended is refused (`ownerSession`, tests in
-`test/harness.test.ts`). This keeps "only the owner uses a personal plan" while letting an owner's
-lead delegate to other runtime agents.
+A child, worker or sub-agent session of a personal-login runtime agent counts as the owner when the
+turn that started it passed `ownerSession` (the owner's own web turn or 1:1 chat DM). The child's
+own `turn.start` hook (`webOriginHooks`) evaluates the rule on its root at its start and writes a
+durable owner grant (session state `owner-grant`, plus a process memory copy), so a background job
+keeps serving the owner after the parent turn ended. Nothing is granted from a script, an API run,
+a reminder, a group or a member turn (those roots fail the rule). The report wake of a granted child
+into an unbound web thread is treated as the owner's web turn: the granted child's `turn.end` notes
+one due report on its parent, and the next `wake` turn of that parent consumes it (the only `wake`
+turns of the app are reports of children). Tests: `test/harness.test.ts` (C2),
+`test/runtime-audit.test.ts`.
+
+## Audit 2 (fixes)
+
+S1 docs and comments follow the rule above. S2 owner grants and report wakes (above). S3 runtime and
+provider profiles share one id space (Connect picks a free id, both creates refuse the other's
+ids). S4 legacy profiles without `personal` are personal by login method. S5 work folders get a
+hash when the id was altered or cut (an existing folder of a merely character-replaced id is kept,
+so a CLI session resumes), and the folder-to-session link is dropped when a run ends. S6 Connect is
+serialized per runtime. S7 the sandbox probe retries a failure after 60 s. S8 requester-less runs of
+heartbeats, routines and programs are allowed for API-key runtime agents. S9 the idempotent Connect
+answer has `source`. S10 a run starting in a work folder touches it.
+
+### Open questions (conservative choices made)
+
+- A report wake delivered after a restart (or by the reconcile minutes later) has no in-memory due
+  note and is refused on a personal login. A durable link from a granted child to its parent
+  thread would fix it; the grant itself already survives a restart.
+- A child that starts after its parent turn ended (queued behind the spawn cap) gets no grant and is
+  refused on a personal login.
+- The due-report note cannot tell which child woke the thread: a granted child's finish may be taken
+  by an unrelated report wake within two minutes in the same thread.
+- Tasks (`task:<id>:`) stay refused for API-key runtime agents when the setting is owner or staff:
+  a task can be created by an agent tool at a member's request and records no requester. Recording
+  the creator on the task would let owner-created tasks run.
+- A session folder of an id that was only character-replaced keeps its old plain name if it exists
+  (resume by folder); two such ids that collided before still share that one folder.

@@ -251,7 +251,7 @@ describe('runtime profile as the model of an agent', () => {
     expect(await runtimeAllowed('staff', gw('member'), 'channel:c:n')).toBe(false)
     expect(await runtimeAllowed('staff', gw('guest'), 'channel:c:n')).toBe(false)
     expect(await runtimeAllowed('staff', gw(), 'api:a:r')).toBe(false)
-    expect(await runtimeAllowed('staff', undefined, 'routine:r1')).toBe(false)
+    expect(await runtimeAllowed('staff', undefined, 'task:t1:1')).toBe(false)
     // owner only
     expect(await runtimeAllowed('owner', gw('admin'), 'channel:c:n')).toBe(false)
     expect(await runtimeAllowed('owner', gw('owner'), 'channel:c:n')).toBe(true)

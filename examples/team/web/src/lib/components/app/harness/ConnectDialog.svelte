@@ -21,8 +21,9 @@
 		runtime,
 		profileId = undefined,
 		newAccount = false,
+		signIn = false,
 		onChanged
-	}: { open: boolean; runtime: HarnessRuntime; profileId?: string | undefined; newAccount?: boolean; onChanged: () => Promise<void> | void } = $props();
+	}: { open: boolean; runtime: HarnessRuntime; profileId?: string | undefined; newAccount?: boolean; /** sign in again even when already signed in (switch accounts) */ signIn?: boolean; onChanged: () => Promise<void> | void } = $props();
 
 	type Phase = 'setup' | 'signin' | 'test' | 'done' | 'error';
 	let phase = $state<Phase>('setup');
@@ -39,6 +40,8 @@
 	let test = $state<HarnessTest | { error: string } | undefined>(undefined);
 	let panel = $state<ReturnType<typeof LoginPanel> | undefined>(undefined);
 	let runId = 0;
+	// the profile this dialog created: a retry continues with it instead of making another account
+	let created: string | undefined;
 
 	const brand = $derived(brandOf(runtime.id, runtime.label));
 	const isClaude = $derived(runtime.id === 'claude-code');
@@ -46,13 +49,16 @@
 
 	$effect(() => {
 		if (open) untrack(() => void begin());
-		else runId++;
+		else {
+			runId++;
+			created = undefined;
+		}
 	});
 
 	async function begin(): Promise<void> {
 		const mine = ++runId;
 		phase = 'setup';
-		pid = profileId;
+		pid = profileId ?? created;
 		job = undefined;
 		setupNote = '';
 		errorText = '';
@@ -76,6 +82,7 @@
 					return;
 				}
 				pid = r.profileId;
+				created = r.profileId;
 				setupNote = r.source === 'installed' ? `Installed ${runtime.label} ${r.version ?? ''}` : r.created === false ? `Using your existing ${runtime.label} connection` : `Found ${runtime.label} on this server`;
 				await onChanged();
 			} else {
@@ -96,7 +103,8 @@
 		if (mine !== runId) return;
 		const profile = overview.profiles.find((p) => p.id === id);
 		const st = deriveStatus({ runtime: { id: runtime.id, jobs: [] }, profile, check });
-		if (st.kind === 'ready' || st.kind === 'update') await runTest(mine);
+		if (signIn && st.kind !== 'error' && st.kind !== 'needs-signin') phase = 'signin';
+		else if (st.kind === 'ready' || st.kind === 'update') await runTest(mine);
 		else if (st.kind === 'needs-signin') phase = 'signin';
 		else {
 			errorText = st.text;
@@ -117,9 +125,10 @@
 				await onChanged();
 			}
 		} catch (e) {
+			if (mine !== runId) return;
 			test = { error: e instanceof Error ? e.message : 'The test failed' };
 		} finally {
-			testing = false;
+			if (mine === runId) testing = false;
 		}
 	}
 

@@ -68,46 +68,142 @@ const stateOf = (ctx: HarnessContext): StateLike | undefined =>
   (ctx as unknown as { state?: StateLike }).state
 
 /**
+ * Owner grants of delegated sessions: a child, worker or sub-agent that was started by a turn that
+ * passed `ownerSession` (the owner's own web turn or 1:1 DM) keeps serving the owner after that
+ * turn ended (a background job), and its report may wake the owner's thread. Written only by the
+ * child's own `turn.start` hook, from `ownerSession` of its root; never from a script, an API run,
+ * a reminder, a group or a member turn (those roots are refused). The durable copy is the child's
+ * session state (`OWNER_GRANT_KEY`), restored at its next turn start.
+ */
+const ownerGrants = new Map<string, string>()
+const OWNER_GRANT_KEY = 'owner-grant'
+const MAX_GRANTS = 5000
+/** A granted child finished and its report is about to wake the parent: one entry per finish. */
+const reportsDue = new Map<string, number[]>()
+const REPORT_DUE_MS = 2 * 60_000
+/** The decision of the current wake turn of a session (several plugins run the same hook). */
+const wakeDecided = new Map<string, { turn: string; web: boolean }>()
+
+/** Has a delegated session been granted to the owner (by the turn that started it)? */
+export const isOwnerGranted = (sessionId: string): boolean => ownerGrants.has(sessionId)
+
+/** Test seam: grant (or revoke) a delegated session. */
+export function setOwnerGrant(sessionId: string, granted: boolean): void {
+  if (granted) {
+    if (ownerGrants.size >= MAX_GRANTS) {
+      const oldest = ownerGrants.keys().next().value
+      if (oldest !== undefined) ownerGrants.delete(oldest)
+    }
+    ownerGrants.set(sessionId, parentSessionOf(sessionId))
+  } else ownerGrants.delete(sessionId)
+}
+
+/** A granted child finished: the next wake of its parent is its report. */
+function noteReportDue(parent: string): void {
+  const now = Date.now()
+  const list = (reportsDue.get(parent) ?? []).filter((t) => now - t < REPORT_DUE_MS)
+  list.push(now)
+  reportsDue.set(parent, list)
+}
+
+/** Consumes one due report of this parent, if any (and still fresh). */
+function takeReportDue(parent: string): boolean {
+  const now = Date.now()
+  const list = (reportsDue.get(parent) ?? []).filter((t) => now - t < REPORT_DUE_MS)
+  if (list.length === 0) {
+    reportsDue.delete(parent)
+    return false
+  }
+  list.shift()
+  if (list.length === 0) reportsDue.delete(parent)
+  else reportsDue.set(parent, list)
+  return true
+}
+
+export interface WebOriginOptions {
+  /** The channels gateway, to judge a delegated session's root (owner DM) when it starts. */
+  channels?: () => ChannelGateway | undefined
+}
+
+/**
  * Turn hooks that record and clear the web-origin marker (add to every plugin that guards by it).
  * The marker is also kept in the session state while a turn is parked on an approval, so the
  * continuation after a restart (or on another instance) is still the owner's web turn.
+ *
+ * A delegated session (child, worker, sub-agent) gets an owner grant when it starts under a turn
+ * that passes `ownerSession`; the report wake of a granted child into an unbound web thread counts
+ * as the owner's web turn. A due report is noted only on the parent of a granted child and lasts
+ * 2 minutes; the other wakes of the app (scripts, owner-made in the web) go to the "Scripts"
+ * thread, so the window cannot hand the owner's login to someone else.
  */
-export function webOriginHooks(): {
-  'turn.start': (ctx: HarnessContext) => void
+export function webOriginHooks(options: WebOriginOptions = {}): {
+  'turn.start': (ctx: HarnessContext) => void | Promise<void>
   'turn.end': (ctx: HarnessContext, result?: unknown) => void
 } {
   return {
-    'turn.start': (ctx) => {
+    'turn.start': async (ctx) => {
+      const id = ctx.session.id
+      if (isDelegatedSession(id)) {
+        if (ownerGrants.has(id)) return
+        if (stateOf(ctx)?.get(OWNER_GRANT_KEY) === true) {
+          setOwnerGrant(id, true)
+          return
+        }
+        const root = parentSessionOf(id)
+        if (root !== id && (await ownerSession(options.channels?.(), root))) {
+          setOwnerGrant(id, true)
+          stateOf(ctx)?.set(OWNER_GRANT_KEY, true as never)
+        }
+        return
+      }
       const kind = ctx.turn?.kind
       if (kind === 'respond') {
         // a continuation carries no marker of its own: it keeps what its turn had (see `turn.end`),
         // from memory, or from the session state when the process restarted in between
-        if (!isWebTurn(ctx.session.id) && stateOf(ctx)?.get(WEB_STATE_KEY) === true) {
-          setWebTurn(ctx.session.id, true)
-        }
+        if (!isWebTurn(id) && stateOf(ctx)?.get(WEB_STATE_KEY) === true) setWebTurn(id, true)
         return
       }
-      const web =
+      let web =
         ctx.runtime?.origin === WEB_ORIGIN &&
         (kind === 'send' || kind === 'edit' || kind === 'regenerate')
-      setWebTurn(ctx.session.id, web)
+      if (kind === 'wake') {
+        const turnId = ctx.turn?.id ?? ''
+        const seen = wakeDecided.get(id)
+        if (seen !== undefined && seen.turn === turnId) web = seen.web
+        else {
+          web = takeReportDue(id)
+          wakeDecided.set(id, { turn: turnId, web })
+        }
+      }
+      setWebTurn(id, web)
       stateOf(ctx)?.set(WEB_STATE_KEY, web as never)
     },
     'turn.end': (ctx, result) => {
+      const id = ctx.session.id
+      const pending = (result as { stop?: string } | undefined)?.stop === 'tool-pending'
+      if (isDelegatedSession(id)) {
+        // a granted child that finished reports to its parent: that report may wake the thread
+        const parent = parentSessionOf(id)
+        if (!pending && ownerGrants.has(id) && parent !== id && !isWebTurn(parent)) {
+          noteReportDue(parent)
+        }
+        return
+      }
       // a turn parked for an approval continues as `respond()` (it carries no marker of its own):
       // the marker stays until the next send, edit or regenerate sets it again
-      if ((result as { stop?: string } | undefined)?.stop === 'tool-pending') return
-      setWebTurn(ctx.session.id, false)
+      if (pending) return
+      wakeDecided.delete(id)
+      setWebTurn(id, false)
       stateOf(ctx)?.set(WEB_STATE_KEY, false as never)
     },
   }
 }
 
 /** The plugin of every agent that records the web-origin marker (guards of personal logins, runtime agents and the browser download read it). */
-export function webOriginPlugin(): HarnessPlugin {
+export function webOriginPlugin(options: WebOriginOptions = {}): HarnessPlugin {
   return definePlugin({
     name: 'web-origin',
-    setup: () => ({ hooks: webOriginHooks() }),
+    setup: () => ({ hooks: webOriginHooks(options) }),
   }) as unknown as HarnessPlugin
 }
 
@@ -118,9 +214,13 @@ export function webOriginPlugin(): HarnessPlugin {
  *    in a session that has no chat conversation bound (in a chat-bound session the marker is not
  *    trusted: the owner rule below applies instead), or
  *  - a chat turn whose requester has the `owner` role, is not forwarded and sits in a 1:1 DM.
+ *  - a child, worker or sub-agent session, when its root (the thread that started it) passes the
+ *    rules above right now, or when it was granted at its start by such a turn (`webOriginHooks`:
+ *    a background job keeps serving the owner after the turn that started it ended). A report
+ *    wake of a granted child into an unbound web thread counts as the owner's web turn.
  * Refused: members, admins, guests, group chats, forwarded messages, `api:` runs, scripts and wakes
  * (no requester, no web turn), reminders, routines, tasks, heartbeats, programs, rehearsals, and
- * child/worker/sub-agent sessions of any turn, an owner's included.
+ * children of any of those.
  */
 export async function ownerSession(
   gw: ChannelGateway | undefined,
@@ -128,7 +228,9 @@ export async function ownerSession(
 ): Promise<boolean> {
   if (isDelegatedSession(sessionId)) {
     // a child, worker or sub-agent counts only through the turn that started it: the owner's own
-    // web turn or 1:1 DM. A chain started in a group, by someone else or by a script is refused.
+    // web turn or 1:1 DM, live or granted at its start. A chain started in a group, by someone
+    // else or by a script is refused.
+    if (ownerGrants.has(sessionId)) return true
     const root = parentSessionOf(sessionId)
     return root !== sessionId && (await ownerSession(gw, root))
   }
@@ -183,7 +285,12 @@ export function createHarnessHook(deps: HarnessHookDeps): HarnessHook {
           const entry: Pending = { profileId: id, sessionId: cwdSession.get(input.cwd) }
           pending.push(entry)
           const release = deps.service.hold(input.cwd)
-          void run.result.then(release, release)
+          // the folder-to-session link is only needed while the run is in flight
+          const forget = (): void => {
+            release()
+            if (cwdSession.get(input.cwd) === entry.sessionId) cwdSession.delete(input.cwd)
+          }
+          void run.result.then(forget, forget)
           // safety net: onRun normally removes the entry; this forgets one it never reached
           void run.result.then(
             () => setTimeout(() => drop(entry), 60_000).unref?.(),

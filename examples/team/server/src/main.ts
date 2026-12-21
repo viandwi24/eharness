@@ -669,6 +669,8 @@ export function compose(config: ServerConfig): Server {
     ...(config.offline === undefined ? {} : { offline: config.offline }),
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
     changes,
+    // runtime profiles share the id space of provider profiles (built further down)
+    reservedIds: () => harnessService.profileIds(),
     // called per probe, long after `activityLog` below exists
     observeProbe: (model) => activityLog.watch(model, { kind: 'other' }),
   })
@@ -869,6 +871,7 @@ export function compose(config: ServerConfig): Server {
     ...(config.harness ?? {}),
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
     log: { warn: (message) => console.warn(`team: ${message}`) },
+    providerProfileIds: () => providers.profiles().map((p) => p.id),
     // a "Test" click is a run too: one `model_calls` row (kind harness, note test)
     recordTest: (run) =>
       bookRun(

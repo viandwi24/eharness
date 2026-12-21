@@ -28,7 +28,7 @@ import {
   parentSessionOf,
   webOriginHooks,
 } from './hook.ts'
-import type { HarnessService, RuntimeProfileInfo } from './index.ts'
+import { type HarnessService, isPersonal, type RuntimeProfileInfo } from './index.ts'
 
 export type { RuntimeProfileInfo }
 
@@ -71,8 +71,7 @@ export interface RuntimeModelsDeps {
 }
 
 /** A person's own plan: a CLI login, the host's login, or a token of a plan (stored profiles may lack the flag). */
-export const isPersonal = (s: { personal?: boolean | undefined; authMethod: string }): boolean =>
-  s.personal === true || s.authMethod === 'oauth-token'
+export { isPersonal }
 
 const personalRefusal = (label: string): string =>
   `This agent runs on a personal ${label} login and only answers the owner.`
@@ -86,8 +85,14 @@ const RUNTIME_LIMIT_TEXT: Record<Exclude<RuntimeAgentsFor, 'everyone'>, string> 
  * May this session's requester use a non-personal runtime profile? `everyone` lets anyone. Else
  * the web app (turn marked by the web chat route) is the owner; a chat turn follows the role of
  * its requester; a child session follows its parent (a web parent = owner, a chat parent = its
- * requester). A session with no requester (script, API run, schedule) is refused.
+ * requester). A session with no requester is refused, except a run only the owner can have set
+ * up: a heartbeat, a routine, a program or its rehearsal (they are created in the owner-only web
+ * app). A task (an agent's `create_task` can be asked for by a chat member), a script wake, an API
+ * run and anything else unattributable stay refused. A report or reminder wake that carries its
+ * original requester is judged by that requester (the gateway restores it).
  */
+const OWNER_SET_UP = /^(?:heartbeat|routine|program|rehearsal):/
+
 export async function runtimeAllowed(
   setting: RuntimeAgentsFor,
   gw: ChannelGateway | undefined,
@@ -97,7 +102,7 @@ export async function runtimeAllowed(
   const root = isDelegatedSession(sessionId) ? parentSessionOf(sessionId) : sessionId
   if (isWebTurn(root) && gw?.conversationOf(root) === undefined) return true
   const requester = await gw?.requesterOf(sessionId).catch(() => undefined)
-  if (requester === undefined) return false
+  if (requester === undefined) return OWNER_SET_UP.test(root)
   if (requester.role === 'owner') return true
   return setting === 'staff' && requester.role === 'admin'
 }
@@ -173,14 +178,14 @@ export function createRuntimeModels(deps: RuntimeModelsDeps): RuntimeModels {
       })
     },
     plugin(agentId, profileId, cliModel): HarnessPlugin {
-      const webOrigin = webOriginHooks()
+      const webOrigin = webOriginHooks({ channels: deps.channels })
       return definePlugin({
         name: 'runtime-model',
         setup: () => ({
           hooks: {
             ...webOrigin,
-            'turn.start': (ctx: HarnessContext) => {
-              webOrigin['turn.start'](ctx)
+            'turn.start': async (ctx: HarnessContext) => {
+              await webOrigin['turn.start'](ctx)
               // history was rewritten: the CLI session still holds the old answer, so the turn
               // starts over from the transcript (a continuation of a tool loop never gets here)
               const kind = ctx.turn?.kind

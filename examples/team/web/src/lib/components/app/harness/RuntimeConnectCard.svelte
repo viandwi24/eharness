@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import DotsThreeIcon from 'phosphor-svelte/lib/DotsThree';
 	import { api } from '#lib/api/index.js';
 	import ConnectDialog from './ConnectDialog.svelte';
@@ -61,17 +61,23 @@
 	let connectOpen = $state(false);
 	let connectFor = $state<string | undefined>(undefined);
 	let connectNew = $state(false);
+	let connectSignIn = $state(false);
+	let settingsKey = $state(0);
+	let alive = true;
+	onDestroy(() => (alive = false));
 	let settingsFor = $state<HarnessProfile | undefined>(undefined);
 	let settingsOpen = $state(false);
 	let confirmRemove = $state<HarnessProfile | undefined>(undefined);
 
-	export function connect(opts: { profileId?: string; newAccount?: boolean } = {}): void {
+	export function connect(opts: { profileId?: string; newAccount?: boolean; signIn?: boolean } = {}): void {
 		connectFor = opts.profileId;
 		connectNew = opts.newAccount ?? false;
+		connectSignIn = opts.signIn ?? false;
 		connectOpen = true;
 	}
 	function openSettings(p: HarnessProfile): void {
 		settingsFor = p;
+		settingsKey++; // a fresh dialog each time: Cancel drops unsaved edits
 		settingsOpen = true;
 	}
 
@@ -85,13 +91,15 @@
 	}
 
 	async function update(p: HarnessProfile): Promise<void> {
-		if (!latest) return;
+		if (!latest || updating[p.id]) return;
 		updating[p.id] = true;
 		try {
 			await api.post('/harness/runtimes/{runtime}/install', { params: { runtime: runtime.id }, body: { version: latest } });
-			// poll the overview until that install ends
-			for (;;) {
+			// poll the overview until that install ends (bounded; stops when the card goes away)
+			for (let i = 0; ; i++) {
+				if (i >= 400) throw new Error('The update is taking too long. Check the version list later.');
 				await new Promise((r) => setTimeout(r, 1500));
+				if (!alive) return;
 				const o = await api.get('/harness');
 				const job = o.runtimes.find((r) => r.id === runtime.id)?.jobs.find((j) => j.version === latest);
 				if (job?.state === 'error') throw new Error(job.error ?? 'The install failed');
@@ -117,6 +125,8 @@
 		if (!p) return;
 		try {
 			await api.delete('/harness/profiles/{id}', { params: { id: p.id } });
+			delete checks[p.id];
+			delete tests[p.id];
 			toast.success(`Removed ${p.label}`);
 			await onChanged();
 		} catch (e) {
@@ -167,8 +177,8 @@
 					</DropdownMenu.Trigger>
 					<DropdownMenu.Content align="end">
 						<DropdownMenu.Item disabled={!driverOn} onSelect={() => void runTest(p.id)}>Test</DropdownMenu.Item>
-						{#if canLogin(p)}<DropdownMenu.Item disabled={!driverOn} onSelect={() => connect({ profileId: p.id })}>Sign in again</DropdownMenu.Item>{/if}
-						{#if p.settings.version !== 'system' && latest}<DropdownMenu.Item disabled={!driverOn} onSelect={() => void update(p)}>Update to latest</DropdownMenu.Item>{/if}
+						{#if canLogin(p)}<DropdownMenu.Item disabled={!driverOn} onSelect={() => connect({ profileId: p.id, signIn: true })}>Sign in again</DropdownMenu.Item>{/if}
+						{#if p.settings.version !== 'system' && latest}<DropdownMenu.Item disabled={!driverOn || updating[p.id]} onSelect={() => void update(p)}>Update to latest</DropdownMenu.Item>{/if}
 						<DropdownMenu.Item onSelect={() => openSettings(p)}>Advanced settings…</DropdownMenu.Item>
 						<DropdownMenu.Separator />
 						<DropdownMenu.Item disabled={!driverOn} onSelect={() => connect({ newAccount: true })}>Add another account</DropdownMenu.Item>
@@ -211,9 +221,9 @@
 	{/if}
 </div>
 
-<ConnectDialog bind:open={connectOpen} {runtime} profileId={connectFor} newAccount={connectNew} onChanged={changed} />
+<ConnectDialog bind:open={connectOpen} {runtime} profileId={connectFor} newAccount={connectNew} signIn={connectSignIn} onChanged={changed} />
 {#if settingsFor}
-	{#key settingsFor.id + settingsFor.updatedAt}
+	{#key `${settingsFor.id}:${settingsFor.updatedAt}:${settingsKey}`}
 		<RuntimeSettingsDialog bind:open={settingsOpen} {runtime} profile={settingsFor} {sandbox} onChanged={changed} />
 	{/key}
 {/if}

@@ -106,13 +106,35 @@ key answers everyone. Runs are logged as `harness` calls (cost as the CLI report
   through one person's plan. The app therefore refuses a personal profile unless the turn is the
   owner's, directly: a web turn of the owner (in a session that has no chat conversation bound), or
   a chat turn whose requester has the `owner` role, is not a forwarded message and sits in a 1:1
-  DM. Everything else is refused, with a plain message the agent can read: chat members, admins,
-  guests, group chats, forwarded messages, API runs, script wakes, reminders and alarms, routines,
-  tasks, heartbeats, programs, rehearsals, and any child, worker or sub-agent session, even of an
-  owner's turn. The check denies by default (`ownerSession` in `infra/harness/hook.ts`). Saving a
+  DM. A child, worker or sub-agent counts as the owner when the turn that started it was the
+  owner's (the grant is written when the child starts, so a background job keeps serving the owner
+  after that turn ended, also after a restart), and the report wake of such a child into the owner's
+  web thread counts as the owner's turn (only while the process that saw the child finish is
+  running: a report delivered after a restart is refused with the plain message); a child started
+  by anything else is refused. Everything
+  else is refused, with a plain message the agent can read: chat members, admins, guests, group
+  chats, forwarded messages, API runs, script wakes, reminders and alarms, routines, tasks,
+  heartbeats, programs, rehearsals, and children of any of those. The check denies by default
+  (`ownerSession` in `infra/harness/hook.ts`). Profiles saved before the `personal` flag existed
+  count as personal by their login method. Saving a
   `cli-login` or `system` profile always stores `personal: true` (turning it off is refused,
   `PROFILE_INVALID`); `ownerId` is not an input (the app has one owner, it is stored as `owner`).
   For anyone else, use an API key profile.
+- **Who may use a non-personal (API key) runtime agent** follows Settings > Limits > Runtime agents
+  (`runtimeAgentsFor`). A turn with a requester is judged by that requester's role (a reminder or
+  report wake carries the original requester, the gateway restores it). A run with no requester is
+  allowed only when its trigger can be set up by the owner alone: a heartbeat, a routine, a program
+  or its rehearsal (created in the owner-only web app), and their children. A task (an agent's
+  `create_task` can be asked for by a chat member), a script wake, an API run and anything else
+  that cannot be attributed stays refused unless the setting is `everyone`.
+- **Profile ids are one space.** A runtime profile and a provider profile cannot share an id (an
+  agent's model profile is looked up in both): Connect picks the first free id (`claude`,
+  `claude-2`, ...), and creating a profile of either kind with the other's id is `409
+  PROFILE_EXISTS`. Connect runs one at a time per runtime, so a double click returns the answer of
+  the first click. The OS sandbox probe keeps a success for the process and tries a failure again
+  after a minute. A session's work folder keeps its plain name when the id is clean; an id that
+  had characters replaced or was cut gets a short hash of the full id, and a run starting there
+  marks the folder as in use for the weekly sweep.
 - **Permission modes** (per profile, mapped to each CLI; the CLI never asks a person, what it would
   ask is refused). Claude Code: `read-only` allows only Read, Glob, Grep and web reads; `edit` is
   `acceptEdits` (edits in the working folder, other risky actions denied); `full` is

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import CopyIcon from 'phosphor-svelte/lib/Copy';
 	import ArrowSquareOutIcon from 'phosphor-svelte/lib/ArrowSquareOut';
 	import { api } from '#lib/api/index.js';
@@ -24,6 +25,11 @@
 	let sending = $state(false);
 	let expired = $state(false);
 	let finished = false;
+	// leaving the page mid sign-in stops the CLI login on the server too
+	onDestroy(() => {
+		const s = session;
+		if (s && !expired && !isLoginDone(s.state)) void api.delete('/harness/logins/{loginId}', { params: { loginId: s.id } }).catch(() => {});
+	});
 
 	export async function start(): Promise<void> {
 		starting = true;
@@ -50,6 +56,7 @@
 				const next = await api.get('/harness/logins/{loginId}', { params: { loginId: id } });
 				if (session?.id !== id) return;
 				session = next;
+				error = '';
 				if (isLoginDone(next.state) && !finished) {
 					finished = true;
 					onDone(next.state);
@@ -106,8 +113,8 @@
 			{#if starting}<Spinner class="size-4" />{/if}{label}
 		</Button>
 	{:else}
-		{#if session.state === 'failed'}
-			<p class="text-sm text-destructive-text" role="alert">{session.message ?? 'The sign-in failed.'}</p>
+		{#if session.state === 'failed' || session.state === 'cancelled'}
+			<p class="text-sm text-destructive-text" role="alert">{session.message ?? (session.state === 'cancelled' ? 'The sign-in was cancelled.' : 'The sign-in failed.')}</p>
 			<div><Button type="button" variant="outline" onclick={() => void start()}>Try again</Button></div>
 		{:else if session.state === 'succeeded'}
 			<p class="text-sm text-success-text">Signed in.</p>

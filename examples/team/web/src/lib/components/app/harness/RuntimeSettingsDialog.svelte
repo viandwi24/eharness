@@ -57,7 +57,9 @@
 	let pick = $state('');
 	let installing = $state(false);
 	const installedVersions = $derived(runtime.installed.map((i) => i.version));
-	const versionChoices = $derived([...(runtime.system ? ['system'] : []), ...installedVersions, ...(installedVersions.includes(version) || version === 'system' ? [] : [version])]);
+	// a host login runs the host binary: the server accepts only "system" for it
+	const systemOnly = $derived(profile.settings.authMethod === 'system');
+	const versionChoices = $derived(systemOnly ? ['system'] : [...(runtime.system ? ['system'] : []), ...installedVersions, ...(installedVersions.includes(version) || version === 'system' ? [] : [version])]);
 	const canInstall = $derived(runtime.installer !== 'system-only');
 
 	async function loadVersions(): Promise<void> {
@@ -157,7 +159,7 @@
 						<NativeSelect id="rs-version" bind:value={version} class="w-full">
 							{#each versionChoices as v (v)}<NativeSelectOption value={v}>{v === 'system' ? `The one on this server (${runtime.system?.version ?? 'system'})` : v}</NativeSelectOption>{/each}
 						</NativeSelect>
-						{#if canInstall}
+						{#if canInstall && !systemOnly}
 							<div class="mt-1 flex flex-wrap items-center gap-2">
 								{#if registry === null}
 									<Button type="button" size="sm" variant="outline" onclick={() => void loadVersions()} disabled={loadingVersions}>{#if loadingVersions}<Spinner class="size-3.5" />{/if}Pin another version…</Button>

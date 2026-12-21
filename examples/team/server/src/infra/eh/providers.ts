@@ -35,7 +35,7 @@ import {
 } from 'eharness/providers'
 import { z } from 'zod'
 import type { ProvidersPort } from '../../app/ports.ts'
-import { DomainError, invalid, notFound } from '../../domain/errors.ts'
+import { conflict, DomainError, invalid, notFound } from '../../domain/errors.ts'
 import type {
   ModelView,
   ProfileView,
@@ -72,6 +72,8 @@ export interface ProviderServiceOptions {
   /** Other instances' changes (`providers-changed`) reload the manager. */
   changes?: ChangeFeed
   warn?: (message: string) => void
+  /** Ids of the agent runtime profiles: they share the id space of provider profiles. */
+  reservedIds?: () => readonly string[]
   /** Wraps the model of a tool probe (the Logs page records it). Late-bound by the caller. */
   observeProbe?: (model: LanguageModel) => LanguageModel
 }
@@ -364,6 +366,12 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     profileIds: () => views.map((p) => p.id),
     async create(input) {
       await ready()
+      if (input.id !== undefined && (options.reservedIds?.() ?? []).includes(input.id)) {
+        throw conflict(
+          `"${input.id}" is already the id of an agent runtime profile: pick another id for the provider profile.`,
+          'PROFILE_EXISTS',
+        )
+      }
       try {
         const profile = await manager.putProfile({
           providerId: input.providerId,
