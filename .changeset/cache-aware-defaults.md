@@ -1,5 +1,0 @@
----
-"eharness": minor
----
-
-feat(cache): cheaper long sessions. (1) The OpenRouter provider's `stickyProvider` is now on by default (set `false` to restore per-call routing); the loop sends the session id as `openrouter.session_id` to OpenRouter models, which keys the sticky memory (stable across compaction, distinct per session) and is OpenRouter's own sticky-routing hint. (2) New `compaction.summarizeAtTokens`: an absolute cap of the summarize threshold (`min(summarizeAt × window, cap)`); default none. (3) The guard raises the new `W_GUARD_TRIMMING` once per session when it trims requests (each trimmed step changes the cached prefix) and `session.stats().guardTrimmedSteps` counts them. (4) `cache: { mode: 'breakpoints' }` now applies to Anthropic models behind a gateway (model id `anthropic/…`, e.g. through OpenRouter) without `include`; use `ttl: '1h'` for periodic jobs. `compaction.prune: {}` is recommended for large tool outputs but stays off by default. Specs 02, 06, 10, 23; ADR-0074.
