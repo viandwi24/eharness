@@ -804,6 +804,47 @@ describe('built-in definitions', () => {
     ).toBe(false)
   })
 
+  test('openai-compatible sends max_completion_tokens only to OpenAI hosts', async () => {
+    const seen: Array<{ baseURL: string; transform?: (b: Record<string, unknown>) => unknown }> = []
+    const def = openAICompatibleProvider({
+      createOpenAICompatible: (o) => {
+        seen.push({ baseURL: o.baseURL, transform: o.transformRequestBody })
+        return ((id: string) => ({ id })) as never
+      },
+    })
+    const profile = (id: string, baseURL: string) => ({
+      id,
+      kind: 'provider' as const,
+      definitionId: 'openai-compatible',
+      label: id,
+      enabled: true,
+      updatedAt: 1,
+      settings: { baseURL, apiKey: KEY },
+    })
+    const m = createProviderManager({
+      definitions: [def],
+      store: inMemoryProfileStore({
+        initial: [
+          profile('oa', 'https://api.openai.com/v1'),
+          profile('az', 'https://x.openai.azure.com/openai/v1'),
+          profile('other', 'http://localhost:8000/v1'),
+        ],
+      }),
+    })
+    await m.ready()
+    m.resolve('oa:gpt-x')
+    m.resolve('az:gpt-x')
+    m.resolve('other:llama')
+    const [oa, az, other] = seen
+    expect(oa?.transform?.({ model: 'm', max_tokens: 9 })).toEqual({
+      model: 'm',
+      max_completion_tokens: 9,
+    })
+    expect(oa?.transform?.({ model: 'm' })).toEqual({ model: 'm' })
+    expect(az?.transform).toBeDefined()
+    expect(other?.transform).toBeUndefined()
+  })
+
   test('openai-compatible lists /models with auth and tests the connection', async () => {
     const seen: Array<{ url: string; headers: unknown }> = []
     const f = (async (url: string, init?: RequestInit) => {

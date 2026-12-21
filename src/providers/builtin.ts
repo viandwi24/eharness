@@ -582,6 +582,8 @@ export interface OpenAICompatibleProviderOptions {
     baseURL: string
     apiKey?: string
     headers?: Record<string, string>
+    /** Set only for OpenAI's own hosts: renames `max_tokens` to `max_completion_tokens`. */
+    transformRequestBody?: (body: Record<string, unknown>) => Record<string, unknown>
   }>
   /** Definition id (several presets can coexist: `ollama`, `lmstudio`). Default `openai-compatible`. */
   id?: string
@@ -685,11 +687,31 @@ function compatibleDefinition(
           baseURL: s.baseURL,
           ...(s.apiKey ? { apiKey: s.apiKey } : {}),
           ...(s.headers ? { headers: s.headers } : {}),
+          ...(isOpenAIHost(s.baseURL) ? { transformRequestBody: toCompletionTokens } : {}),
         }),
       ),
     listModels: list,
     test: (s: S, ctx) => listTest(list(s, ctx)),
   })
+}
+
+/**
+ * OpenAI's own Chat Completions API (and Azure OpenAI) refuses `max_tokens` for newer models and
+ * accepts `max_completion_tokens` for every model; other compatible servers keep `max_tokens`.
+ */
+function isOpenAIHost(baseURL: string): boolean {
+  try {
+    const host = new URL(baseURL).hostname.toLowerCase()
+    return host === 'api.openai.com' || host.endsWith('.openai.azure.com')
+  } catch {
+    return false
+  }
+}
+
+function toCompletionTokens(body: Record<string, unknown>): Record<string, unknown> {
+  if (body.max_tokens === undefined) return body
+  const { max_tokens, ...rest } = body
+  return { ...rest, max_completion_tokens: max_tokens }
 }
 
 // ---------------------------------------------------------- Local servers
