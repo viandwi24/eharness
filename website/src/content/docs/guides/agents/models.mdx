@@ -1,0 +1,122 @@
+---
+title: Models, keys and providers
+description: Pass a model to an agent, set its API key, base URL and headers, switch models per turn, use a registry or the AI Gateway, and list the models a user can pick.
+sidebar:
+  order: 3
+---
+
+`model` takes any AI SDK `LanguageModel`. eharness adds no model type of its own, so everything the
+AI SDK documents about [providers and models](https://ai-sdk.dev/docs/foundations/providers-and-models)
+works unchanged. This page shows the common setups in one place.
+
+## Three ways to pass a model
+
+| You pass | Key comes from | Use it when |
+|---|---|---|
+| A gateway string: `'anthropic/claude-sonnet-4.6'` | `AI_GATEWAY_API_KEY` | You start, or you want one key for many providers (Vercel AI Gateway) |
+| A provider instance: `anthropic('claude-sonnet-4-6')` | The provider's env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) | You call a provider directly |
+| A configured provider: `createAnthropic({ apiKey, baseURL, headers })(…)` | Whatever you pass | Keys from your own config or vault, a proxy, an OpenAI-compatible server, custom headers |
+
+The quick-start samples use a gateway string because it needs no extra package. Install a provider
+package (`@ai-sdk/anthropic`, `@ai-sdk/openai`, `@ai-sdk/openai-compatible`, …) for the other two.
+
+## Key, base URL and headers
+
+```ts title="agent.ts" sample="guide-models-provider.ts"
+// Sample: a provider instance with its own key, base URL and headers (guides/agents/models).
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { defineHarnessAgent } from 'eharness'
+
+// Without options, a provider reads its own env var (here ANTHROPIC_API_KEY).
+const anthropic = createAnthropic({
+  apiKey: process.env.MY_ANTHROPIC_KEY,
+  baseURL: 'https://llm-proxy.internal/anthropic/v1', // a proxy or a regional endpoint
+  headers: { 'x-tenant': 'acme' }, // sent with every request of this provider
+})
+
+// Any OpenAI-compatible server: LiteLLM, vLLM, Ollama, LM Studio, a company proxy.
+const local = createOpenAICompatible({
+  name: 'local',
+  baseURL: 'http://localhost:11434/v1',
+  apiKey: process.env.LOCAL_LLM_KEY,
+})
+
+const agent = defineHarnessAgent({
+  model: anthropic('claude-sonnet-4-6'),
+  contextWindow: 200_000,
+  settings: {
+    maxOutputTokens: 8_000,
+    maxRetries: 3,
+    headers: { 'x-request-source': 'agent' }, // per call, merged over the provider headers
+    providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 4_000 } } },
+  },
+})
+
+// One turn on another model: send options win over the agent defaults.
+const session = agent.session('demo')
+await session.send('Summarize this thread', { model: local('qwen3:8b') }).result
+```
+
+- **Provider options** (`apiKey`, `baseURL`, `headers`, `fetch`) belong to the provider factory.
+  They are AI SDK options; see each provider's page for the full list.
+- **Call settings** go in the agent's `settings`: `maxOutputTokens`, `temperature`, `reasoning`,
+  `maxRetries`, per-call `headers` and `providerOptions` (provider-specific features such as
+  Anthropic thinking or OpenAI reasoning effort). The same `settings` exist on `send()` for one turn.
+- **Per turn**, `send(input, { model, settings })` overrides the agent defaults. A plugin can do
+  the same for every turn from a `turn.prepare` hook that returns `{ model }` or `{ settings }`, or
+  for one step from `step.prepare`.
+- **Keys never go in `instructions`, tools or messages.** Read them from the environment or your
+  secret store when you build the provider.
+
+## Registry, gateway and a model list
+
+With several providers, the AI SDK provider registry turns a string id such as
+`'anthropic:claude-sonnet-4-6'` into a model. That is the natural place for an id a user picked.
+
+```ts title="registry.ts" sample="guide-models-registry.ts"
+// Sample: a provider registry, the AI Gateway with its own key, and a model list (guides/agents/models).
+import { anthropic } from '@ai-sdk/anthropic'
+import { openai } from '@ai-sdk/openai'
+import { createGateway, createProviderRegistry } from 'ai'
+import { defineHarnessAgent } from 'eharness'
+
+const gateway = createGateway({ apiKey: process.env.MY_GATEWAY_KEY })
+const registry = createProviderRegistry({ anthropic, openai, gateway })
+
+// The gateway lists what it serves, with names and prices: feed a model picker with it.
+const { models } = await gateway.getAvailableModels()
+console.log(models.map((m) => m.id))
+
+const agent = defineHarnessAgent({
+  model: registry.languageModel('anthropic:claude-sonnet-4-6'),
+  contextWindow: 200_000,
+})
+
+// A model id chosen by the user, resolved per turn.
+const choice = 'gateway:openai/gpt-5.1'
+await agent.session('demo').send('Hello', { model: registry.languageModel(choice) }).result
+```
+
+`gateway.getAvailableModels()` lists the gateway's models with names and prices. A provider called
+directly has its own list endpoint (for example `GET /v1/models`); the AI SDK does not wrap those.
+
+## Apps where users bring their own keys
+
+When end users add their own providers, keys and models (a settings screen, a model picker),
+use [`eharness/providers`](/guides/integrations/providers-and-profiles/). It keeps saved connections
+(profiles) in a store you provide (encrypt secrets there), lists each profile's models live, merges prices and context
+windows from models.dev and OpenRouter, and resolves `'profile:model'` refs into AI SDK models with
+`providers.resolve(ref)`. It imports no provider package: you pass the factories.
+
+## Context window and prices
+
+AI SDK models carry no context window and no prices. Set `contextWindow` on the agent, or pass a
+`models` catalog so compaction, the context guard, `usage.costUsd` and USD budgets are right for
+every model you switch to. See [Models and cost](/guides/integrations/models-and-cost/).
+
+## Next
+
+- [Providers and profiles](/guides/integrations/providers-and-profiles/): user-managed keys and model lists.
+- [Models and cost](/guides/integrations/models-and-cost/): catalogs, cost per turn, budgets.
+- [Agent runtimes](/guides/integrations/agent-runtimes/): run a CLI agent (Claude Code, Codex, …) as the model.

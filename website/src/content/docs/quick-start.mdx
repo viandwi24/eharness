@@ -89,7 +89,8 @@ node agent.ts   # or: bun agent.ts
 A few things to know:
 
 - `model` is a gateway string, which reads `AI_GATEWAY_API_KEY`, or any AI SDK model such as
-  `anthropic('claude-sonnet-4-6')` from `@ai-sdk/anthropic`.
+  `anthropic('claude-sonnet-4-6')` from `@ai-sdk/anthropic`. For your own API key, a base URL, custom headers,
+  a provider registry or a model list, see [Models, keys and providers](/guides/agents/models/).
 - `contextWindow` drives compaction. Set it, or pass a `models` catalog. Without it the agent
   assumes 128k and warns once.
 - `tools` are plain AI SDK tools. The model can call `get_time` and the loop feeds the result back.
