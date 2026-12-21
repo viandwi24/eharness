@@ -582,7 +582,7 @@ export interface OpenAICompatibleProviderOptions {
     baseURL: string
     apiKey?: string
     headers?: Record<string, string>
-    /** Set only for OpenAI's own hosts: renames `max_tokens` to `max_completion_tokens`. */
+    /** Set only for OpenAI's own hosts: `max_completion_tokens` for `max_tokens`, no `reasoning_effort`. */
     transformRequestBody?: (body: Record<string, unknown>) => Record<string, unknown>
   }>
   /** Definition id (several presets can coexist: `ollama`, `lmstudio`). Default `openai-compatible`. */
@@ -696,8 +696,11 @@ function compatibleDefinition(
 }
 
 /**
- * OpenAI's own Chat Completions API (and Azure OpenAI) refuses `max_tokens` for newer models and
- * accepts `max_completion_tokens` for every model; other compatible servers keep `max_tokens`.
+ * OpenAI's own Chat Completions API (and Azure OpenAI) is stricter than other compatible servers:
+ * newer models refuse `max_tokens` (`max_completion_tokens` works for every model), models
+ * without reasoning refuse `reasoning_effort`, and newer reasoning models refuse it together with
+ * function tools. Nothing here knows which model is which, so `reasoning_effort` is dropped and
+ * the model runs at its default effort; `openAIProvider` (the Responses API) sets thinking levels.
  */
 function isOpenAIHost(baseURL: string): boolean {
   try {
@@ -709,9 +712,8 @@ function isOpenAIHost(baseURL: string): boolean {
 }
 
 function toCompletionTokens(body: Record<string, unknown>): Record<string, unknown> {
-  if (body.max_tokens === undefined) return body
-  const { max_tokens, ...rest } = body
-  return { ...rest, max_completion_tokens: max_tokens }
+  const { max_tokens, reasoning_effort: _dropped, ...rest } = body
+  return max_tokens === undefined ? rest : { ...rest, max_completion_tokens: max_tokens }
 }
 
 // ---------------------------------------------------------- Local servers

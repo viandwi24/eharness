@@ -804,7 +804,7 @@ describe('built-in definitions', () => {
     ).toBe(false)
   })
 
-  test('openai-compatible sends max_completion_tokens only to OpenAI hosts', async () => {
+  test('openai-compatible adapts the body only for OpenAI hosts', async () => {
     const seen: Array<{ baseURL: string; transform?: (b: Record<string, unknown>) => unknown }> = []
     const def = openAICompatibleProvider({
       createOpenAICompatible: (o) => {
@@ -836,9 +836,12 @@ describe('built-in definitions', () => {
     m.resolve('az:gpt-x')
     m.resolve('other:llama')
     const [oa, az, other] = seen
-    expect(oa?.transform?.({ model: 'm', max_tokens: 9 })).toEqual({
+    expect(
+      oa?.transform?.({ model: 'm', max_tokens: 9, reasoning_effort: 'high', tools: [] }),
+    ).toEqual({
       model: 'm',
       max_completion_tokens: 9,
+      tools: [],
     })
     expect(oa?.transform?.({ model: 'm' })).toEqual({ model: 'm' })
     expect(az?.transform).toBeDefined()
