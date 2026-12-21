@@ -62,7 +62,7 @@ export const SettingsSchema = z
     }),
     searchProfile: z.string().nullable().openapi({
       description:
-        'Provider profile of `searchModel` (an OpenRouter or AI Gateway profile); null = the workspace default profile, else the first that can search.',
+        'Provider profile of `searchModel` (an OpenRouter, AI Gateway, OpenAI or Anthropic profile); null = the workspace default profile, else the first that can search.',
     }),
     heartbeatModel: z.string().nullable().openapi({
       description:

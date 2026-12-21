@@ -23583,7 +23583,7 @@ export interface components {
             classifierProfile: string | null;
             /** @description Model of `web_search`. null = the built-in small model of the provider. The initial value is `TEAM_SEARCH_MODEL` when set. */
             searchModel: string | null;
-            /** @description Provider profile of `searchModel` (an OpenRouter or AI Gateway profile); null = the workspace default profile, else the first that can search. */
+            /** @description Provider profile of `searchModel` (an OpenRouter, AI Gateway, OpenAI or Anthropic profile); null = the workspace default profile, else the first that can search. */
             searchProfile: string | null;
             /** @description Model of every heartbeat beat. null = the model of the agent that beats (the Settings page says so; there is no hidden fallback). */
             heartbeatModel: string | null;

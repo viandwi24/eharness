@@ -17,16 +17,28 @@
  * `ModelConfig` the agent factory resolves models with (`provider.ts`).
  */
 import type { Database } from 'bun:sqlite'
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createOpenRouter } from '@openrouter/ai-sdk-provider'
-import { createGateway, generateText, type LanguageModel, stepCountIs, tool } from 'ai'
 import {
+  createGateway,
+  generateText,
+  type LanguageModel,
+  type LanguageModelMiddleware,
+  stepCountIs,
+  tool,
+  wrapLanguageModel,
+} from 'ai'
+import {
+  anthropicProvider,
   createProviderManager,
   gatewayProvider,
   llamaCppProvider,
   lmStudioProvider,
   ollamaProvider,
   openAICompatibleProvider,
+  openAIProvider,
   openRouterProvider,
   type ProfileStore,
   type ProviderManager,
@@ -46,7 +58,7 @@ import type {
 import { sqliteCatalogCache } from './catalog-cache.ts'
 import type { ChangeFeed } from './change-feed.ts'
 import { mapConfigError } from './config-errors.ts'
-import { SEARCH_MODEL } from './web-search.ts'
+import { isSearchProvider, SEARCH_MODEL } from './web-search.ts'
 
 type Env = Record<string, string | undefined>
 
@@ -54,6 +66,33 @@ type Env = Record<string, string | undefined>
 export const DEFAULT_MODEL: Record<string, string> = {
   openrouter: 'anthropic/claude-sonnet-5.5',
   gateway: 'anthropic/claude-sonnet-4.6',
+  openai: 'gpt-6-luna',
+  anthropic: 'claude-sonnet-5-5',
+}
+
+/**
+ * OpenAI keeps no conversation state on its side: each call sends the whole history, reasoning as
+ * encrypted content, instead of references to stored items (`store: true`, the API default). A
+ * changed key or project, or an item OpenAI no longer keeps, then never breaks a chat.
+ */
+const openAIStateless: LanguageModelMiddleware = {
+  specificationVersion: 'v4',
+  transformParams: async ({ params }) => ({
+    ...params,
+    providerOptions: {
+      ...params.providerOptions,
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        ...params.providerOptions?.openai,
+      },
+    },
+  }),
+}
+
+const createStatelessOpenAI = (options: Parameters<typeof createOpenAI>[0]) => {
+  const provider = createOpenAI(options)
+  return (id: string) => wrapLanguageModel({ model: provider(id), middleware: openAIStateless })
 }
 
 export interface ProviderServiceOptions {
@@ -186,6 +225,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     definitions: [
       openRouterProvider({ createOpenRouter }),
       gatewayProvider({ createGateway }),
+      // the official adapters: OpenAI's Responses API and Anthropic's Messages API (thinking,
+      // prompt caching and parameters exactly as each API expects them)
+      openAIProvider({ createOpenAI: createStatelessOpenAI }),
+      anthropicProvider({ createAnthropic }),
       ...LOCAL_DEFINITIONS.map((make) => make({ createOpenAICompatible })),
       openAICompatibleProvider({
         createOpenAICompatible,
@@ -357,7 +400,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     },
     searchModelOf(profileId) {
       const kind = views.find((p) => p.id === profileId && p.enabled)?.definitionId
-      return kind === 'openrouter' || kind === 'gateway' ? SEARCH_MODEL[kind] : undefined
+      return isSearchProvider(kind) ? SEARCH_MODEL[kind] : undefined
     },
     async describe() {
       await ready()

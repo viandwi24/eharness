@@ -189,7 +189,7 @@ export function modelsReport(input: ModelsReportInput): SettingsModelsView {
           source: 'built-in',
           note:
             builtInSearch === undefined
-              ? 'Needs an OpenRouter or AI Gateway profile: web search is off until one exists.'
+              ? 'Needs an OpenRouter, AI Gateway, OpenAI or Anthropic profile: web search is off until one exists.'
               : "The provider's small built-in search model (pick one to change it).",
         }
 

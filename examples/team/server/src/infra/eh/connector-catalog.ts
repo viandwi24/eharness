@@ -515,7 +515,7 @@ export function createConnectorDefinitions(options: CatalogOptions): AnyConnecto
         capabilities: {
           search: {
             description:
-              'Search the web. Needs an OpenRouter or AI Gateway provider (Settings > Providers); without one the tool answers that instead of searching.',
+              'Search the web. Needs an OpenRouter, AI Gateway, OpenAI or Anthropic provider (Settings > Providers); without one the tool answers that instead of searching.',
           },
           read: { description: 'Fetch and read web pages.' },
         },

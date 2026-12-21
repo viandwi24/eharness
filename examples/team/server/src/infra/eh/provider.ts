@@ -16,7 +16,13 @@ import { type ScriptedStepInput, scriptedModel } from 'eharness/testing'
 import { conflict } from '../../domain/errors.ts'
 import { normalizeSelection } from '../../domain/providers.ts'
 import type { ProviderService } from './providers.ts'
-import { createSearchFn, SEARCH_MODEL, type SearchFn } from './web-search.ts'
+import {
+  createSearchFn,
+  isSearchProvider,
+  SEARCH_MODEL,
+  type SearchFn,
+  type SearchProvider,
+} from './web-search.ts'
 
 export type ModelProviderName = 'providers' | 'scripted'
 
@@ -146,9 +152,9 @@ export function providerModelConfig(
     ...(options.observeSearch === undefined ? {} : { observe: options.observeSearch }),
     target: () => {
       const profiles = service.profiles()
-      const kindOf = (id: string): 'openrouter' | 'gateway' | undefined => {
+      const kindOf = (id: string): SearchProvider | undefined => {
         const d = profiles.find((p) => p.id === id && p.enabled)?.definitionId
-        return d === 'openrouter' || d === 'gateway' ? d : undefined
+        return isSearchProvider(d) ? d : undefined
       }
       const s = settings()
       let pick =
@@ -158,7 +164,7 @@ export function providerModelConfig(
             ? undefined
             : {
                 profileId: s.searchProfile,
-                modelId: SEARCH_MODEL[kindOf(s.searchProfile) as 'openrouter' | 'gateway'],
+                modelId: SEARCH_MODEL[kindOf(s.searchProfile) as SearchProvider],
               }
           : fromSetting(s.searchModel, s.searchProfile)
       let provider = pick === undefined ? undefined : kindOf(pick.profileId)
@@ -171,14 +177,14 @@ export function providerModelConfig(
             : profiles.find((p) => p.enabled && kindOf(p.id) !== undefined)?.id
         if (profileId === undefined) {
           throw new Error(
-            'web search needs an OpenRouter or AI Gateway profile (Settings > Providers)',
+            'web search needs an OpenRouter, AI Gateway, OpenAI or Anthropic profile (Settings > Providers)',
           )
         }
-        provider = kindOf(profileId) as 'openrouter' | 'gateway'
+        provider = kindOf(profileId) as SearchProvider
         pick = { profileId, modelId: SEARCH_MODEL[provider] }
       }
       return {
-        provider: provider as 'openrouter' | 'gateway',
+        provider: provider as SearchProvider,
         model: manager.resolve({ profile: pick.profileId, model: pick.modelId }),
       }
     },

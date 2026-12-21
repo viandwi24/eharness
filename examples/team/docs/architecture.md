@@ -46,8 +46,9 @@ ask -> subagents -> task index. MCP servers are the root `mcp` option. Static te
 `instructions`; the date and the roster go in a turn reminder.
 
 **Providers and profiles.** `infra/eh/providers.ts` wires the `eharness/providers` manager:
-OpenRouter, the AI Gateway, the local servers Ollama, LM Studio, vLLM and llama.cpp, and a custom
-OpenAI-compatible endpoint (base URL, headers, optional key) as definitions, environment variables
+OpenRouter, the AI Gateway, OpenAI and Anthropic (their official AI SDK adapters: OpenAI's Responses
+API and Anthropic's Messages API, so parameters, thinking and prompt caching follow each API), the
+local servers Ollama, LM Studio, vLLM and llama.cpp, and a custom OpenAI-compatible endpoint (base URL, headers, optional key) as definitions, environment variables
 as read-only `env` profiles, and
 profiles saved from the web in `config_profiles` with the whole settings object AES-GCM encrypted
 (`secret-box.ts`, key from `TEAM_SECRET_KEY`). An agent's model is `{ modelProfile, model }`; a plain
@@ -323,6 +324,6 @@ own turn state and never from client metadata. For that turn:
 - Opening a lead session reconciles parked waits, so a list of approvals can resume a parked lead
   (a model call): intended healing, but reads are not strictly free there.
 - The spawn cap counts live delegations; there is no per-day or per-turn limit besides the budget.
-- `web_search` needs an OpenRouter or AI Gateway profile (it uses the provider's own search); other providers have none.
+- `web_search` needs an OpenRouter, AI Gateway, OpenAI or Anthropic profile (it uses the provider's own search); other providers have none.
 - MCP: no stdio, no OAuth flow (static headers only), URLs are not checked against private
   networks (SSRF) because the single user is trusted: add an allow list before multi-user use.

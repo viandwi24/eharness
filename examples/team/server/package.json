@@ -13,7 +13,9 @@
     "openapi": "bun scripts/export-openapi.ts"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.126",
     "@ai-sdk/mcp": "^2.0.117",
+    "@ai-sdk/openai": "4.0.142",
     "@ai-sdk/openai-compatible": "3.0.80",
     "@eharness-examples/sandbox-server": "workspace:*",
     "@grammyjs/auto-retry": "2.0.2",

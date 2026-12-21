@@ -1,10 +1,13 @@
 /**
  * The provider's web search behind the `web_search` tool (as examples/coder): one `generateText`
  * call with a small fast model and the provider's own search, so no extra key or dependency is
- * needed. OpenRouter uses its `web` plugin; the AI Gateway uses the Perplexity search tool.
+ * needed. OpenRouter uses its `web` plugin; the AI Gateway uses the Perplexity search tool; OpenAI
+ * and Anthropic use their own server-side web search tool.
  * Scripted or keyless setups have no search: the factory then does not offer the tool at all.
  */
-import { gateway, generateText, type LanguageModel, stepCountIs } from 'ai'
+import { anthropic } from '@ai-sdk/anthropic'
+import { openai } from '@ai-sdk/openai'
+import { gateway, generateText, type LanguageModel, stepCountIs, type ToolSet } from 'ai'
 import type { WebSearchOptions } from 'eharness/web'
 
 export type SearchFn = WebSearchOptions['search']
@@ -13,7 +16,16 @@ export type SearchFn = WebSearchOptions['search']
 export const SEARCH_MODEL = {
   openrouter: 'google/gemini-2.5-flash',
   gateway: 'anthropic/claude-haiku-4.5',
+  openai: 'gpt-5-mini',
+  anthropic: 'claude-haiku-5-5',
 } as const
+
+/** Provider kinds that can search (the `definitionId` of a profile). */
+export type SearchProvider = keyof typeof SEARCH_MODEL
+
+export function isSearchProvider(id: string | undefined): id is SearchProvider {
+  return id !== undefined && Object.hasOwn(SEARCH_MODEL, id)
+}
 
 /**
  * Output cap of one search call. Without one OpenRouter reserves the model's maximum (65k tokens
@@ -26,7 +38,7 @@ const PROMPT = (query: string): string =>
 
 /** What one search call runs on: the provider kind (its search mechanism) and the model. */
 export interface SearchTarget {
-  provider: 'openrouter' | 'gateway'
+  provider: SearchProvider
   model: LanguageModel
 }
 
@@ -50,6 +62,9 @@ export function createSearchFn(opts: CreateSearchOptions): SearchFn {
       maxOutputTokens: SEARCH_MAX_OUTPUT_TOKENS,
       ...(signal ? { abortSignal: signal } : {}),
     }
+    // provider tools are typed against each adapter's own `@ai-sdk/provider-utils` copy
+    const searchWith = (tools: Record<string, unknown>) =>
+      generateText({ ...common, tools: tools as ToolSet, stopWhen: stepCountIs(4) } as never)
     const result =
       provider === 'openrouter'
         ? await generateText({
@@ -67,20 +82,42 @@ export function createSearchFn(opts: CreateSearchOptions): SearchFn {
               },
             },
           } as never)
-        : await generateText({
-            ...common,
-            tools: {
-              web_search: gateway.tools.perplexitySearch({
-                maxResults: 5,
-                ...(allowedDomains?.length
-                  ? { search_domain_filter: allowedDomains }
-                  : blockedDomains?.length
-                    ? { search_domain_filter: blockedDomains.map((d) => `-${d}`) }
-                    : {}),
-              } as never),
-            },
-            stopWhen: stepCountIs(4),
-          } as never)
+        : provider === 'openai'
+          ? await searchWith({
+              web_search: openai.tools.webSearch({
+                searchContextSize: 'medium',
+                ...(allowedDomains?.length || blockedDomains?.length
+                  ? {
+                      filters: {
+                        ...(allowedDomains?.length ? { allowedDomains } : {}),
+                        ...(blockedDomains?.length ? { blockedDomains } : {}),
+                      },
+                    }
+                  : {}),
+              }),
+            })
+          : provider === 'anthropic'
+            ? await searchWith({
+                web_search: anthropic.tools.webSearch_20250305({
+                  maxUses: 5,
+                  // Anthropic takes one list or the other, never both
+                  ...(allowedDomains?.length
+                    ? { allowedDomains }
+                    : blockedDomains?.length
+                      ? { blockedDomains }
+                      : {}),
+                }),
+              })
+            : await searchWith({
+                web_search: gateway.tools.perplexitySearch({
+                  maxResults: 5,
+                  ...(allowedDomains?.length
+                    ? { search_domain_filter: allowedDomains }
+                    : blockedDomains?.length
+                      ? { search_domain_filter: blockedDomains.map((d) => `-${d}`) }
+                      : {}),
+                } as never),
+              })
     const sources = new Map<string, { url: string; title?: string }>()
     for (const s of result.sources ?? []) {
       const src = s as { sourceType?: string; url?: string; title?: string }

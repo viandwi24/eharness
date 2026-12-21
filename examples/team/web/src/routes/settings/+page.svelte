@@ -484,7 +484,7 @@
 											{#if !settings}<Skeleton class="h-9 w-full max-w-sm" />{:else}
 												<ModelPicker id="s-search" bind:profileId={searchProfile} bind:modelId={searchModel} defaultLabel="Built-in search model" fallback={null} showEffective={false} />
 											{/if}
-											<Field.Description>Answers the web_search tool with the provider's own search (OpenRouter or AI Gateway profiles). The built-in model is a small fast one.</Field.Description>
+											<Field.Description>Answers the web_search tool with the provider's own search (OpenRouter, AI Gateway, OpenAI or Anthropic profiles). The built-in model is a small fast one.</Field.Description>
 										</Field.Field>
 										<Field.Field>
 											<Field.Label for="s-heartbeat">Heartbeat model</Field.Label>

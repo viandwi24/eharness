@@ -250,11 +250,14 @@
 	const PROVIDER_BLURB: Record<string, string> = {
 		openrouter: 'One key for hundreds of models from many labs.',
 		gateway: 'Route through Vercel with one key and unified billing.',
+		openai: 'GPT models with your OpenAI API key, billed by OpenAI.',
+		anthropic: 'Claude models with your Anthropic API key, billed by Anthropic.',
 		ollama: 'Models on your own machine or GPU server. No key needed.',
 		lmstudio: 'Models loaded in LM Studio. No key needed.',
 		vllm: 'A vLLM server you run. No key needed.',
 		llamacpp: 'A llama.cpp server you run. No key needed.',
-		'openai-compatible': 'Any OpenAI-compatible API: your own base URL and headers.'
+		'openai-compatible':
+			'Any other OpenAI-compatible API: your own base URL and headers. For OpenAI itself pick OpenAI.'
 	};
 </script>
 
