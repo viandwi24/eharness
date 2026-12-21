@@ -95,6 +95,32 @@ const createStatelessOpenAI = (options: Parameters<typeof createOpenAI>[0]) => {
   return (id: string) => wrapLanguageModel({ model: provider(id), middleware: openAIStateless })
 }
 
+/** OpenAI's own API: a custom profile pointing at it gets the OpenAI adapter. */
+function isOpenAIHost(baseURL: string): boolean {
+  try {
+    return new URL(baseURL).hostname.toLowerCase() === 'api.openai.com'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A custom OpenAI-compatible profile whose base URL is OpenAI itself runs on the official OpenAI
+ * adapter (Responses API). OpenAI's Chat Completions refuses `reasoning_effort` on models without
+ * reasoning and refuses function tools on newer reasoning models unless reasoning is off, which a
+ * generic compatible client cannot tell apart; the OpenAI adapter knows each model.
+ */
+const compatibleOrOpenAI = (
+  options: Parameters<typeof createOpenAICompatible>[0],
+): ReturnType<typeof createOpenAICompatible> | ReturnType<typeof createStatelessOpenAI> =>
+  isOpenAIHost(options.baseURL)
+    ? createStatelessOpenAI({
+        baseURL: options.baseURL,
+        ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+        ...(options.headers === undefined ? {} : { headers: options.headers }),
+      })
+    : createOpenAICompatible(options)
+
 export interface ProviderServiceOptions {
   sqlite: Database
   /**
@@ -231,7 +257,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       anthropicProvider({ createAnthropic }),
       ...LOCAL_DEFINITIONS.map((make) => make({ createOpenAICompatible })),
       openAICompatibleProvider({
-        createOpenAICompatible,
+        createOpenAICompatible: compatibleOrOpenAI,
         label: 'Custom (OpenAI-compatible)',
         apiKeyOptional: true,
       }),

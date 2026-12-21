@@ -48,7 +48,9 @@ ask -> subagents -> task index. MCP servers are the root `mcp` option. Static te
 **Providers and profiles.** `infra/eh/providers.ts` wires the `eharness/providers` manager:
 OpenRouter, the AI Gateway, OpenAI and Anthropic (their official AI SDK adapters: OpenAI's Responses
 API and Anthropic's Messages API, so parameters, thinking and prompt caching follow each API), the
-local servers Ollama, LM Studio, vLLM and llama.cpp, and a custom OpenAI-compatible endpoint (base URL, headers, optional key) as definitions, environment variables
+local servers Ollama, LM Studio, vLLM and llama.cpp, and a custom OpenAI-compatible endpoint (one whose
+base URL is `api.openai.com` runs on the OpenAI adapter, since OpenAI's Chat Completions refuses tools
+with reasoning on newer models) (base URL, headers, optional key) as definitions, environment variables
 as read-only `env` profiles, and
 profiles saved from the web in `config_profiles` with the whole settings object AES-GCM encrypted
 (`secret-box.ts`, key from `TEAM_SECRET_KEY`). An agent's model is `{ modelProfile, model }`; a plain

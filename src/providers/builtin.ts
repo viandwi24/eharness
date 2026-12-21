@@ -697,10 +697,10 @@ function compatibleDefinition(
 
 /**
  * OpenAI's own Chat Completions API (and Azure OpenAI) is stricter than other compatible servers:
- * newer models refuse `max_tokens` (`max_completion_tokens` works for every model), models
- * without reasoning refuse `reasoning_effort`, and newer reasoning models refuse it together with
- * function tools. Nothing here knows which model is which, so `reasoning_effort` is dropped and
- * the model runs at its default effort; `openAIProvider` (the Responses API) sets thinking levels.
+ * newer models refuse `max_tokens` (`max_completion_tokens` works for every model) and models
+ * without reasoning refuse `reasoning_effort`, so it is dropped. Newer reasoning models still refuse
+ * function tools on Chat Completions unless reasoning is off; for OpenAI use `openAIProvider`
+ * (the Responses API), which knows each model.
  */
 function isOpenAIHost(baseURL: string): boolean {
   try {
