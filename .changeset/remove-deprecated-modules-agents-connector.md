@@ -1,5 +1,0 @@
----
-"eharness": minor
----
-
-**BREAKING:** remove the deprecated `eharness/group`, `eharness/openapi` and `eharness/guard` modules (ADR-0077; specs 15-17 are now stubs). Removed exports: `group`, `routeGroupMessage`, `openApiSource`, `guard`, `GUARD_ASK`, `GUARD_BREAKER`, `GUARD_DENIED`, `GUARD_UNAVAILABLE`, and the `W_GUARD_UNAVAILABLE` warning code. Also removed (no consumer left): `judgeCoordinator`, `JudgeCoordinator`, `JudgeCallRef`, `JudgeParticipant`, `JudgeTightenAnswer` and the combined auto + guard judge call. The shared judge engine (`createJudge`) stays and powers permissions auto mode. **BREAKING:** the built-in connector `team` is now `agents` (label "Agents"); connection and enablement ids change from `builtin:team` to `builtin:agents` (migrate stored ids; the `team` option of `builtinConnectors()` is unchanged). Library docs and comments no longer present the team example as the library's purpose, and the root's low-level helper exports are documented as "Low-level utilities".
