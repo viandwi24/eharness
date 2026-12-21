@@ -99,6 +99,7 @@ const { fileSystemConformance } = await load('eharness/testing')
 for (const c of fileSystemConformance(() => inMemoryFs())) await c.run()
 const fs = inMemoryFs({ seed: { '/notes.md': 'hello world\n' } })
 const fsAgent = core.defineHarnessAgent({
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
   model: scriptedModel([
     { toolCalls: [{ toolName: 'read_file', input: { path: '/notes.md' } }] },
     {
@@ -124,6 +125,7 @@ await fsAgent.close()
 const { memory, executeMemoryCommand } = await load('eharness/memory')
 const memFs = inMemoryFs({ seed: { '/memories/org/policy.md': 'Be kind.\n' } })
 const memAgent = core.defineHarnessAgent({
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
   model: scriptedModel([
     {
       toolCalls: [
@@ -201,6 +203,7 @@ const mcpModel = scriptedModel([
   { text: 'pong received' },
 ])
 const mcpAgent = core.defineHarnessAgent({
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
   model: mcpModel,
   contextWindow: 100_000,
   onWarning: (w) => mcpWarnings.push(w),
@@ -216,6 +219,7 @@ if (noMcp) {
   assert.ok(failed?.message.includes('install @ai-sdk/mcp'), 'expected W_TOOL_SOURCE_FAILED')
   // eager connect without @ai-sdk/mcp: the session open fails with EH_CONFIG_INVALID
   const eagerAgent = core.defineHarnessAgent({
+    storage: { messages: inMemoryMessages(), state: inMemoryState() },
     model: scriptedModel([]),
     contextWindow: 100_000,
     onWarning: () => {},
@@ -241,6 +245,7 @@ const approvalModel = scriptedModel([
   { text: 'Paid.' },
 ])
 const approvalAgent = core.defineHarnessAgent({
+  storage: { messages: inMemoryMessages(), state: inMemoryState() },
   model: approvalModel,
   contextWindow: 100_000,
   approval: { policy: { pay: 'user-approval' } },
