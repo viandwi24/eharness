@@ -56,7 +56,7 @@ describe('harness manager: sessions of a host login', () => {
     await manager.put(put({ id: 'own' }))
     await manager.run('host', { prompt: 'a', cwd: '/tmp/w' }).result
     await manager.run('own', { prompt: 'a', cwd: '/tmp/w' }).result
-    expect(driver.inputs[0]?.homeWritable).toEqual(['.claude/projects'])
+    expect(driver.inputs[0]?.homeWritable).toEqual(['.claude/projects', 'Library/Keychains'])
     expect(driver.inputs[1]?.homeWritable).toEqual([])
   })
 

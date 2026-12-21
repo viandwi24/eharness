@@ -6,7 +6,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, writeFileSync } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -271,6 +271,15 @@ function failedProcess(message: string): HarnessProcess {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
 
+/** Is the path a directory (a link to one counts: dotfiles are often linked)? */
+async function isDir(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** Absolute folders of `homeWritable` (relative to the home directory; anything else is dropped). */
 function homeDirs(relative: string[] | undefined): string[] {
   const home = homedir()
@@ -316,12 +325,17 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
   }
   let argv = [binaryPath, ...options.args]
   if (options.sandbox === 'os') {
-    // the session store of a host login (see `homeWritable`): made when missing, as the CLI would
+    // the session store of a host login (see `homeWritable`): made when missing, as the CLI would,
+    // but only inside a folder that exists (no `~/Library/Keychains` on Linux); a folder that is
+    // still missing is left out of the sandbox, which cannot bind a missing path
+    const homeWritable: string[] = []
     for (const dir of homeDirs(options.homeWritable)) {
       try {
+        if (!(await isDir(dirname(dir)))) continue
         await mkdir(dir, { recursive: true })
+        if (await isDir(dir)) homeWritable.push(dir)
       } catch {
-        // the CLI then runs without session storage, as before
+        // the CLI then runs without it, as before
       }
     }
     // a working sandbox, not only an installed tool: bubblewrap inside most containers cannot
@@ -334,7 +348,7 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
     }
     argv = wrapCommand(argv.map(shQuote).join(' '), {
       root: options.cwd,
-      allowWrite: [profileDir, ...homeDirs(options.homeWritable)],
+      allowWrite: [profileDir, ...homeWritable],
       network: true,
       kind: detected.kind,
       ...(detected.path === undefined ? {} : { toolPath: detected.path }),

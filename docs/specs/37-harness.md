@@ -496,9 +496,11 @@ binary (its first token, or the second after an interpreter such as `node`; neve
 wrapper is the recorded binary when it is an absolute path. `PATH` also holds the binary's dir and the dir of the
 running Node/Bun (for `#!/usr/bin/env node` shims). `sandbox: 'os'` reuses the wrapper of
 `eharness/shell` and fails the run when no OS sandbox exists; it may write the profile dir, the work
-folder and `homeWritable` (relative folders under the user's home, created when missing: for a host
-login, whose config dir is not redirected, the CLI's session store, e.g. `~/.claude/projects`;
-without it the CLI cannot save its session and every `--resume` fails with "No conversation found").
+folder and `homeWritable` (relative folders under the user's home, created when missing if their
+parent exists, else left out: for a host login, whose config dir is not redirected, the CLI's session
+store, e.g. `~/.claude/projects`, without which every `--resume` fails with "No conversation found";
+and for Claude Code `~/Library/Keychains`, where macOS keeps its login: a token refresh that cannot
+write there makes macOS show a "Keychain Not Found" dialog).
 Stdout is read line by line (JSONL; a line over 16 MB is dropped); stderr is kept (last 8 KB,
 redacted) for error messages. Config files are written without following symlinks: every path
 component below the profile dir is `lstat`-checked (a symlink fails the run), a file goes to a temp

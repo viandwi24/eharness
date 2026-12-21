@@ -493,8 +493,10 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       reservedFlags: CLAUDE_RESERVED,
       env: claudeCodeEnv,
       // the host's login keeps its sessions in ~/.claude/projects: without it a sandboxed run
-      // cannot be resumed ("No conversation found") and every follow-up starts over
-      homeWritable: (s) => (usesOwnDir(s) ? [] : ['.claude/projects']),
+      // cannot be resumed ("No conversation found") and every follow-up starts over. On macOS the
+      // login itself lives in the keychain: a token refresh that cannot write it makes macOS show
+      // a "Keychain Not Found" dialog (the folder is skipped where it does not exist)
+      homeWritable: (s) => (usesOwnDir(s) ? [] : ['.claude/projects', 'Library/Keychains']),
       validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s)
