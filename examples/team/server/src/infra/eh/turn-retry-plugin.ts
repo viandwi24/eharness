@@ -23,7 +23,11 @@ export function turnRetry(options: {
         },
         'turn.end': (
           ctx,
-          e: { turnId: string; stop: string; error?: { code: string; message: string } },
+          e: {
+            turnId: string
+            stop: string
+            error?: { code: string; message: string; retryable?: boolean }
+          },
         ): void => {
           try {
             options.retries()?.observe({

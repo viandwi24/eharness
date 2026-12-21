@@ -9,9 +9,10 @@
  */
 
 import { HarnessError } from '../index.ts'
+import { compileGlob } from './glob.ts'
 import { detectMediaType, looksBinary } from './media.ts'
 import { normalizePath } from './paths.ts'
-import { GREP_SCAN_CHARS, splitLines, statelessPattern } from './text.ts'
+import { grepContent, statelessPattern } from './text.ts'
 import type {
   BinaryFile,
   DeleteResult,
@@ -248,7 +249,7 @@ export function inMemoryFs(options: InMemoryFsOptions = {}): FileSystem {
       if (opts.ifVersion !== undefined && current.version !== opts.ifVersion) {
         return { ok: false, reason: 'conflict', currentVersion: current.version }
       }
-      if (files.has(to)) return { ok: false, reason: 'exists' }
+      if (files.has(to) && opts.overwrite !== true) return { ok: false, reason: 'exists' }
       files.delete(from)
       files.set(to, { ...current, updatedAt: Date.now() })
       const moved = history.get(from)
@@ -288,17 +289,16 @@ export function inMemoryFs(options: InMemoryFsOptions = {}): FileSystem {
       await ready
       const regex = statelessPattern(pattern)
       const maxHits = opts.maxHits ?? Number.POSITIVE_INFINITY
+      const perFile = opts.maxPerFile ?? Number.POSITIVE_INFINITY
+      const prefix = opts.prefix ?? '/'
+      const glob = opts.glob === undefined ? undefined : compileGlob(opts.glob)
       const hits: GrepHit[] = []
       if (maxHits <= 0) return hits
-      for (const [path, file] of listed(opts.prefix ?? '/')) {
+      for (const [path, file] of listed(prefix)) {
         if (file.bytes !== undefined) continue // binary files are never searched
-        const lines = splitLines(file.content)
-        for (let i = 0; i < lines.length; i++) {
-          const text = lines[i] as string
-          // only the head of a very long line is scanned (bounded regex work, spec 08 §3)
-          if (!regex.test(text.length > GREP_SCAN_CHARS ? text.slice(0, GREP_SCAN_CHARS) : text))
-            continue
-          hits.push({ path, line: i + 1, text })
+        if (glob?.ok === true && !glob.test(path.slice(prefix.length))) continue
+        for (const hit of grepContent(path, file.content, regex, perFile)) {
+          hits.push(hit)
           if (hits.length >= maxHits) return hits
         }
       }

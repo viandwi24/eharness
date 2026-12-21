@@ -23,7 +23,8 @@ export const UNKNOWN_MAX_ATTEMPTS = 2
 /** The failure of a turn as `TurnResult` reports it. */
 export interface TurnFailure {
   stop: string
-  error?: { code: string; message: string } | undefined
+  /** `retryable` is the library's structured hint; absent on summaries stored before it existed. */
+  error?: { code: string; message: string; retryable?: boolean | undefined } | undefined
 }
 
 const TRANSIENT_TEXT =
@@ -45,6 +46,10 @@ export function classifyFailure(f: TurnFailure): RetryKind | undefined {
   if (f.stop !== 'error' || f.error === undefined) return undefined
   const { code, message } = f.error
   if (PERMANENT_TEXT.test(message)) return undefined
+  // the library classified the real error (status, code): trust it over the message
+  if (f.error.retryable === true) return 'transient'
+  if (f.error.retryable === false) return code === 'EH_RUN_FAILED' ? 'unknown' : undefined
+  // fallback for stored summaries without the field: the message texts of `describeError`
   if (code === 'EH_PROVIDER') {
     if (/^Provider rejected the request/i.test(message)) return undefined
     if (/^(Provider unavailable|Rate limited):/i.test(message)) return 'transient'

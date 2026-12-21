@@ -3,7 +3,7 @@
  * inside one major version.
  */
 import type { SqlDriver } from './driver.ts'
-import { DEFAULT_PREFIX, tables } from './util.ts'
+import { DEFAULT_PREFIX, type TableNames, tables } from './util.ts'
 
 /** One migration: the version it brings the schema to and its DDL. */
 export interface SchemaMigration {
@@ -15,6 +15,8 @@ export interface SchemaMigration {
 export interface SchemaOptions {
   /** Table prefix (letters, digits and underscores). Default `eh_`. */
   prefix?: string
+  /** Per-table name overrides (spec 36 §2); the same map as `AdapterOptions.tableNames`. */
+  tableNames?: TableNames
 }
 
 /** Rejected by {@link migrate} when the database was written by a newer version of the package. */
@@ -37,8 +39,8 @@ export function isSqliteSchemaError(error: unknown): error is SqliteSchemaError 
   return error instanceof Error && (error as { code?: unknown }).code === 'EH_SQLITE_SCHEMA_NEWER'
 }
 
-const v1 = (prefix: string): string => {
-  const t = tables(prefix)
+const v1 = (prefix: string, names?: TableNames): string => {
+  const t = tables(prefix, names)
   return `
 CREATE TABLE IF NOT EXISTS ${t.messages} (
   session_id TEXT NOT NULL,
@@ -235,7 +237,7 @@ export const SCHEMA_VERSION = 1
 /** The migrations as ordered `{ version, sql }`, for apps that run their own migrations. */
 export function schemaSql(options: SchemaOptions = {}): SchemaMigration[] {
   const prefix = options.prefix ?? DEFAULT_PREFIX
-  return [{ version: 1, sql: v1(prefix).trim() }]
+  return [{ version: 1, sql: v1(prefix, options.tableNames).trim() }]
 }
 
 /**
@@ -245,7 +247,7 @@ export function schemaSql(options: SchemaOptions = {}): SchemaMigration[] {
  */
 export function migrate(driver: SqlDriver, options: SchemaOptions = {}): void {
   const prefix = options.prefix ?? DEFAULT_PREFIX
-  const versionTable = tables(prefix).schemaVersion
+  const versionTable = tables(prefix, options.tableNames).schemaVersion
   driver.transaction(() => {
     driver.exec(
       `CREATE TABLE IF NOT EXISTS ${versionTable} (version INTEGER NOT NULL PRIMARY KEY, applied_at INTEGER NOT NULL)`,
@@ -255,7 +257,10 @@ export function migrate(driver: SqlDriver, options: SchemaOptions = {}): void {
         0,
     )
     if (current > SCHEMA_VERSION) throw new SqliteSchemaError(current, SCHEMA_VERSION)
-    for (const step of schemaSql({ prefix })) {
+    for (const step of schemaSql({
+      prefix,
+      ...(options.tableNames === undefined ? {} : { tableNames: options.tableNames }),
+    })) {
       if (step.version <= current) continue
       driver.exec(step.sql)
       driver.run(`INSERT INTO ${versionTable} (version, applied_at) VALUES (?, ?)`, [

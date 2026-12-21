@@ -9,7 +9,7 @@ import type { SqlDriver } from './driver.ts'
 import { type AdapterOptions, clock, one, tables } from './util.ts'
 
 export function sqliteOutboxStore(driver: SqlDriver, options: AdapterOptions = {}): OutboxStore {
-  const t = tables(options.prefix).outbox
+  const t = tables(options.prefix, options.tableNames).outbox
   const now = clock(options)
 
   const read = (id: string): OutboxRecord | undefined => {

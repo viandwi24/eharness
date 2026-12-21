@@ -135,10 +135,11 @@ describe('diskFs', () => {
     await expect(fs.read('/big.txt')).rejects.toThrow(
       'too large file: /big.txt (text files up to 2 MB only)',
     )
-    expect((await fs.list()).map((m) => m.path)).toEqual(['/bin.dat', '/small.txt'])
+    expect((await fs.list()).map((m) => m.path)).toEqual(['/big.txt', '/bin.dat', '/small.txt'])
+    expect((await fs.stat?.('/big.txt'))?.large).toBe(true)
     expect((await fs.stat?.('/bin.dat'))?.binary).toBe(true)
     expect((await fs.stat?.('/small.txt'))?.binary).toBeUndefined()
-    expect(await fs.stat?.('/big.txt')).toBeNull()
+    expect((await fs.stat?.('/big.txt'))?.large).toBe(true)
   })
 
   test('maxFileBytes changes the limit and the message', async () => {
@@ -146,7 +147,7 @@ describe('diskFs', () => {
     await writeFile(join(root, 'a.txt'), 'a'.repeat(3000))
     const fs = diskFs({ root, maxFileBytes: 2048 })
     await expect(fs.read('/a.txt')).rejects.toThrow('text files up to 2 KB only')
-    expect(await fs.list()).toEqual([])
+    expect((await fs.list()).map((m) => [m.path, m.large])).toEqual([['/a.txt', true]])
   })
 
   test('read-only mode rejects write, delete and move', async () => {
@@ -245,6 +246,27 @@ describe('diskFs', () => {
     const js = await diskFs({ root, grep: 'js' }).grep?.(/needle/i)
     expect(withRg).toEqual(js)
     expect(withRg?.map((h) => h.path)).toEqual(['/multi.txt', '/multi.txt', '/src.ts'])
+  })
+})
+
+describe('diskFs grep: line endings and exclusions', () => {
+  test.skipIf(!rgOnPath())('rg matches foo$ on CRLF files like the JS path', async () => {
+    const root = await temp()
+    await writeFile(join(root, 'crlf.txt'), 'a foo\r\nfoo bar\r\n')
+    const withRg = await diskFs({ root }).grep?.(/foo$/)
+    const js = await diskFs({ root, grep: 'js' }).grep?.(/foo$/)
+    expect(withRg).toEqual(js)
+    expect(withRg?.map((h) => h.line)).toEqual([1])
+  })
+
+  test.skipIf(!rgOnPath())('a positive glob does not re-include node_modules', async () => {
+    const root = await temp()
+    await writeFile(join(root, 'src.ts'), 'needle src')
+    await mkdir(join(root, 'node_modules/pkg'), { recursive: true })
+    await writeFile(join(root, 'node_modules/pkg/i.ts'), 'needle dep\n')
+    const hits = await diskFs({ root }).grep?.(/needle/, { glob: '**/*.ts' })
+    expect(hits?.some((h) => h.path.includes('node_modules'))).toBe(false)
+    expect(hits?.some((h) => h.path === '/src.ts')).toBe(true)
   })
 })
 
@@ -349,5 +371,41 @@ exit ${exitCode}
     } finally {
       process.env.PATH = path
     }
+  })
+})
+
+describe('diskFs grep options: glob, maxPerFile, engine', () => {
+  afterEach(cleanup)
+
+  async function tree(): Promise<string> {
+    const root = await temp()
+    await mkdir(join(root, 'src/deep'), { recursive: true })
+    await mkdir(join(root, 'lib/src'), { recursive: true })
+    await writeFile(join(root, 'src/a.ts'), 'needle\nneedle\n')
+    await writeFile(join(root, 'src/deep/b.tsx'), 'needle\n')
+    await writeFile(join(root, 'lib/src/c.tsx'), 'needle\n')
+    return root
+  }
+
+  for (const grep of ['auto', 'js'] as const) {
+    test(`glob and maxPerFile agree (grep: ${grep})`, async () => {
+      const fs = diskFs({ root: await tree(), grep })
+      const paths = async (o: Parameters<NonNullable<typeof fs.grep>>[1]): Promise<string[]> =>
+        ((await fs.grep?.(/needle/, o)) ?? []).map((h) => `${h.path}:${h.line}`)
+      expect(await paths({ glob: '**/*.tsx' })).toEqual(['/lib/src/c.tsx:1', '/src/deep/b.tsx:1'])
+      expect(await paths({ prefix: '/src/', glob: '**/*.tsx' })).toEqual(['/src/deep/b.tsx:1'])
+      expect(await paths({ prefix: '/src/', glob: '*.ts' })).toEqual(['/src/a.ts:1', '/src/a.ts:2'])
+      expect(await paths({ prefix: '/src/', maxPerFile: 1 })).toEqual([
+        '/src/a.ts:1',
+        '/src/deep/b.tsx:1',
+      ])
+    })
+  }
+
+  test('grepEngine: linear with rg, backtracking for js; the js path refuses unsafe patterns', async () => {
+    const root = await tree()
+    expect(await diskFs({ root, grep: 'js' }).grepEngine?.()).toBe('backtracking')
+    expect(await diskFs({ root }).grepEngine?.()).toBe(rgOnPath() ? 'linear' : 'backtracking')
+    await expect(diskFs({ root, grep: 'js' }).grep?.(/(a+)+$/)).rejects.toThrow('invalid pattern')
   })
 })

@@ -39,9 +39,9 @@ Code, Codex, OpenCode, Pi, …) behind one surface. eharness is for building **y
 
 - A **library** (`eharness` on npm), ESM-only, runs on Node ≥ 22 and Bun.
 - A **skeleton**: core runtime + contracts + small reference plugins (`filesystem` with a memory
-  adapter, `todos`, `memory`, `guard`, `group`, `permissions`, `subagent`, `ask`, `web`) + Node-only
+  adapter, `todos`, `memory`, `permissions`, `subagent`, `ask`, `web`) + Node-only
   modules (`filesystem/node`: real disk, mounts, workspace, checkpoint store; `shell`: bash over a
-  local sandbox; `web/node`: a DNS resolver) + tool sources (MCP, OpenAPI) + memory storage adapters
+  local sandbox; `web/node`: a DNS resolver) + tool sources (MCP) + memory storage adapters
   (messages, state, inbox, budget ledger, stream log) + conformance test suites.
 - **Product building blocks**, optional and Draft: provider profiles and secrets (`providers`),
   connectors with setup flows and OAuth (`connectors`), a session activity feed and attention queue
@@ -112,7 +112,7 @@ separate subpaths (ADR-0036).
 | **Service** | A typed object a plugin provides to other plugins (e.g. `fs`), read as `ctx.services`. One provider per service name. |
 | **Runtime** | Your application's per-request values (user, tenant, request id), passed as `agent.session(id, { runtime })` or `send(…, { runtime })` and read as `ctx.runtime`. Never persisted, never trusted from the model. |
 | **State** | JSON stored with the session through the `StateAdapter` (`ctx.state`), including the core's own bookkeeping (`state.core`: pending, active turn, usage, grants). Plugins keep theirs under their name. |
-| **Judge** | The shared LLM engine (`createJudge`) behind the approval guard (role `tighten`: may only deny or ask) and the permissions auto mode (role `decide`: may approve). |
+| **Judge** | The shared LLM engine (`createJudge`) behind the permissions auto mode (role `decide`: may approve). |
 | **Adapter** | An implementation of a contract (`MessageAdapter`, `StateAdapter`, `FileSystem`, `SkillSource`). |
 | **Source / loader** | A dynamic provider of tools or skills, resolved at runtime. |
 | **Data part** | A typed custom `UIMessage` part (`data-<name>`), declared in a registry. |

@@ -8,7 +8,7 @@ automation): rate limiting, a reliable outbox and safe mentions.
 
 **Scope of this slice:** delivery (outbox + circuit breaker), rate (governor) and mentions.
 **Not in this slice:** the gateway (platform adapters, inbound routing, identities, native
-actions). It stays in the team app (`examples/team/server/src/infra/channels/`) and will be
+actions). It stays in the team example (`examples/team/server/src/infra/channels/`) and will be
 generalised later. Platform specifics (Telegram flood waits, per-chat windows) are options and
 errors the app maps onto this module, never code in it.
 

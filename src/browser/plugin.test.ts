@@ -98,6 +98,7 @@ const FS_TOOLS = new Set([
   'list_files',
   'read_file',
   'write_file',
+  'move_file',
   'edit_file',
   'delete_file',
   'grep',

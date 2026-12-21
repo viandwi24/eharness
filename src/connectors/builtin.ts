@@ -1,5 +1,5 @@
 /**
- * Built-in connectors: the shipped plugins (files, memory, planning, web, ask, team) as
+ * Built-in connectors: the shipped plugins (files, memory, planning, web, ask, agents) as
  * connector definitions with capabilities an app can relabel. The module imports no plugin
  * (dogfooding rule): the app passes the factories that need its wiring (file system, memory
  * paths, search backend, subagent catalog).
@@ -20,7 +20,7 @@ import type {
 } from './types.ts'
 
 /** Ids of the built-in connectors. */
-export type BuiltinId = 'files' | 'memory' | 'planning' | 'web' | 'ask' | 'team'
+export type BuiltinId = 'files' | 'memory' | 'planning' | 'web' | 'ask' | 'agents'
 
 /**
  * Tool names of the built-in connectors (the names the shipped plugins register). The module may
@@ -29,7 +29,7 @@ export type BuiltinId = 'files' | 'memory' | 'planning' | 'web' | 'ask' | 'team'
  */
 export const BUILTIN_TOOLS = {
   filesRead: ['read_file', 'list_files', 'grep', 'glob'],
-  filesEdit: ['write_file', 'edit_file'],
+  filesEdit: ['write_file', 'edit_file', 'move_file'],
   filesDelete: ['delete_file'],
   filesRun: ['run_python'],
   filesInstall: ['install_packages'],
@@ -460,7 +460,7 @@ export function builtinConnectors(options: BuiltinConnectorsOptions = {}): Conne
     const factory = options.team.plugin
     out.push(
       defineConnector({
-        ...base('team', 'Team', 'Work with other agents.', 'workspace', 'users'),
+        ...base('agents', 'Agents', 'Work with other agents.', 'workspace', 'users'),
         scopes: ['workspace'],
         instances: 'single',
         capabilities: [
@@ -470,7 +470,7 @@ export function builtinConnectors(options: BuiltinConnectorsOptions = {}): Conne
             'Start other agents on a task and read their results.',
             'write',
             BUILTIN_TOOLS.teamDelegate,
-            L.team?.capabilities?.delegate,
+            L.agents?.capabilities?.delegate,
           ),
           cap(
             'message',
@@ -478,11 +478,11 @@ export function builtinConnectors(options: BuiltinConnectorsOptions = {}): Conne
             'Send messages to other agents.',
             'write',
             BUILTIN_TOOLS.teamMessage,
-            L.team?.capabilities?.message,
+            L.agents?.capabilities?.message,
           ),
         ],
-        // an agent works alone unless the workspace (or the agent) turns the team on
-        ...scoped('team', { workspace: { defaultEnabled: false } }),
+        // an agent works alone unless the workspace (or the agent) turns the agents connector on
+        ...scoped('agents', { workspace: { defaultEnabled: false } }),
         activate: (ctx) => factory(inputOf(ctx), ctx),
       }),
     )

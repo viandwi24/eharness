@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import { ask } from './ask/index.ts'
-import { group } from './group/index.ts'
 import { memory } from './memory/index.ts'
 import { todos } from './todos/index.ts'
 import { webFetch } from './web/index.ts'
@@ -27,12 +26,6 @@ describe('plugin numeric options are validated', () => {
     bad(() => ask({ maxQuestions: 0 }), 'ask')
     bad(() => ask({ maxQuestions: 5 }), 'ask')
     expect(() => ask({ maxQuestions: 2 })).not.toThrow()
-  })
-  test('group', () => {
-    bad(() => group({ botId: 'b', historyLimit: -1 }), 'group')
-    bad(() => group({ botId: 'b', maxBotTurns: { count: 1.5, windowMs: 1000 } }), 'group')
-    bad(() => group({ botId: 'b', maxBotTurns: { count: 1, windowMs: 0 } }), 'group')
-    expect(() => group({ botId: 'b', historyLimit: 0 })).not.toThrow()
   })
   test('webFetch', () => {
     bad(() => webFetch({ maxBytes: 0 }), 'webFetch')

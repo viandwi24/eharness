@@ -756,8 +756,34 @@ export interface MessageAdapter<M extends UIMessage = UIMessage> {
   save(sessionId: string, messages: M[]): Promise<void>
   /** Optional: id of the newest message, for multi-instance cache validation (§6). */
   lastId?(sessionId: string): Promise<string | null>
+  /**
+   * Optional: stored sessions, most recently updated first (ties: id descending), so apps need no
+   * session index of their own. `search` is a case-insensitive substring of the id or title;
+   * `idPrefix` restricts to a namespace (e.g. one owner or project). Paged by opaque `cursor`.
+   */
+  listSessions?(query?: {
+    limit?: number      // default 50, at most 200
+    cursor?: string     // previous `nextCursor`
+    search?: string
+    idPrefix?: string
+  }): Promise<{ sessions: StoredSessionSummary[]; nextCursor?: string }>
+}
+
+/** Derived from the messages; no separate session record exists. */
+interface StoredSessionSummary {
+  id: string
+  createdAt: number     // epoch ms the first message was stored
+  updatedAt: number     // epoch ms the newest message was first stored (upserts do not move it)
+  messageCount: number
+  title?: string        // first user message with text, whitespace collapsed, ≤ 80 chars
 }
 ```
+
+`listSessions` has no owner filter: the message table carries no principal. Apps that need
+per-owner lists encode the owner in the session id and pass `idPrefix`, or keep their own index.
+Core exports `sessionTitle(messages)` and `pageSessions(candidates, query, titleOf)` so adapters
+share the title and paging rules; `messageAdapterConformance` runs its `listSessions` case when the
+adapter has the method (`requireListSessions` makes it mandatory).
 
 Requirements (checked by `messageAdapterConformance()` in `eharness/testing`):
 
@@ -779,6 +805,11 @@ Stored history is **append-only from the core's point of view**: the core upsert
 owns (the running assistant message, patches of a pending message, recovery patches) but never
 deletes. Regenerate/edit hide messages with `eh.rewind` markers (spec 11 §5). Deleting data is the
 application's business (e.g. deleting a chat).
+
+Without `storage.messages` / `storage.state` (agent config or session option) a session falls back
+to private in-memory adapters, so data is lost on restart. The agent warns `W_DEFAULT_STORAGE` once,
+the first time the fallback is used (spec 10 §2); passing the memory adapters explicitly (tests,
+demos) does not warn.
 
 The library ships memory adapters only (`inMemoryMessages()`, `inMemoryState()`, `inMemoryInbox()`,
 `inMemoryStreamLog()`, `inMemoryBudgetLedger()` from `eharness/storage/memory`). Everything else is

@@ -3,14 +3,8 @@
  * `decide`, ADR-0060; spec 18 §12). It reads the restricted transcript (user messages and earlier
  * tool calls only), so text inside a tool output cannot talk it into an approval.
  */
-import type { LanguageModel, LanguageModelUsage } from 'ai'
-import {
-  createJudge,
-  type JudgeParticipant,
-  JudgeUnavailableError,
-  type ModelCallRecord,
-  observeModel,
-} from '../index.ts'
+import type { LanguageModel } from 'ai'
+import { createJudge, JudgeUnavailableError, type ModelCallRecord, observeModel } from '../index.ts'
 import { type AutoClassifier, type AutoVerdict, ClassifierUnavailableError } from './types.ts'
 
 /**
@@ -123,30 +117,6 @@ export function modelClassifier(options: ModelClassifierOptions): AutoClassifier
     ...(options.cache === undefined ? {} : { cache: options.cache }),
   })
   return async (action, ctx): Promise<AutoVerdict> => {
-    // an approval guard of this session on the same model and limits rides along: one model call
-    // answers both questions and hands the guard its half (spec 18 §12, ADR-0060)
-    const coordinator = ctx.coordinator
-    const ref =
-      ctx.toolCallId === undefined
-        ? undefined
-        : { toolCallId: ctx.toolCallId, toolName: action.toolName, input: action.input }
-    let partner: JudgeParticipant | undefined
-    if (coordinator !== undefined && ref !== undefined) {
-      const all = coordinator.participants()
-      const only = all.length === 1 ? all[0] : undefined
-      if (
-        only !== undefined &&
-        judge.combinable(only) &&
-        only.applies({
-          toolName: action.toolName,
-          ...(ctx.risk === undefined ? {} : { risk: ctx.risk }),
-        }) &&
-        !(await only.settled(ref))
-      ) {
-        partner = only
-      }
-    }
-    const usages: LanguageModelUsage[] = []
     try {
       const result = await judge.judge(
         {
@@ -158,18 +128,12 @@ export function modelClassifier(options: ModelClassifierOptions): AutoClassifier
         },
         {
           transcript: ctx.transcript,
-          ...(partner === undefined
-            ? {}
-            : { alongside: partner, onUsage: (usage: LanguageModelUsage) => usages.push(usage) }),
           ...(ctx.abortSignal === undefined ? {} : { abortSignal: ctx.abortSignal }),
           ...(onModelCall === undefined
             ? {}
             : { observeModel: (m: LanguageModel) => observeModel(m, onModelCall) }),
         },
       )
-      if (result.tighten !== undefined && coordinator !== undefined && ref !== undefined) {
-        await coordinator.put(ref, { ...result.tighten, ...sumUsage(usages) })
-      }
       if (result.truncated) {
         return {
           decision: 'ask',
@@ -180,11 +144,6 @@ export function modelClassifier(options: ModelClassifierOptions): AutoClassifier
       if (result.outcome === 'ask') return { decision: 'ask', reason: result.reason }
       return { decision: 'block', reason: result.reason }
     } catch (error) {
-      // the combined call failed: the guard's half failed with it (it fails closed on its own)
-      if (partner !== undefined && coordinator !== undefined && ref !== undefined) {
-        const message = error instanceof Error ? error.message : String(error)
-        await coordinator.put(ref, { error: message, ...sumUsage(usages) })
-      }
       // an unreadable verdict is the judge's answer (a block); anything else means it did not run
       if (error instanceof JudgeUnavailableError) {
         // plain-error: control flow, caught in this function and turned into a block verdict
@@ -194,10 +153,4 @@ export function modelClassifier(options: ModelClassifierOptions): AutoClassifier
       throw error
     }
   }
-}
-
-/** The usage of the (one) combined call, for the guard to charge to the turn. */
-function sumUsage(usages: readonly LanguageModelUsage[]): { usage?: LanguageModelUsage } {
-  const last = usages.at(-1)
-  return last === undefined ? {} : { usage: last }
 }

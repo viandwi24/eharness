@@ -7,6 +7,8 @@
  *
  * @see docs/specs/19-shell-plugin.md
  */
+import { realpath, stat } from 'node:fs/promises'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { type FlexibleSchema, tool } from 'ai'
 import { z } from 'zod/v4'
 import {
@@ -23,6 +25,7 @@ import {
   type SessionContribution,
   statelessPattern,
   type ToolRisk,
+  trimLinePattern,
   unsafePatternReason,
 } from '../index.ts'
 import { SANDBOX_DENIAL } from './os-sandbox.ts'
@@ -33,6 +36,8 @@ import {
   BACKGROUNDED_PREFIX,
   BASH_DESCRIPTION,
   BASH_OUTPUT_DESCRIPTION,
+  CWD_FRESH_NOTE,
+  CWD_PERSIST_NOTE,
   KILL_SHELL_DESCRIPTION,
   SANDBOX_HINT,
   SANDBOX_OFF_NOTE,
@@ -120,6 +125,13 @@ export interface ShellOptions {
    * session starts a turn the application does not drive (listen to `session.events()`).
    */
   onTaskEvent?: (event: ShellTaskEvent) => void | Promise<void>
+  /**
+   * Keep the working directory between calls of a session (a `cd` in one call carries to the
+   * next, as in an interactive shell). Needs a sandbox that exposes its `root` (`localSandbox` does); a
+   * directory that leaves the root resets to it. Default `true`; `false` = every call starts in
+   * the root (or the `workdir` input).
+   */
+  persistCwd?: boolean
   /** Name of the command tool. Default `'bash'`. */
   toolName?: string
   /** `metadata.risk` of the command tool. Default `'external'`. */
@@ -127,6 +139,67 @@ export interface ShellOptions {
 }
 
 const HEAD_CHARS = 10_000
+
+/** POSIX single-quote `text` for the shell. */
+function shq(text: string): string {
+  return `'${text.replace(/'/g, `'\\''`)}'`
+}
+
+function inside(path: string, root: string): boolean {
+  const rel = relative(root, path)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/**
+ * Strips the working-directory marker line (`\n<marker><path>\n`, printed by the EXIT trap) from
+ * a text stream. A marker split across chunks is held back until it is complete; text that could
+ * still be the start of the marker is buffered, never shown.
+ */
+/** @internal exported for tests; not part of the public API. */
+export function markerFilter(
+  marker: string,
+  onCwd: (path: string) => void,
+): { push: (text: string) => string; flush: () => string } {
+  const full = `\n${marker}`
+  let pending = ''
+  const push = (text: string): string => {
+    let data = pending + text
+    pending = ''
+    let out = ''
+    for (;;) {
+      const at = data.indexOf(marker)
+      if (at < 0) break
+      const end = data.indexOf('\n', at + marker.length)
+      const lead = at > 0 && data[at - 1] === '\n' ? at - 1 : at
+      if (end < 0) {
+        // the path line is not complete yet
+        pending = data.slice(lead)
+        return out + data.slice(0, lead)
+      }
+      onCwd(data.slice(at + marker.length, end))
+      out += data.slice(0, lead)
+      data = data.slice(end + 1)
+    }
+    // a possible partial marker at the end
+    for (let k = Math.min(data.length, full.length - 1); k > 0; k--) {
+      const tail = data.slice(data.length - k)
+      // a bare newline is shown at once (it is the end of an ordinary line)
+      if (tail !== '\n' && full.startsWith(tail)) {
+        pending = tail
+        return out + data.slice(0, data.length - k)
+      }
+    }
+    return out + data
+  }
+  return {
+    push,
+    flush: (): string => {
+      const rest = pending
+      pending = ''
+      return rest
+    },
+  }
+}
 const MAX_MATCH_LINES = 40
 const MAX_MATCH_CHARS = 4000
 const TAIL_RESULT_CHARS = 4000
@@ -198,6 +271,7 @@ interface LineMatcher {
  */
 function compile(pattern: string | undefined): LineMatcher | undefined | { error: string } {
   if (pattern === undefined || pattern === '') return undefined
+  pattern = trimLinePattern(pattern)
   const unsafe = unsafePatternReason(pattern)
   if (unsafe !== undefined) return { error: `${unsafe}. ${GREP_PATTERN_RULE}` }
   try {
@@ -266,6 +340,7 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
   const maxTasks = bgOpts.maxTasks ?? 8
   const notify = bgOpts.notify ?? 'wake'
   const interval = bgOpts.monitorIntervalMs ?? 5000
+  const persistCwd = options.persistCwd !== false
 
   const baseShape = {
     command: z.string().min(1).describe('The shell command to run'),
@@ -273,6 +348,12 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
       .string()
       .optional()
       .describe('5-10 word summary of what the command does, shown to the user'),
+    workdir: z
+      .string()
+      .optional()
+      .describe(
+        'Directory to run in, relative to the project root (must stay inside it). Default: the directory of the previous call',
+      ),
     timeoutMs: z
       .number()
       .int()
@@ -299,6 +380,7 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
       String(Math.round(defaultTimeout / 1000)),
     ).replace('{maxTimeoutSeconds}', String(Math.round(maxTimeout / 1000))) +
     (background ? BACKGROUND_NOTE : '')
+  const descriptionPersist = persistCwd ? CWD_PERSIST_NOTE : CWD_FRESH_NOTE
 
   return definePlugin({
     name: 'shell',
@@ -326,6 +408,81 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
                 : SANDBOX_OFF_NOTE
             }`
       const registry = createTaskRegistry()
+      const rootDir = (sandbox as { root?: unknown }).root
+      const root = typeof rootDir === 'string' ? rootDir : undefined
+      let realRoot: string | undefined
+      /** Physical working directory carried between calls; undefined = the root. */
+      let cwd: string | undefined
+      const getRealRoot = async (): Promise<string | undefined> => {
+        if (root === undefined) return undefined
+        realRoot ??= await realpath(root).catch(() => root)
+        return realRoot
+      }
+      const track = persistCwd && root !== undefined
+      /** Set by `resolveDir` when the persisted directory vanished; shown once in the footer. */
+      let cwdNote: string | undefined
+
+      /** Directory (absolute, inside the root) a command starts in, or an error text. */
+      async function resolveDir(
+        workdir: string | undefined,
+      ): Promise<string | undefined | { error: string }> {
+        const base = await getRealRoot()
+        if (workdir === undefined || workdir.trim() === '') {
+          if (track && cwd !== undefined) {
+            const alive = await stat(cwd).then(
+              (s) => s.isDirectory(),
+              () => false,
+            )
+            if (!alive) {
+              cwd = undefined
+              cwdNote = 'the previous working directory no longer exists, started in the root'
+            }
+          }
+          return track ? cwd : undefined
+        }
+        if (base === undefined || root === undefined) {
+          if (isAbsolute(workdir) || workdir.split(/[\\/]/).includes('..')) {
+            return {
+              error: `ERROR: workdir "${workdir}" must be a relative path inside the project.`,
+            }
+          }
+          return workdir
+        }
+        const target = resolve(root, workdir)
+        if (!inside(target, resolve(root)) && !inside(target, base)) {
+          return {
+            error: `ERROR: workdir "${workdir}" is outside the project root. Use a path inside the project (relative to the root).`,
+          }
+        }
+        let real: string
+        try {
+          real = await realpath(target)
+        } catch {
+          return { error: `ERROR: workdir "${workdir}" does not exist.` }
+        }
+        if (!inside(real, base)) {
+          return { error: `ERROR: workdir "${workdir}" resolves outside the project root.` }
+        }
+        return real
+      }
+
+      /** Wrap `command` so it starts in `dir` and (with `marker`) reports its final directory. */
+      function wrapScript(
+        command: string,
+        dir: string | undefined,
+        marker: string | undefined,
+      ): string {
+        const parts: string[] = []
+        if (marker !== undefined)
+          parts.push(`trap 'printf "\\n%s%s\\n" ${marker} "$(pwd -P)"' EXIT`)
+        if (dir !== undefined) {
+          parts.push(
+            `cd -- ${shq(dir)} || { echo "ERROR: cannot change to the working directory" >&2; exit 1; }`,
+          )
+        }
+        parts.push(command)
+        return parts.join('\n')
+      }
       /** Fallback notices for the next step when the default `ctx.session.inject` fails. */
       const notices: string[] = []
 
@@ -364,6 +521,7 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
         command: string,
         label: string | undefined,
         notifyOn: string | undefined,
+        workdir: string | undefined,
       ): Promise<string> {
         const monitor = compile(notifyOn)
         if (monitor !== undefined && 'error' in monitor) {
@@ -373,9 +531,12 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
         if (registry.running() >= maxTasks) {
           return `ERROR: ${maxTasks} background tasks are already running. Stop one with ${KILL_SHELL_TOOL} first.`
         }
+        const dir = await resolveDir(workdir)
+        cwdNote = undefined
+        if (typeof dir === 'object') return dir.error
         let proc: Awaited<ReturnType<Sandbox['spawn']>>
         try {
-          proc = await sandbox.spawn({ command })
+          proc = await sandbox.spawn({ command: wrapScript(command, dir, undefined) })
         } catch (error) {
           return `ERROR: could not start the command: ${errorText(error)}`
         }
@@ -482,14 +643,37 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
         toolCallId: string,
         abortSignal: AbortSignal | undefined,
         label: string | undefined,
+        workdir: string | undefined,
       ): Promise<string> {
         const timeout = Math.min(requested ?? defaultTimeout, maxTimeout)
         const started = Date.now()
         const seconds = (): string => ((Date.now() - started) / 1000).toFixed(1)
 
+        cwdNote = undefined
+        const dir = await resolveDir(workdir)
+        if (typeof dir === 'object') return dir.error
+        const note = cwdNote as string | undefined
+        // a `workdir` call is one-off: its final directory is not carried to the next call
+        const persist = track && (workdir === undefined || workdir.trim() === '')
+        const marker = track ? `__EH_CWD_${crypto.randomUUID().replace(/-/g, '')}__` : undefined
+        let finalCwd: string | undefined
+        // one filter per stream: a marker can be split across chunks
+        const filters = new Map<string, ReturnType<typeof markerFilter>>()
+        const takeMarker = (text: string, stream: string): string => {
+          if (marker === undefined) return text
+          let f = filters.get(stream)
+          if (f === undefined) {
+            f = markerFilter(marker, (path) => {
+              finalCwd = path
+            })
+            filters.set(stream, f)
+          }
+          return f.push(text)
+        }
+        const flushMarker = (stream: string): string => filters.get(stream)?.flush() ?? ''
         let proc: Awaited<ReturnType<Sandbox['spawn']>>
         try {
-          proc = await sandbox.spawn({ command })
+          proc = await sandbox.spawn({ command: wrapScript(command, dir, marker) })
         } catch (error) {
           return `ERROR: could not start the command: ${errorText(error)}`
         }
@@ -540,7 +724,8 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
           name: 'stdout' | 'stderr',
         ): Promise<void> => {
           const dec = new TextDecoder()
-          const emit = (chunk: string): void => {
+          const emit = (raw: string, last = false): void => {
+            const chunk = takeMarker(raw, name) + (last ? flushMarker(name) : '')
             if (!chunk) return
             if (detachedId !== undefined) {
               registry.append(detachedId, chunk)
@@ -552,7 +737,7 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
           }
           try {
             for await (const bytes of stream) emit(dec.decode(bytes, { stream: true }))
-            emit(dec.decode())
+            emit(dec.decode(), true)
           } catch {
             // stream torn down by a kill
           }
@@ -600,15 +785,37 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
           body = body ? `${body}\n${SANDBOX_HINT}` : SANDBOX_HINT
         }
         let footer: string
-        if (timedOut) footer = `(timed out after ${Math.round(timeout / 1000)}s)`
-        else if (aborted) footer = `(aborted after ${seconds()}s)`
-        else footer = `Exit code ${exitCode} · ${seconds()}s`
+        if (timedOut) {
+          const hints: string[] = []
+          if (background) hints.push('run it with run_in_background: true')
+          if (timeout < maxTimeout) {
+            hints.push(`raise timeoutMs (now ${timeout}, max ${maxTimeout})`)
+          }
+          footer = `(timed out after ${Math.round(timeout / 1000)}s and was killed; the output above is partial${hints.length > 0 ? `. For a long command: ${hints.join(' or ')}` : ''})`
+        } else if (aborted) footer = `(aborted after ${seconds()}s)`
+        else {
+          footer = `Exit code ${exitCode} · ${seconds()}s`
+          if (persist && finalCwd !== undefined) {
+            const base = await getRealRoot()
+            if (base !== undefined && inside(finalCwd, base)) {
+              cwd = finalCwd === base ? undefined : finalCwd
+            } else {
+              cwd = undefined
+              footer += ' · cwd left the project root, reset to the root'
+            }
+          }
+        }
+        if (note !== undefined) footer += ` · ${note}`
+        if (persist && !timedOut && !aborted && cwd !== undefined && root !== undefined) {
+          const base = (await getRealRoot()) ?? root
+          footer += ` · cwd ${relative(base, cwd) || '.'}`
+        }
         return body ? `${body}\n${footer}` : footer
       }
 
       const tools: Record<string, unknown> = {
         [toolName]: tool({
-          description: toolDescription,
+          description: `${toolDescription}${descriptionPersist}`,
           inputSchema,
           metadata: { risk },
           execute: async (
@@ -618,12 +825,13 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
             const i = input as {
               command: string
               timeoutMs?: number
+              workdir?: string
               description?: string
               run_in_background?: boolean
               notify_on?: string
             }
             if (background && i.run_in_background === true) {
-              return await startBackground(i.command, i.description, i.notify_on)
+              return await startBackground(i.command, i.description, i.notify_on, i.workdir)
             }
             return await runForeground(
               i.command,
@@ -631,6 +839,7 @@ export function shell(options: ShellOptions): HarnessPlugin<'shell', ShellDataPa
               toolCallId,
               abortSignal,
               i.description,
+              i.workdir,
             )
           },
         } as never),

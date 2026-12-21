@@ -56,7 +56,10 @@ export function suiteGroups(env: SuiteEnv): SuiteGroup[] {
   return [
     {
       name: 'MessageAdapter',
-      cases: messageAdapterConformance(() => sqliteMessages(env.memory()), { requireLastId: true }),
+      cases: messageAdapterConformance(() => sqliteMessages(env.memory()), {
+        requireLastId: true,
+        requireListSessions: true,
+      }),
     },
     {
       name: 'StateAdapter',

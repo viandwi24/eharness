@@ -55,7 +55,7 @@ Use `sidebar: { order: n }` in frontmatter to position it. The same applies to `
 - `typedoc.tsconfig.json` extends the root `tsconfig.json` and skips `*.test.ts`. TypeDoc runs
   with `excludeInternal` and `excludePrivate`: tag a symbol `@internal` to hide it.
 - Documentation comes from the TSDoc comments in `src/`. To improve a page, fix the comment in the
-  source, not the generated file. Deprecated subpaths (`guard`, `openapi`, `group`) carry a
+  source, not the generated file. Deprecated subpaths, when there are any, carry a
   "Deprecated" badge from `src/routeData.ts`.
 - `src/routeData.ts` collapses every module except the current one in the sidebar. Without it each
   of the ~1400 API pages would inline the whole symbol tree (400 KB per page).

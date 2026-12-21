@@ -33,7 +33,7 @@ export function sqliteActivityStore(
   driver: SqlDriver,
   options: AdapterOptions = {},
 ): ActivityStore {
-  const names = tables(options.prefix)
+  const names = tables(options.prefix, options.tableNames)
   const t = names.activity
   const meta = names.activityMeta
   const now = clock(options)

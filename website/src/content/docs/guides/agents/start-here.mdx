@@ -67,9 +67,6 @@ Reach for these on purpose.
 | `eharness/code` ([module](/modules/code/)) | The model runs Python over the virtual file system. | experimental |
 | `eharness/browser`, `eharness/browser/node` ([module](/modules/browser/)) | The agent drives a real browser (snapshots, refs, screenshots, live view). The Node entry adds managed Chrome and Lightpanda runtimes. | experimental |
 | `eharness/harness`, `eharness/harness/node` ([module](/modules/harness/)) | Run external agent runtimes (CLI agents) as workers or as the model. | experimental |
-| `eharness/group` ([module](/modules/group/)) | Multi-party chat gating. Migration: [group chat](/guides/agents/group-chat/). | deprecated |
-| `eharness/guard` ([module](/modules/guard/)) | LLM approval judge. Use the `auto` mode of `eharness/permissions` instead: [guard](/guides/agents/guard/). | deprecated |
-| `eharness/openapi` ([module](/modules/openapi/)) | OpenAPI operations as tools. Use your own tools or MCP: [OpenAPI tools](/guides/integrations/openapi-tools/). | deprecated |
 
 Everything is runtime-neutral (Node 22 or newer, and Bun) by default. The Node-only entry points
 are `filesystem/node`, `shell`, `browser/node`, `harness/node` and `web/node`.

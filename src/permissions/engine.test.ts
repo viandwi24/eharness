@@ -1761,6 +1761,18 @@ describe('auto mode', () => {
     )
   })
 
+  test('move_file checks the source and the destination; the strictest wins', async () => {
+    const engine = make('default', { allow: ['Edit(src/**)'], deny: ['Edit(.config/**)'] })
+    const move = (path: string, to: string) => call('move_file', { path, to })
+    expect(status(engine.decide(move('/src/a.ts', '/src/b.ts')))).toBe('approved')
+    expect(status(engine.decide(move('/src/a.ts', '/.config/b.ts')))).toBe('denied')
+    expect(status(await engine.decideAsync(move('/src/a.ts', '/.config/b.ts')))).toBe('denied')
+    expect(status(engine.decide(move('/.config/a.ts', '/src/b.ts')))).toBe('denied')
+    // the destination is outside the allowed rule: asks
+    expect(status(engine.decide(move('/src/a.ts', '/lib/b.ts')))).toBe('user-approval')
+    expect(status(make('plan').decide(move('/src/a.ts', '/src/b.ts')))).not.toBe('approved')
+  })
+
   test('dontAsk still denies instead of classifying; a mode switch drops a stale verdict', async () => {
     const engine = make('auto', {}, { classifier: allowing })
     expect(status(await engine.decideAsync(bash('make a'), { mode: 'dontAsk' }))).toBe('denied')

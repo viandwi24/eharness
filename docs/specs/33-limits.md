@@ -4,7 +4,7 @@ Status: **Draft (0.8)**. Module: `src/limits/*`. Builds on spec 01 (plugins, hoo
 (`turn.beforeEnd`, wrap-up) and 12 §4.1 (budget ledger).
 
 Three small plugins that every long-running product ends up writing. The module imports core only
-through `src/index.ts`, has no dependency and no Node-only code. Generalised from the team app.
+through `src/index.ts`, has no dependency and no Node-only code. Generalised from an application-level implementation.
 
 ## 1. `stepBudget`
 

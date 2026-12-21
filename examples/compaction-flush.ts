@@ -18,7 +18,7 @@ import {
 import { filesystem } from 'eharness/filesystem'
 import { inMemoryFs } from 'eharness/filesystem/memory'
 import { memory } from 'eharness/memory'
-import { inMemoryMessages } from 'eharness/storage/memory'
+import { inMemoryMessages, inMemoryState } from 'eharness/storage/memory'
 import { z } from 'zod/v4'
 import { exampleModel } from './shared/model.ts'
 
@@ -73,7 +73,7 @@ const agent = defineHarnessAgent({
     { text: 'The launch is on May 12.' },
   ]),
   contextWindow: 100_000,
-  storage: { messages },
+  storage: { messages, state: inMemoryState() },
   compaction: { model: compactionModel, keepLast: 0, maxSummaryTokens: 300 },
   plugins: [
     filesystem({ fs, hiddenPrefixes: ['/memories'] }),

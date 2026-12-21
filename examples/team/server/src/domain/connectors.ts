@@ -184,7 +184,7 @@ export function enablementFromTools(
       : { enabled: 'off' }
   out[builtinId('ask')] = { enabled: has('ask_user') ? 'on' : 'off' }
   const delegates = lead && has('delegate')
-  out[builtinId('team')] = delegates
+  out[builtinId('agents')] = delegates
     ? {
         enabled: 'on',
         capabilities: { delegate: 'allow', message: mode(has('send_message')) },

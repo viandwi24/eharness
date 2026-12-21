@@ -22,7 +22,7 @@ Status: **Accepted** (v0).
 │ messages   HarnessUIMessage, metadata, ids (UUIDv7), projection, validation      │
 │ compaction token accounting, fixed summarize algorithm, guard, sanitize          │
 │ skills     Skill, SkillSource, load_skill / read_skill_file                      │
-│ judge      createJudge: the shared LLM judge engine (guard, permissions auto)    │
+│ judge      createJudge: the shared LLM judge engine (permissions auto)      │
 │ output     structured final answers (`send(…, { output })`)                      │
 │ internal   leaf helpers: glob, regex safety, private hosts, hook runner, observe │
 └──────────────┬─────────────────────────────────────────────────────────────────────┘
@@ -31,8 +31,8 @@ Status: **Accepted** (v0).
 │ filesystem (+ /memory, /node)   FileSystem contract, plugin, disk and mounts     │
 │ shell · permissions · subagent · ask · web (+ /node)     coding-agent blocks     │
 │ storage/memory   in-memory messages, state, inbox, budget ledger, stream log     │
-│ mcp · openapi    tool sources                                                    │
-│ todos · memory · guard · group       reference plugins                           │
+│ mcp              tool source                                                     │
+│ todos · memory                       reference plugins                           │
 │ providers · connectors               profiles, secrets, setup flows, OAuth       │
 │ activity · http · client (+ /react)  feed, attention queue, routes, browser side │
 │ scheduler · identity · channels · handoff · limits · clock   product modules    │
@@ -69,7 +69,7 @@ import core only through `src/index.ts` (the exceptions are listed in `scripts/c
 | `judge/` | `createJudge` and its restricted transcript renderer (ADR-0060) |
 | `output/` | structured final answers (tool mode and native mode) |
 | `internal/` | leaf helpers with no upward imports: `glob`, `path-segments`, `regex-safety`, `private-host`, `hook-run`, `observe`, `model`, `provider-errors`, `ai-types`, `util` (`errorText`, `isRecord`) |
-| `filesystem/`, `storage/`, `mcp/`, `todos/`, `memory/`, `guard/`, `group/`, `openapi/`, `ask/`, `permissions/`, `shell/`, `subagent/`, `web/`, `code/`, `providers/`, `connectors/`, `activity/`, `http/`, `client/`, `scheduler/`, `identity/`, `channels/`, `handoff/`, `limits/`, `clock/`, `codes/`, `browser/`, `testing/` | one folder per subpath module, see the table in section 2 |
+| `filesystem/`, `storage/`, `mcp/`, `todos/`, `memory/`, `ask/`, `permissions/`, `shell/`, `subagent/`, `web/`, `code/`, `providers/`, `connectors/`, `activity/`, `http/`, `client/`, `scheduler/`, `identity/`, `channels/`, `handoff/`, `limits/`, `clock/`, `codes/`, `browser/`, `testing/` | one folder per subpath module, see the table in section 2 |
 
 ### 1.2 Import rules and the core DAG
 
@@ -127,9 +127,6 @@ every entry are a committed snapshot, `scripts/exports.snapshot.json`, derived f
 | `eharness/mcp` | `src/mcp/index.ts` | `mcpServerSource()`, `remoteMcpSource()`, `listRemoteMcpTools()`, `bearerAuthProvider()`, `clearMcpPins()` (optional peer `@ai-sdk/mcp`) |
 | `eharness/todos` | `src/todos/index.ts` | `todos()` plugin, `latestTodos()`, `openTodos()`, `renderTodos()`, `TODO_TOOL` |
 | `eharness/memory` | `src/memory/index.ts` | `memory()` plugin, `executeMemoryCommand()`, `MEMORY_TOOLS`, `MEMORY_FLUSH_TOOLS` |
-| `eharness/guard` | `src/guard/index.ts` | `guard()` (a wrapper over the core `createJudge` engine, ADR-0060), `GUARD_*` denial texts (spec 15) |
-| `eharness/group` | `src/group/index.ts` | `group()`, `routeGroupMessage()` (spec 16) |
-| `eharness/openapi` | `src/openapi/index.ts` | `openApiSource()` (spec 17) |
 | `eharness/providers` | `src/providers/index.ts` | `createProviderManager()`, `defineProvider()`, `openRouterProvider()` / `gatewayProvider()` / `openAIProvider()` / `anthropicProvider()` / `openAICompatibleProvider()`, `formSpec()` / `ehMeta()`, `redactProfile()` / `redactSettings()`, `inMemoryProfileStore()`, `sealedProfileStore()`, `plaintextVault()` / `webCryptoVault()`, `fromEnv()`, `loadModelsDev()` / `loadOpenRouterModels()` (spec 23) |
 | `eharness/connectors` | `src/connectors/index.ts` | `createConnectorService()`, `defineConnector()`, `activateConnectors()`, `startFlow()` / `advanceFlow()` / `completeOAuth()`, `createCredentialManager()`, `builtinConnectors()`, `remoteMcpConnector()`, `inMemoryConnectionStore()` and the other in-memory stores (spec 24) |
 | `eharness/activity` | `src/activity/index.ts` | `activity()`, `inMemoryActivityStore()`, `handleActivityStream()`, `activityStream()`, `readActivityPage()`, `listAttention()`, `answerAttention()` (spec 25) |
@@ -287,7 +284,7 @@ process died mid-turn ──▶ next operation recovers: dangling calls answered
 | Gate tools behind approval | `approval.policy`, `approval.risk` + tool `metadata.risk`, `tool.approve` hook | 11 §3 |
 | Audit approvals / build an approval inbox | `approval.decided` hook, `TurnResult.pending`, `respond({ approvals: [{ actor }] })` | 11 §3.3 |
 | Measure phases and count failures (metrics, tracing) | `observe` callback | 10 §8, [observability](https://viandwi24.github.io/eharness/guides/production/observability/) |
-| Put a cheap LLM in front of risky calls | `guard()` (tighten-only) or permissions auto mode, both on `createJudge` | 15, 18, [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/) |
+| Put a cheap LLM in front of risky calls | permissions auto mode, on `createJudge` | 18, [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/) |
 | Know context windows and prices | `models` (record, function, `modelsDevCatalog`) | 12 |
 | Limit spending | `budget` (USD), `loop.maxTurnOutputTokens` | 12 §4, 05 §3.1 |
 | Validate / rewrite / block user input | `input.submit` hook | 01 §5 |

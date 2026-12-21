@@ -48,6 +48,7 @@ const FILE_TOOLS: readonly FileToolName[] = [
   'write_file',
   'edit_file',
   'delete_file',
+  'move_file',
   'grep',
   'glob',
 ]

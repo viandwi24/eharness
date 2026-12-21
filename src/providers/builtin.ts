@@ -4,7 +4,12 @@
  *
  * @see docs/specs/23-providers.md#6-built-in-definitions
  */
-import { type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from 'ai'
+import {
+  extractReasoningMiddleware,
+  type LanguageModel,
+  type LanguageModelMiddleware,
+  wrapLanguageModel,
+} from 'ai'
 import { z } from 'zod/v4'
 import { HarnessError } from '../index.ts'
 import { parseOpenRouterModels } from './catalog-loader.ts'
@@ -48,6 +53,55 @@ function instanceOf(provider: ReturnType<ProviderFactory<never>>): ProviderInsta
       (typeof provider === 'function' ? provider(id) : provider.languageModel(id)) as LanguageModel,
   }
 }
+
+/**
+ * OpenAI keeps no conversation state on its side: each call sends the whole history, reasoning as
+ * encrypted content, instead of references to stored items (`store: true`, the API default).
+ * Caller-given `providerOptions.openai` win.
+ */
+const openAIStateless: LanguageModelMiddleware = {
+  specificationVersion: 'v4',
+  transformParams: async ({ params }) => ({
+    ...params,
+    providerOptions: {
+      ...params.providerOptions,
+      openai: {
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        ...params.providerOptions?.openai,
+      },
+    },
+  }),
+}
+
+function wrapModels(
+  provider: ReturnType<ProviderFactory<never>>,
+  wrap: (model: LanguageModel) => LanguageModel,
+): ProviderInstance {
+  return {
+    languageModel: (id) =>
+      wrap(
+        (typeof provider === 'function'
+          ? provider(id)
+          : provider.languageModel(id)) as LanguageModel,
+      ),
+  }
+}
+
+const statelessOpenAI = (model: LanguageModel): LanguageModel =>
+  typeof model === 'string'
+    ? model
+    : (wrapLanguageModel({ model, middleware: openAIStateless } as never) as LanguageModel)
+
+const splitThinkTag =
+  (tagName: string) =>
+  (model: LanguageModel): LanguageModel =>
+    typeof model === 'string'
+      ? model
+      : (wrapLanguageModel({
+          model,
+          middleware: extractReasoningMiddleware({ tagName }),
+        } as never) as LanguageModel)
 
 const apiKeyField = (
   required: boolean,
@@ -592,6 +646,22 @@ export interface OpenAICompatibleProviderOptions {
   defaultBaseURL?: string
   /** The API key is optional (local servers). Default `false`: required. */
   apiKeyOptional?: boolean
+  /**
+   * `createOpenAI` of `@ai-sdk/openai`. When given and a profile's base URL host is exactly
+   * `api.openai.com`, the model is created through the OpenAI Responses adapter (stateless, as
+   * {@link openAIProvider}): OpenAI's Chat Completions refuses function tools on newer reasoning
+   * models. Other hosts keep the OpenAI-compatible client.
+   */
+  createOpenAI?: OpenAIProviderOptions['createOpenAI']
+  /**
+   * Tag name of reasoning written inline in the text (for example `'think'` for
+   * `<think>...</think>`, as DeepSeek R1 and QwQ style models do). The AI SDK's
+   * `extractReasoningMiddleware` moves tagged text into reasoning parts. Default `false` (off):
+   * a server that already sends reasoning separately is unaffected either way, but the middleware
+   * buffers streamed text around a possible tag, so it is opt-in. Not applied to profiles that
+   * `createOpenAI` serves (api.openai.com).
+   */
+  reasoningTag?: string | false
 }
 
 /** Any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio, a proxy, a hosted API). */
@@ -680,8 +750,22 @@ function compatibleDefinition(
     id,
     label: options.label ?? 'OpenAI-compatible',
     settings,
-    create: (s: S) =>
-      instanceOf(
+    create: (s: S) => {
+      const tag = options.reasoningTag
+      const split = tag === undefined || tag === false ? undefined : splitThinkTag(tag)
+      const finish = (model: LanguageModel): LanguageModel =>
+        split === undefined ? model : split(model)
+      if (options.createOpenAI !== undefined && isOpenAIApiHost(s.baseURL))
+        return wrapModels(
+          options.createOpenAI({
+            baseURL: s.baseURL,
+            ...(s.apiKey ? { apiKey: s.apiKey } : {}),
+            ...(s.headers ? { headers: s.headers } : {}),
+          }),
+          // OpenAI's own API sends reasoning separately: no inline tag split
+          statelessOpenAI,
+        )
+      return wrapModels(
         options.createOpenAICompatible({
           name: id,
           baseURL: s.baseURL,
@@ -689,7 +773,9 @@ function compatibleDefinition(
           ...(s.headers ? { headers: s.headers } : {}),
           ...(isOpenAIHost(s.baseURL) ? { transformRequestBody: toCompletionTokens } : {}),
         }),
-      ),
+        finish,
+      )
+    },
     listModels: list,
     test: (s: S, ctx) => listTest(list(s, ctx)),
   })
@@ -711,6 +797,15 @@ function isOpenAIHost(baseURL: string): boolean {
   }
 }
 
+/** OpenAI's own API (not Azure): the host the Responses adapter serves. */
+function isOpenAIApiHost(baseURL: string): boolean {
+  try {
+    return new URL(baseURL).hostname.toLowerCase() === 'api.openai.com'
+  } catch {
+    return false
+  }
+}
+
 function toCompletionTokens(body: Record<string, unknown>): Record<string, unknown> {
   const { max_tokens, reasoning_effort: _dropped, ...rest } = body
   return max_tokens === undefined ? rest : { ...rest, max_completion_tokens: max_tokens }
@@ -727,6 +822,8 @@ export interface LocalProviderOptions {
   label?: string
   /** Pre-filled base URL. Default: the server's usual local address. */
   defaultBaseURL?: string
+  /** See {@link OpenAICompatibleProviderOptions.reasoningTag}. Default `false`. */
+  reasoningTag?: string | false
 }
 
 const localPreset = (
@@ -741,6 +838,7 @@ const localPreset = (
       label: options.label ?? preset.label,
       defaultBaseURL: options.defaultBaseURL ?? preset.baseURL,
       apiKeyOptional: true,
+      ...(options.reasoningTag === undefined ? {} : { reasoningTag: options.reasoningTag }),
     },
     describe,
   )
@@ -817,6 +915,13 @@ export interface OpenAIProviderOptions {
   }>
   id?: string
   label?: string
+  /**
+   * Keep no state on OpenAI's side (default `true`): every call sends `store: false` and
+   * `include: ['reasoning.encrypted_content']`, so multi-turn history never relies on
+   * server-stored items (no "Item not found" errors for apps that persist their own history).
+   * `providerOptions.openai` given by the caller win. `false` leaves the adapter's defaults.
+   */
+  stateless?: boolean
 }
 
 const NOT_CHAT =
@@ -853,7 +958,7 @@ export function openAIProvider(options: OpenAIProviderOptions): ProviderDefiniti
     },
     catalog: { modelsDevKey: 'openai' },
     create: (s) =>
-      instanceOf(
+      wrapModels(
         options.createOpenAI({
           apiKey: s.apiKey,
           ...(s.baseURL ? { baseURL: s.baseURL } : {}),
@@ -861,6 +966,7 @@ export function openAIProvider(options: OpenAIProviderOptions): ProviderDefiniti
           ...(s.project ? { project: s.project } : {}),
           ...(s.headers ? { headers: s.headers } : {}),
         }),
+        options.stateless === false ? (m) => m : statelessOpenAI,
       ),
     listModels: list,
     test: (s, ctx) => listTest(list(s, ctx)),

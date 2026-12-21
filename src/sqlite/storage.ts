@@ -26,12 +26,14 @@ import { sqlitePersonStore } from './people.ts'
 import { sqliteProfileStore, sqliteSealedProfileStore } from './profiles.ts'
 import { sqliteScheduleStore } from './schedules.ts'
 import { sqliteStreamLog } from './stream-log.ts'
-import { checkPrefix, DEFAULT_PREFIX } from './util.ts'
+import { checkPrefix, DEFAULT_PREFIX, type TableNames } from './util.ts'
 
 /** Options of {@link createSqliteStorage}. */
 export interface SqliteStorageOptions {
   /** Table prefix (letters, digits and underscores). Default `eh_`. */
   prefix?: string
+  /** Per-table name overrides for an existing schema (spec 36 §2). */
+  tableNames?: TableNames
   /** `SessionLock` lease: length in ms (default 30 000) and the instance owner string. */
   lease?: { ms?: number; owner?: string }
   /** Inbox de-duplication window after an ack in ms (default 24 hours). */
@@ -44,7 +46,7 @@ export interface SqliteStorageOptions {
   vault?: SecretVault
 }
 
-/** The storage bundle: the fields `createAgent` takes plus the other stores. */
+/** The storage bundle: the `storage` fields `defineHarnessAgent` takes plus the other stores. */
 export interface SqliteStorage {
   messages: MessageAdapter
   state: StateAdapter
@@ -70,8 +72,9 @@ export interface SqliteStorage {
  * const driver = bunSqlite(new Database('app.db'), { owned: true })
  * migrate(driver)
  * const storage = createSqliteStorage(driver)
- * const agent = createAgent({ ..., messages: storage.messages, state: storage.state,
- *   lock: storage.lock, inbox: storage.inbox, streams: storage.streams })
+ * const agent = defineHarnessAgent({ ..., storage: { messages: storage.messages,
+ *   state: storage.state, inbox: storage.inbox, streams: storage.streams } })
+ * const session = agent.session(id, { lock: storage.lock })
  * ```
  */
 export function createSqliteStorage(
@@ -79,7 +82,11 @@ export function createSqliteStorage(
   options: SqliteStorageOptions = {},
 ): SqliteStorage {
   const prefix = checkPrefix(options.prefix ?? DEFAULT_PREFIX)
-  const base = { prefix, ...(options.now === undefined ? {} : { now: options.now }) }
+  const base = {
+    prefix,
+    ...(options.tableNames === undefined ? {} : { tableNames: options.tableNames }),
+    ...(options.now === undefined ? {} : { now: options.now }),
+  }
   const poll = options.pollMs === undefined ? {} : { pollMs: options.pollMs }
   return {
     messages: sqliteMessages(driver, base),

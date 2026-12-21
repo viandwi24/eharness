@@ -60,12 +60,28 @@ export function createAgentSessions(internals: AgentInternals): AgentSessions {
   /** Closes of handles that were replaced in `sessions` while closing (awaited by `close()`). */
   const closing = new Set<Promise<void>>()
 
+  let warnedDefaultStorage = false
   const storageFor = (options: SessionOptions) => {
     defaults ??= { messages: defaultMemoryMessages(), state: defaultMemoryState() }
+    const messages = options.storage?.messages ?? internals.config.storage?.messages
+    const state = options.storage?.state ?? internals.config.storage?.state
+    if ((messages === undefined || state === undefined) && !warnedDefaultStorage) {
+      warnedDefaultStorage = true
+      internals.emitWarning({
+        code: 'W_DEFAULT_STORAGE',
+        message:
+          'No `storage` configured: sessions use in-memory adapters and are lost on restart. ' +
+          'Pass `storage` (config or session option) for anything that must persist; memory is ' +
+          'fine for tests and demos (pass the memory adapters explicitly to silence this).',
+        details: {
+          messages: messages === undefined ? 'memory' : 'configured',
+          state: state === undefined ? 'memory' : 'configured',
+        },
+      })
+    }
     return {
-      messages:
-        options.storage?.messages ?? internals.config.storage?.messages ?? defaults.messages,
-      state: options.storage?.state ?? internals.config.storage?.state ?? defaults.state,
+      messages: messages ?? defaults.messages,
+      state: state ?? defaults.state,
       inbox: options.storage?.inbox ?? internals.config.storage?.inbox,
       streams: options.storage?.streams ?? internals.config.storage?.streams,
     }

@@ -521,7 +521,7 @@ export function createConnectorDefinitions(options: CatalogOptions): AnyConnecto
         },
       },
       ask: { description: 'Ask you a question when something is unclear, and wait.' },
-      team: {
+      agents: {
         name: 'Team',
         description: 'Delegate work to the other agents and message them (lead only).',
       },

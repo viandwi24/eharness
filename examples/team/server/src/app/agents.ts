@@ -122,7 +122,7 @@ function pick(
 
 /** The Team connector (delegation) belongs to the lead. */
 function checkTeam(role: string, connectors: AgentDef['connectors']): void {
-  const team = connectors[builtinId('team')]
+  const team = connectors[builtinId('agents')]
   if (role !== 'lead' && team !== undefined && team.enabled === 'on') {
     throw invalid('delegate and send_message are only available to the lead agent')
   }

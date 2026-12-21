@@ -8,7 +8,7 @@ import { z } from 'zod/v4'
 import { defineHarnessAgent, definePlugin } from '../index.ts'
 import { type ScriptedStep, scriptedModel } from '../testing/index.ts'
 import { detectOsSandbox } from './os-sandbox.ts'
-import { capOutput, type ShellOptions, type ShellTaskEvent, shell } from './plugin.ts'
+import { capOutput, markerFilter, type ShellOptions, type ShellTaskEvent, shell } from './plugin.ts'
 import { type LocalSandbox, localSandbox, type Sandbox } from './sandbox-local.ts'
 
 const silent = { debug() {}, info() {}, warn() {}, error() {} }
@@ -89,6 +89,124 @@ async function exec(opts: ShellOptions, input: Record<string, unknown>): Promise
   return out ?? 'NO OUTPUT'
 }
 
+/** Run several bash calls in one session and return their results. */
+async function execMany(opts: ShellOptions, inputs: Record<string, unknown>[]): Promise<string[]> {
+  const { agent } = agentWith([...inputs.map((i) => call('bash', i)), { text: 'done' }], opts)
+  const session = agent.session('s')
+  await session.send('go').result
+  const out = await outputs(session, 'bash')
+  await session.close()
+  return out
+}
+
+describe('bash cwd and workdir', () => {
+  test('cd persists across calls and shows cwd; back at the root hides it', async () => {
+    const root = await temp()
+    const sandbox = localSandbox({ root })
+    const out = await execMany({ sandbox }, [
+      { command: 'mkdir -p a/b && cd a/b' },
+      { command: 'pwd' },
+      { command: 'cd ../..' },
+      { command: 'pwd' },
+    ])
+    expect(out[0]).toMatch(/Exit code 0 · \d+\.\ds · cwd a\/b$/)
+    expect(out[1]).toContain(`${root}/a/b\n`)
+    expect(out[2]).not.toContain('cwd')
+    expect(out[3]).toStartWith(`${root}\n`)
+    expect(out.join('')).not.toContain('__EH_CWD_')
+  })
+
+  test('persistCwd: false starts every call in the root', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }), persistCwd: false }, [
+      { command: 'mkdir -p a && cd a' },
+      { command: 'pwd' },
+    ])
+    expect(out[1]).toStartWith(`${root}\n`)
+  })
+
+  test('workdir sets the directory; outside the root is a readable error', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }) }, [
+      { command: 'mkdir sub' },
+      { command: 'pwd', workdir: 'sub' },
+      { command: 'pwd', workdir: '../x' },
+      { command: 'pwd', workdir: 'nope' },
+    ])
+    expect(out[1]).toContain(`${root}/sub\n`)
+    expect(out[2]).toMatch(/^ERROR: workdir .* outside the project root/)
+    expect(out[3]).toMatch(/^ERROR: workdir .* does not exist/)
+  })
+
+  test('leaving the root resets to it', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }) }, [
+      { command: 'cd /' },
+      { command: 'pwd' },
+    ])
+    expect(out[0]).toContain('cwd left the project root')
+    expect(out[1]).toStartWith(`${root}\n`)
+  })
+
+  test('workdir applies to one call only; a dir named ..cache is allowed', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }) }, [
+      { command: 'mkdir sub ..cache' },
+      { command: 'pwd; cd ..', workdir: 'sub' },
+      { command: 'pwd' },
+      { command: 'pwd', workdir: '..cache' },
+      { command: 'cd ..cache' },
+      { command: 'pwd' },
+    ])
+    expect(out[1]).toContain(`${root}/sub\n`)
+    expect(out[1]).not.toContain('cwd ')
+    expect(out[2]).toStartWith(`${root}\n`)
+    expect(out[3]).toStartWith(`${root}/..cache\n`)
+    expect(out[4]).toMatch(/cwd \.\.cache$/)
+    expect(out[5]).toStartWith(`${root}/..cache\n`)
+  })
+
+  test('a vanished cwd falls back to the root; a lost marker keeps the cwd', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }) }, [
+      { command: 'mkdir d; cd d' },
+      { command: 'exec true' },
+      { command: 'rmdir ../d; exec true' },
+      { command: 'echo ok' },
+      { command: 'pwd' },
+    ])
+    expect(out[1]).toMatch(/cwd d$/)
+    expect(out[3]).toContain('ok\n')
+    expect(out[3]).toContain('no longer exists')
+    expect(out[4]).toStartWith(`${root}\n`)
+  })
+
+  test('a marker split across chunks never reaches the output', () => {
+    const marker = '__EH_CWD_abc__'
+    const text = `out\n${marker}/x/y\n`
+    for (let cut = 1; cut < text.length; cut++) {
+      let cwd: string | undefined
+      const f = markerFilter(marker, (p) => {
+        cwd = p
+      })
+      const shown = f.push(text.slice(0, cut)) + f.push(text.slice(cut)) + f.flush()
+      expect({ cut, shown: shown.trimEnd(), cwd }).toEqual({ cut, shown: 'out', cwd: '/x/y' })
+    }
+    const f = markerFilter(marker, () => {})
+    expect(f.push('a\n__EH') + f.push('x') + f.flush()).toBe('a\n__EHx')
+  })
+
+  test('exit keeps the exit code and the cwd is still tracked', async () => {
+    const root = await temp()
+    const out = await execMany({ sandbox: localSandbox({ root }) }, [
+      { command: 'mkdir d; cd d; exit 3' },
+      { command: 'pwd' },
+    ])
+    expect(out[0]).toMatch(/^Exit code 3 · .* · cwd d$/)
+    expect(out[1]).toStartWith(`${root}/d\n`)
+  })
+})
+
 describe('bash tool', () => {
   test('success footer and output; only a footer without output', async () => {
     const sandbox = localSandbox({ root: await temp() })
@@ -109,7 +227,9 @@ describe('bash tool', () => {
     const out = await exec({ sandbox }, { command: 'echo start; sleep 30', timeoutMs: 300 })
     expect(Date.now() - started).toBeLessThan(5000)
     expect(out).toStartWith('start\n')
-    expect(out).toMatch(/\(timed out after \d+s\)$/)
+    expect(out).toMatch(
+      /\(timed out after \d+s and was killed; the output above is partial\. For a long command: raise timeoutMs/,
+    )
   })
 
   test('the model timeout is capped by maxTimeoutMs', async () => {
@@ -118,7 +238,7 @@ describe('bash tool', () => {
       { sandbox, maxTimeoutMs: 200, timeoutMs: 100 },
       { command: 'sleep 30', timeoutMs: 600_000 },
     )
-    expect(out).toMatch(/\(timed out after 0s\)$/)
+    expect(out).toMatch(/\(timed out after 0s and was killed; the output above is partial\)$/)
   })
 
   test('long output is capped to head and tail with a marker', async () => {
@@ -424,7 +544,7 @@ describe('background tasks', () => {
     await session.send('go').result
     const reads = await outputs(session, 'bash_output')
     expect(reads[0]).toContain('ERROR: filter is not a valid regular expression')
-    expect(reads[0]).toContain('quantified group')
+    expect(reads[0]).toContain('nested quantifiers')
     expect((await outputs(session, 'bash'))[1]).toContain('ERROR: notify_on')
     await session.close()
   })

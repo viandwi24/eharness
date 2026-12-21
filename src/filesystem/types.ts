@@ -28,6 +28,35 @@ export interface FileMeta {
   binary?: boolean
   /** IANA media type when the adapter knows it (e.g. an object store); the plugin detects it otherwise. */
   mediaType?: string
+  /**
+   * `true` for a text file over the adapter's whole-file text limit: it is listed and has a
+   * `size`, but {@link FileSystem.read} refuses it; read it by line range with
+   * {@link FileSystem.readRange} (`read_file` with `offset` / `limit`).
+   */
+  large?: boolean
+}
+
+/**
+ * A window of lines of a text file ({@link FileSystem.readRange}).
+ *
+ * @see docs/specs/08-filesystem-plugin.md#8-node-adapter
+ */
+export interface FileRange {
+  path: string
+  /** Version of the whole file (same rules as {@link FileMeta.version}). */
+  version: string
+  /** Size of the whole file in bytes. */
+  size: number
+  /** The lines `startLine`..`endLine`, joined with `\n` (a `\r` before a break is kept). */
+  content: string
+  /** 1-based number of the first line of `content`. */
+  startLine: number
+  /** 1-based number of the last line of `content` (`startLine - 1` when empty). */
+  endLine: number
+  /** Whether lines remain after `endLine`. */
+  hasMore: boolean
+  /** Number of lines of the whole file, when the read reached its end (`hasMore` is false). */
+  totalLines?: number
 }
 
 /**
@@ -113,6 +142,26 @@ export interface GrepHit {
 }
 
 /**
+ * Options of the optional `FileSystem.grep` fast path. Every field is optional and an adapter may
+ * ignore any of them except `prefix`: the `grep` tool filters and caps the hits again.
+ *
+ * @see docs/specs/08-filesystem-plugin.md#1-contract
+ */
+export interface GrepOptions {
+  /** Only files whose path starts with this prefix (a directory prefix ending in `/`). */
+  prefix?: string
+  /** At most this many hits in total. */
+  maxHits?: number
+  /** At most this many hits per file (the `files` output mode asks for 1). */
+  maxPerFile?: number
+  /**
+   * Only files matching this glob (the `glob` tool's syntax), relative to `prefix`. A pattern
+   * without a `/` has already been prefixed with `**` /, so it matches at any depth.
+   */
+  glob?: string
+}
+
+/**
  * The storage contract of the filesystem plugin. Implement it for any backend (JSON file,
  * Postgres, S3, a sandbox disk) and check it with `fileSystemConformance` from
  * `eharness/testing`.
@@ -152,7 +201,14 @@ export interface FileSystem {
    * Optional fast path; the plugin falls back to `list` + `read` when absent. Hits sorted by
    * path, then line; at most `maxHits`.
    */
-  grep?(pattern: RegExp, opts?: { prefix?: string; maxHits?: number }): Promise<GrepHit[]>
+  grep?(pattern: RegExp, opts?: GrepOptions): Promise<GrepHit[]>
+  /**
+   * Optional: which regular expression engine `grep` runs. `'linear'` (a linear-time engine such
+   * as ripgrep or RE2) makes the plugin skip its safe-subset check for model patterns;
+   * `'backtracking'` (the default when absent) keeps it. An adapter reporting `'linear'` must still
+   * guard its own fallback paths (see `unsafePatternReason`).
+   */
+  grepEngine?(): Promise<'linear' | 'backtracking'>
   /**
    * Optional fast path for the `glob` tool (since 0.5); the plugin falls back to `list` + its own
    * matcher when absent. `pattern` is relative to `prefix` (a directory prefix ending in `/`) and
@@ -163,17 +219,30 @@ export interface FileSystem {
   glob?(pattern: string, opts: { prefix: string; limit: number }): Promise<FileMeta[]>
   /**
    * Optional atomic rename of one file: `to` gets the content (and therefore the version) of
-   * `from`, and `from` is removed, in one step. Never overwrites `to`. `ifVersion` → only if the
+   * `from`, and `from` is removed, in one step. Never overwrites `to` unless `overwrite` is true (then `to` is
+   * replaced in the same step, never deleted first; an adapter that ignores `overwrite` answers
+   * `'exists'` and the tool refuses). `ifVersion` → only if the
    * version of `from` matches. Callers fall back to write + delete when absent (the memory plugin
    * does, spec 14 §6).
    */
-  move?(from: string, to: string, opts?: { ifVersion?: string }): Promise<MoveResult>
+  move?(
+    from: string,
+    to: string,
+    opts?: { ifVersion?: string; overwrite?: boolean },
+  ): Promise<MoveResult>
   /**
    * Optional (binary files, spec 08 §12): the raw bytes of a file, text or binary. `null` if
    * missing. `meta.version` follows the same rules as for text (`bytesVersion`; for valid UTF-8
    * text it equals `contentVersion` of the text). Without it the plugin handles text only.
    */
   readBytes?(path: string): Promise<BinaryFile | null>
+  /**
+   * Optional: read at most `limit` lines of a text file starting at line `offset` (1-based)
+   * without loading the rest, so files over the whole-file limit stay readable. `null` if
+   * missing; throws for a binary file. Without it `read_file` cannot show a {@link FileMeta.large}
+   * file.
+   */
+  readRange?(path: string, opts: { offset: number; limit: number }): Promise<FileRange | null>
   /**
    * Optional (binary files): write raw bytes with the same `ifVersion` rules and results as
    * {@link FileSystem.write}; the version is computed from the bytes. Bytes that are valid UTF-8
@@ -256,7 +325,14 @@ export interface ToolMediaStore {
 
 /** Names of the file tools. */
 export type FileToolName =
-  'list_files' | 'read_file' | 'write_file' | 'edit_file' | 'delete_file' | 'grep' | 'glob'
+  | 'list_files'
+  | 'read_file'
+  | 'write_file'
+  | 'edit_file'
+  | 'move_file'
+  | 'delete_file'
+  | 'grep'
+  | 'glob'
 
 /**
  * Payload of the `data-filesystem.change` part, written on every mutation (`id` = path).

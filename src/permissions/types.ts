@@ -1,6 +1,6 @@
 /** Public types of `eharness/permissions` (spec 18). */
 
-import type { GuardTranscriptEntry, JudgeCoordinator } from '../index.ts'
+import type { GuardTranscriptEntry } from '../index.ts'
 
 /**
  * How the engine decides when no rule does. `auto` hands the calls no rule or read-only check
@@ -95,13 +95,7 @@ export interface AutoClassifierContext {
    */
   transcript: readonly GuardTranscriptEntry[]
   abortSignal?: AbortSignal
-  /**
-   * Meeting point with an approval guard of the same session (`judgeCoordinator`, spec 15 §7):
-   * a classifier on the shared judge engine asks the guard's question in its own model call
-   * instead of letting the guard make a second one. Set by the permissions plugin.
-   */
-  coordinator?: JudgeCoordinator
-  /** Id of the tool call under review (needed to hand the guard its answer). */
+  /** Id of the tool call under review. */
   toolCallId?: string
   /** Risk of the tool under review, when known (`unknown` when none). */
   risk?: string
@@ -200,6 +194,13 @@ export interface ToolKindSpec {
    * (`'path'`, or `['path', 'prefix']`).
    */
   pathField?: string | readonly string[]
+  /**
+   * `write` (e.g. `move_file`: `['path', 'to']`): every input field that holds a path the tool
+   * writes. The call is decided once per path present (rules, roots, protected paths, plan mode)
+   * and the strictest decision wins: denied, then ask, then allowed. `pathField` stays the first
+   * one's field.
+   */
+  pathFields?: readonly string[]
   /** `read`: the path used when the input has none (`'/'` for `list_files`, `grep`, `glob`). */
   defaultPath?: string
   /** `shell`: input field holding the command. Default `command`. */

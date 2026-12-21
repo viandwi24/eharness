@@ -215,7 +215,7 @@ what one agent gets.
 
 It returns `{ plugins, mcpSources, rules: { allow, ask, deny, pinnedAsk, toolKinds }, instructions, toolNameMap, connections, warnings }`.
 
-- **Stable order.** Built-in connectors first in `DEFAULT_BUILTIN_ORDER` (`files`, `memory`, `planning`, `web`, `ask`, `team`), then connectors by id, then connections by id. The same order applies to `plugins`, `mcpSources` and `instructions`, so unchanged connectors keep the prompt-cache prefix.
+- **Stable order.** Built-in connectors first in `DEFAULT_BUILTIN_ORDER` (`files`, `memory`, `planning`, `web`, `ask`, `agents`), then connectors by id, then connections by id. The same order applies to `plugins`, `mcpSources` and `instructions`, so unchanged connectors keep the prompt-cache prefix.
 - **Several connections.** Each is activated with the tool prefix `<slug>_`. A connection that stores `slug` keeps it, so a rename never renames its tools. `instances: 'single'` keeps the first and warns `duplicate-instance`. `combine` merges them. `toolNameMap` maps each final tool name to `{ connectorId, connectionIds, capabilityId, tool }`.
 - **Rules.** `off` becomes deny. `ask` becomes ask, and is **pinned** (`alwaysAsk`) for write and destructive capabilities of non-built-in connectors, so bypass mode cannot skip it. `allow` becomes allow for non-built-in connectors only. See [`compileConnectorRules`](/api/eharness-connectors/functions/compileconnectorrules/) and [`mergeConnectorRules`](/api/eharness-connectors/functions/mergeconnectorrules/).
 - **Never throws for one bad connection.** Problems go to `warnings`: `unknown-definition`, `connection-unavailable`, `invalid-settings`, `duplicate-instance`, `activate-failed`, `mcp-factory-missing`. A connection is left out only when it is `needs-auth` or `disabled`. An `error` status stays active, so one failed health probe never removes an agent's tools.
@@ -333,7 +333,7 @@ definitions only for the factories you pass (the module imports no plugin).
 | `planning` | Plan with todos (`todo_write`). | `planning.plugin`. |
 | `web` | Search the web (`web_search`), Read web pages (`web_fetch`). | `web.search` and `web.read` factories. |
 | `ask` | Ask questions (`ask_user_question`). | `ask.plugin`. |
-| `team` | Delegate work (`agent`, `agent_output`, `agent_stop`), Message agents (`send_message`). Off by default. | `team.plugin`. |
+| `agents` | Delegate work (`agent`, `agent_output`, `agent_stop`), Message agents (`send_message`). Off by default. | `team.plugin` (the option keeps the name `team`). |
 
 `input` is `{ tools, modes, capabilities }`: what is on. `labels` relabels names, descriptions,
 icons and scope labels (translation, rebranding). Built-in capabilities default to `allow` with no

@@ -53,10 +53,10 @@ or what is stored. Read the table, then run your tests.
 
 ### Deprecations
 
-`eharness/group`, `eharness/guard` and `eharness/openapi` are deprecated (ADR-0062): every export has
-`@deprecated` with its replacement and they are removed at 1.0 unless a product adopts them. Nothing
-changes at runtime. Migration notes are in [start here](/guides/); stop importing them in new
-code.
+`eharness/group`, `eharness/guard` and `eharness/openapi` were deprecated here (ADR-0062) and have
+since been removed (ADR-0077). Nothing inside the library replaces them. For the approval judge, use
+the `auto` mode of `eharness/permissions` ([LLM judge](/guides/agents/llm-judge/)); for the other two,
+write a plugin or a tool source on the public API.
 
 ### New things worth adopting from 0.9
 

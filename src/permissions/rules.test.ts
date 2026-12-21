@@ -71,8 +71,18 @@ describe('parseRule', () => {
 describe('aliases', () => {
   test('alias expansion', () => {
     expect(toolsForRuleTool('Read')).toEqual(['read_file', 'list_files', 'grep', 'glob'])
-    expect(toolsForRuleTool('Edit')).toEqual(['edit_file', 'write_file', 'delete_file'])
-    expect(toolsForRuleTool('Write')).toEqual(['edit_file', 'write_file', 'delete_file'])
+    expect(toolsForRuleTool('Edit')).toEqual([
+      'edit_file',
+      'write_file',
+      'move_file',
+      'delete_file',
+    ])
+    expect(toolsForRuleTool('Write')).toEqual([
+      'edit_file',
+      'write_file',
+      'move_file',
+      'delete_file',
+    ])
     expect(toolsForRuleTool('Bash')).toEqual(['bash'])
     expect(toolsForRuleTool('Agent')).toEqual(['agent'])
     expect(toolsForRuleTool('mcp__a__b')).toEqual(['mcp__a__b'])

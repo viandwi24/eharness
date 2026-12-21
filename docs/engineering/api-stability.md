@@ -15,7 +15,7 @@ Everything a user can observe without reading our source:
    | `eharness/mcp` | Accepted (spec 09) | 0.1 | optional peer `@ai-sdk/mcp` |
    | `eharness/todos` | Draft | 0.3 | spec 13 |
    | `eharness/memory` | Draft | 0.4 | spec 14 |
-   | `eharness/guard`, `eharness/group`, `eharness/openapi` | Deprecated (ADR-0062) | 0.5 | specs 15-17; removed at 1.0 unless a product adopts them |
+   | ~~`eharness/guard`, `eharness/group`, `eharness/openapi`~~ | Removed in 0.15 (ADR-0077) | | specs 15-17 are stubs |
    | `eharness/permissions`, `eharness/subagent`, `eharness/ask`, `eharness/web` | Draft | 0.7 | specs 18, 20-22 |
    | `eharness/shell` | Draft | 0.7 | spec 19; Node-only (ADR-0036) |
    | `eharness/code` | Draft | 0.9 | spec 28; runtime-neutral |
@@ -29,6 +29,8 @@ Everything a user can observe without reading our source:
    | `eharness/activity` | Draft | 0.8 | spec 25 |
    | `eharness/http` | Draft | 0.8 | spec 26 |
    | `eharness/client`, `eharness/client/react` | Draft | 0.8 | spec 27; imports only `ai` at runtime |
+   | `eharness/harness`, `eharness/harness/node` | Draft | 0.13 | spec 37; `harness/node` is Node-only (ADR-0036) |
+   | `eharness/sqlite`, `eharness/sqlite/bun`, `eharness/sqlite/node` | Draft | 0.15 | spec 36, ADR-0071 |
    | `eharness/testing` | Accepted | 0.1 | conformance suites and mocks; new suites arrive with the module they test |
 2. **Persisted formats:** `metadata.eharness`, core data part types and payloads (`eh.*`),
    core message kinds and payloads, `SessionStateSnapshot`, plugin data parts of shipped plugins.

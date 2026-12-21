@@ -344,9 +344,7 @@ the step), `toolSources` with `timeoutMs` 30 s and `retryAfterMs` 5 s (a down MC
 timeout, then backs off instead of failing every turn), and `timeoutMs: 15_000` on every remote MCP
 source (`EH_MCP_TIMEOUT`). The Auto classifier gets `maxCallChars`, so an action longer than the
 judge reads in full asks a person instead of being judged on a cut-off input. The app uses
-permissions Auto mode only, not the approval guard, so there is no second judge to share a model
-with ([LLM judge](/guides/agents/llm-judge/#combining-both)); if you add `guard()`, give it the classifier's
-model instance and the same limits so one call answers both.
+permissions Auto mode as its only judge ([LLM judge](/guides/agents/llm-judge/)).
 
 **Observability.** `config.observe` is wired to [`observe.ts`](https://github.com/viandwi24/eharness/blob/main/examples/team/server/src/infra/eh/observe.ts):
 a cheap synchronous adapter that logs a span only when it is slow or failed (model calls and tool

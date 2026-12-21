@@ -31,7 +31,7 @@ export function setBudgetLimit(
   limitUsd: number | null,
   options: SqliteBudgetOptions = {},
 ): void {
-  const t = tables(options.prefix).budgetScope
+  const t = tables(options.prefix, options.tableNames).budgetScope
   const period = (options.period ?? utcMonthStart)(clock(options)())
   driver.run(
     `INSERT INTO ${t} (scope, period_start, limit_usd) VALUES (?, ?, ?)
@@ -44,7 +44,7 @@ export function sqliteBudgetLedger(
   driver: SqlDriver,
   options: SqliteBudgetOptions = {},
 ): BudgetLedger {
-  const names = tables(options.prefix)
+  const names = tables(options.prefix, options.tableNames)
   const scopeT = names.budgetScope
   const resT = names.budgetReservation
   const recT = names.budgetRecord

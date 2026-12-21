@@ -36,13 +36,15 @@ import { bunSqlite } from 'eharness/sqlite/bun' // or: nodeSqlite from 'eharness
 const driver = bunSqlite(new Database('app.db'), { owned: true }) // WAL, foreign_keys, busy_timeout
 migrate(driver) // creates what is missing, records the schema version
 const storage = createSqliteStorage(driver)
-// createAgent({ messages: storage.messages, state: storage.state, lock: storage.lock,
-//   inbox: storage.inbox, streams: storage.streams })
+// defineHarnessAgent({ storage: { messages: storage.messages, state: storage.state,
+//   inbox: storage.inbox, streams: storage.streams } }); agent.session(id, { lock: storage.lock })
 // also: storage.budget, .activity, .schedules, .outbox, .handoffs, .people, .profiles
 ```
 
 SQLite fits one machine: several processes on one local file are supported, a file on a network
-share is not. `prefix` (default `eh_`) names every table; `schemaSql({ prefix })` returns the DDL
+share is not. `prefix` (default `eh_`; empty, or a letter or `_` first, then letters, digits and `_`) names every
+table; `tableNames` renames single tables for apps with an existing schema (see §4);
+`schemaSql({ prefix })` returns the DDL
 for apps that run their own migrations; pass `vault` to `createSqliteStorage` for a
 `SealedProfileStore`; `inbox.subscribe` and `streams.subscribe` poll every `pollMs` (default 250).
 
@@ -79,7 +81,8 @@ type SqlParam = string | number | bigint | boolean | null | Uint8Array
 
 ```ts
 createSqliteStorage(driver: SqlDriver, options?: {
-  prefix?: string          // table prefix, default 'eh_' (letters, digits, underscore only)
+  prefix?: string          // table prefix, default 'eh_' (safe SQL identifier chars only)
+  tableNames?: Partial<Record<TableKey, string>>  // per-table override of `<prefix><name>` (§4)
   lease?: { ms?: number; owner?: string }   // SessionLock lease (§5), default 30 000 ms
   inbox?: { dedupeWindowMs?: number }       // default 86 400 000 (24 h)
   pollMs?: number          // cross-process wake-up polling, default 250
@@ -88,8 +91,8 @@ createSqliteStorage(driver: SqlDriver, options?: {
 }): SqliteStorage
 ```
 
-`SqliteStorage` has the fields `createAgent` takes (`messages`, `state`, `lock`, `inbox`,
-`streams`) and the other stores as their own fields:
+`SqliteStorage` has the `storage` fields `defineHarnessAgent` takes (`messages`, `state`,
+`inbox`, `streams`), the session `lock` and the other stores as their own fields:
 
 | Field | Port | Spec |
 |---|---|---|
@@ -130,6 +133,17 @@ current period on. The bundle never creates tables: call `migrate` first.
 - Index rules: messages by `(session_id, id)`, inbox by `(session_id, available_at)` and
   `(session_id, id)`, stream chunks by `(session_id, turn_id, seq)`, activity by `seq`. Any new
   table carries the prefix.
+- `tableNames` (on `createSqliteStorage`, each adapter, `migrate` and `schemaSql`) overrides the
+  full name of single tables, keyed `messages`, `state`, `locks`, `inbox`, `inboxKeys`,
+  `streamLog`, `streamChunks`, `budgetScope`, `budgetReservation`, `budgetRecord`, `activity`,
+  `activityMeta`, `schedules`, `outbox`, `handoffs`, `people`, `personAccounts`, `personCodes`,
+  `personEvents`, `profiles`, `schemaVersion`; the rest keep `<prefix><name>`. Every name must be a
+  safe SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`), otherwise a `TypeError`. The columns are fixed:
+  `tableNames` only helps when an existing table already has the package's columns or does not
+  exist yet. Pass the same map everywhere.
+- `messages` also answers the optional `MessageAdapter.listSessions` (spec 05 §4): one `GROUP BY
+  session_id` over the message table, `createdAt`/`updatedAt` from `created_at` (the time a
+  message was first stored), the title from the first user message with text.
 - Each migration is additive. A column or table is never dropped inside one major version.
 
 ## 5. Behavior that is fixed

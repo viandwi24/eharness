@@ -2,7 +2,7 @@
  * Path containment: a virtual path is joined to a real root, resolved through symlinks and
  * rejected when the real result is not inside the real root.
  */
-import { constants, open, realpath } from 'node:fs/promises'
+import { constants, type FileHandle, open, realpath } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 
 /** True when `real` is `root` or lies inside it (both must be real, absolute paths). */
@@ -42,6 +42,11 @@ export interface Guard {
    * symlink swapped in between `resolve` and the read cannot escape the root.
    */
   readContained(real: string): Promise<Uint8Array>
+  /**
+   * Open a path returned by `resolve` for reading with the same checks as {@link Guard.readContained};
+   * the caller closes the handle.
+   */
+  openContained(real: string): Promise<FileHandle>
   /** Throws `path outside the workspace` unless the real parent of `real` is inside the root. */
   assertParentInside(real: string): Promise<void>
 }
@@ -70,6 +75,19 @@ export function createGuard(root: string): Guard {
         return new Uint8Array(await handle.readFile())
       } finally {
         await handle.close()
+      }
+    },
+    async openContained(real: string): Promise<FileHandle> {
+      const base = await getRoot()
+      const handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      try {
+        const after = await realpath(real)
+        if (!isInside(base, after)) throw escapes(real)
+        if (!(await handle.stat()).isFile()) throw escapes(real)
+        return handle
+      } catch (error) {
+        await handle.close()
+        throw error
       }
     },
     async assertParentInside(real: string): Promise<void> {

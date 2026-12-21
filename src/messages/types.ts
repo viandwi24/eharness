@@ -547,6 +547,10 @@ export interface TurnResult<M = HarnessUIMessage, O = unknown> {
     code: HarnessErrorCode | HarnessNoticeCode
     message: string
     details?: Record<string, unknown>
+    /** Trying the turn again later can succeed (provider outage, 429, timeout, network, lock service down; spec 10 §3). Absent when not classified (older stored summaries, some loop-internal errors): treat as not retryable. */
+    retryable?: boolean
+    /** Wait asked by the provider (`Retry-After`) in ms, with `retryable: true`. */
+    retryAfterMs?: number
   }
   /**
    * The validated final answer of a turn started with `SendOptions.output` (0.4.0, spec 05 §3.3);

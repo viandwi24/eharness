@@ -55,8 +55,8 @@ Verified in P0 with TypeScript 7.0.2, tsdown 0.23.0 and attw 0.18.5: no pin need
 | Thing | Convention | Example |
 |---|---|---|
 | Definition helpers | `defineX` | `defineHarnessAgent`, `defineSkill`, `defineDataPart` |
-| Plugin factories | the plugin's runtime `name`, camelCased (the factory name and `plugin.name` never differ) | `filesystem()`, `ask()`, `guard()`, `permissions()`, `group()`, `subagent()` |
-| Tool / skill sources | `<thing>Source` | `mcpServerSource()`, `openApiSource()`, `remoteMcpSource()`, `fsSkillSource()` |
+| Plugin factories | the plugin's runtime `name`, camelCased (the factory name and `plugin.name` never differ) | `filesystem()`, `ask()`, `permissions()`, `subagent()` |
+| Tool / skill sources | `<thing>Source` | `mcpServerSource()`, `remoteMcpSource()`, `fsSkillSource()` |
 | Service / client factories | `create<Thing>` for things with live state or methods that are not plugins or adapters | `createHarnessHttp()`, `createHarnessClient()`, `createProviderManager()`, `createPermissionEngine()` |
 | Adapter factories | lower camel `<backend><Contract>`; the in-memory ones start with `inMemory` (`memory` alone means the memory plugin) | `inMemoryFs()`, `inMemoryMessages()`, `inMemoryState()`, `diskFs()` |
 | Factory arguments | every plugin, source, adapter and store factory takes ONE options object, named `options` (no positional arguments mixed with options); pure helpers may stay positional | `diskFs({ root })`, `openApiSource({ spec, name })`, `sealedProfileStore({ inner, vault })` |

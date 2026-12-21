@@ -835,4 +835,4 @@ cannot change what they test. `bun run dev`, `dev:server` and `start` read `exam
 
 To connect these agents to an existing company system (users, roles, permissions, an OpenAPI
 backend on Hono or Express) as bot users, without writing the business logic twice, see
-[docs/examples/integrate-team-to-your-system.md](../../docs/examples/integrate-team-to-your-system.md).
+[docs/integrate-team-to-your-system.md](docs/integrate-team-to-your-system.md).

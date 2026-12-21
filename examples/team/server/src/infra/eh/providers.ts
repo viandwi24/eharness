@@ -21,15 +21,7 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createOpenRouter } from '@openrouter/ai-sdk-provider'
-import {
-  createGateway,
-  generateText,
-  type LanguageModel,
-  type LanguageModelMiddleware,
-  stepCountIs,
-  tool,
-  wrapLanguageModel,
-} from 'ai'
+import { createGateway, generateText, type LanguageModel, stepCountIs, tool } from 'ai'
 import {
   anthropicProvider,
   createProviderManager,
@@ -69,57 +61,6 @@ export const DEFAULT_MODEL: Record<string, string> = {
   openai: 'gpt-6-luna',
   anthropic: 'claude-sonnet-5-5',
 }
-
-/**
- * OpenAI keeps no conversation state on its side: each call sends the whole history, reasoning as
- * encrypted content, instead of references to stored items (`store: true`, the API default). A
- * changed key or project, or an item OpenAI no longer keeps, then never breaks a chat.
- */
-const openAIStateless: LanguageModelMiddleware = {
-  specificationVersion: 'v4',
-  transformParams: async ({ params }) => ({
-    ...params,
-    providerOptions: {
-      ...params.providerOptions,
-      openai: {
-        store: false,
-        include: ['reasoning.encrypted_content'],
-        ...params.providerOptions?.openai,
-      },
-    },
-  }),
-}
-
-const createStatelessOpenAI = (options: Parameters<typeof createOpenAI>[0]) => {
-  const provider = createOpenAI(options)
-  return (id: string) => wrapLanguageModel({ model: provider(id), middleware: openAIStateless })
-}
-
-/** OpenAI's own API: a custom profile pointing at it gets the OpenAI adapter. */
-function isOpenAIHost(baseURL: string): boolean {
-  try {
-    return new URL(baseURL).hostname.toLowerCase() === 'api.openai.com'
-  } catch {
-    return false
-  }
-}
-
-/**
- * A custom OpenAI-compatible profile whose base URL is OpenAI itself runs on the official OpenAI
- * adapter (Responses API). OpenAI's Chat Completions refuses `reasoning_effort` on models without
- * reasoning and refuses function tools on newer reasoning models unless reasoning is off, which a
- * generic compatible client cannot tell apart; the OpenAI adapter knows each model.
- */
-const compatibleOrOpenAI = (
-  options: Parameters<typeof createOpenAICompatible>[0],
-): ReturnType<typeof createOpenAICompatible> | ReturnType<typeof createStatelessOpenAI> =>
-  isOpenAIHost(options.baseURL)
-    ? createStatelessOpenAI({
-        baseURL: options.baseURL,
-        ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
-        ...(options.headers === undefined ? {} : { headers: options.headers }),
-      })
-    : createOpenAICompatible(options)
 
 export interface ProviderServiceOptions {
   sqlite: Database
@@ -253,11 +194,15 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       gatewayProvider({ createGateway }),
       // the official adapters: OpenAI's Responses API and Anthropic's Messages API (thinking,
       // prompt caching and parameters exactly as each API expects them)
-      openAIProvider({ createOpenAI: createStatelessOpenAI }),
+      openAIProvider({ createOpenAI }),
       anthropicProvider({ createAnthropic }),
-      ...LOCAL_DEFINITIONS.map((make) => make({ createOpenAICompatible })),
+      ...LOCAL_DEFINITIONS.map((make) => make({ createOpenAICompatible, reasoningTag: 'think' })),
       openAICompatibleProvider({
-        createOpenAICompatible: compatibleOrOpenAI,
+        createOpenAICompatible,
+        // OpenAI's own host runs on the Responses adapter (Chat Completions refuses tools on
+        // newer reasoning models)
+        createOpenAI,
+        reasoningTag: 'think',
         label: 'Custom (OpenAI-compatible)',
         apiKeyOptional: true,
       }),

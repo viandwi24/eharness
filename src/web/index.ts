@@ -15,6 +15,13 @@ export {
   webFetch,
 } from './fetch.ts'
 export {
+  MODEL_SEARCH_MAX_OUTPUT_TOKENS,
+  type ModelSearchFilters,
+  type ModelSearchGenerate,
+  type ModelSearchOptions,
+  modelSearch,
+} from './model-search.ts'
+export {
   type SearchOptions,
   type SearchResult,
   WEB_SEARCH_TOOL,

@@ -89,7 +89,7 @@ export function sqlitePersonStore(
   driver: SqlDriver,
   options: SqlitePersonStoreOptions = {},
 ): PersonStore {
-  const names = tables(options.prefix)
+  const names = tables(options.prefix, options.tableNames)
   const ids = options.ids ?? { next: uuidv7 }
 
   const person = (id: string): PersonRow | undefined =>

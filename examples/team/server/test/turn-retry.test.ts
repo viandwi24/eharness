@@ -196,6 +196,24 @@ describe('classification and policy', () => {
       'unknown',
     )
   })
+  test('the structured retryable hint wins over the message', () => {
+    const f = (code: string, message: string, retryable: boolean) => ({
+      stop: 'error',
+      error: { code, message, retryable },
+    })
+    expect(classifyFailure(f('EH_RUN_FAILED', 'Unexpected error (see server logs)', true))).toBe(
+      'transient',
+    )
+    expect(
+      classifyFailure(f('EH_PROVIDER', 'Provider unavailable: HTTP 503', false)),
+    ).toBeUndefined()
+    expect(classifyFailure(f('EH_RUN_FAILED', 'Unexpected error (see server logs)', false))).toBe(
+      'unknown',
+    )
+    expect(
+      classifyFailure(f('EH_PROVIDER', 'Rate limited: insufficient quota', true)),
+    ).toBeUndefined()
+  })
   test('aborts, budget stops, auth, bad requests, content filters and overflow are never retried', () => {
     expect(classifyFailure({ stop: 'aborted' })).toBeUndefined()
     expect(classifyFailure({ stop: 'cost-cap' })).toBeUndefined()

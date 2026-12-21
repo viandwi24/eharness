@@ -21,7 +21,7 @@ const cursorOf = (r: Pick<HandoffRequest, 'createdAt' | 'id'>): string =>
   `${String(r.createdAt).padStart(16, '0')}|${r.id}`
 
 export function sqliteHandoffStore(driver: SqlDriver, options: AdapterOptions = {}): HandoffStore {
-  const t = tables(options.prefix).handoffs
+  const t = tables(options.prefix, options.tableNames).handoffs
   const now = clock(options)
 
   const read = (id: string): HandoffRequest | undefined => {

@@ -1,10 +1,11 @@
 /**
  * The shared LLM judge engine (ADR-0060): one model call with a structured verdict, one restricted
  * transcript renderer, truncation that fails closed, a verdict cache, a circuit breaker, retries and
- * timeouts. `guard()` (`eharness/guard`, role `tighten`) and `modelClassifier()`
- * (`eharness/permissions`, role `decide`) are thin wrappers over it.
+ * timeouts. `modelClassifier()` (`eharness/permissions`, role `decide`) is a thin wrapper over it.
+ * Role `tighten` (a judge that can only deny or ask, never approve) stays available to
+ * applications that build their own approval check on `createJudge`.
  *
- * @see docs/specs/15-guard-plugin.md
+ * @see docs/decisions/0060-shared-llm-judge-engine.md
  * @see docs/specs/18-permissions-plugin.md#12-auto-mode-draft
  */
 import {
@@ -63,30 +64,6 @@ export interface JudgeLimits {
   maxCallChars: number
 }
 
-/**
- * A `tighten` judge that can ride along on a `decide` call (see `judgeCoordinator`): what the
- * decide judge needs to ask both questions in one model call.
- */
-export interface JudgeParticipant {
-  /** The tighten judge's model: a combined call happens only when it is the decide judge's model. */
-  readonly model: LanguageModel
-  /** The tighten judge's rules. */
-  readonly instructions: string
-  /** The application policy the tighten judge enforces. */
-  readonly policy: string
-  /** The tighten judge's view limits (must equal the decide judge's, else two calls). */
-  readonly limits: JudgeLimits
-  /** False when the tighten side would not review this call at all (its fast path). */
-  applies(call: { toolName: string; risk?: string }): boolean
-  /** True when the tighten side already has its answer (cache hit, recorded answer): no need to ask. */
-  settled(call: { toolCallId: string; toolName: string; input: unknown }): Promise<boolean>
-}
-
-/** The tighten half of a combined call: an answer, or why the combined call failed. */
-export type JudgeTightenAnswer =
-  | { verdict: JudgeVerdict; reason: string; usage?: LanguageModelUsage }
-  | { error: string; usage?: LanguageModelUsage }
-
 /** Per-call context. */
 export interface JudgeContext {
   /** The restricted transcript (user messages and earlier tool calls), oldest first. */
@@ -98,17 +75,6 @@ export interface JudgeContext {
   observeModel?: (model: LanguageModel) => LanguageModel
   /** Receives the usage of every judge call (also of a failed one, when known). */
   onUsage?: (usage: LanguageModelUsage) => void
-  /**
-   * Role `decide` only: ask the tighten judge's question in the same model call. Ignored (an
-   * ordinary one-question call) unless {@link Judge.combinable} says the two can share a call.
-   * The answer comes back as {@link JudgeResult.tighten}; the decide answer is unchanged.
-   */
-  alongside?: JudgeParticipant
-  /**
-   * Role `tighten` only: the verdict a combined call already produced. The engine skips the model
-   * and treats it as the model's answer (cache, breaker and outcome work as usual).
-   */
-  precomputed?: { verdict: JudgeVerdict; reason: string }
 }
 
 /** Options of {@link createJudge}. */
@@ -175,8 +141,6 @@ export interface JudgeResult {
   denials: number
   /** The review window, for texts (`maxCallChars`). */
   maxCallChars: number
-  /** Set when the call was judged together with {@link JudgeContext.alongside}: the tighten answer. */
-  tighten?: { verdict: JudgeVerdict; reason: string }
 }
 
 /** The shared judge engine. */
@@ -184,8 +148,6 @@ export interface Judge {
   readonly role: JudgeRole
   /** The effective view limits. */
   readonly limits: JudgeLimits
-  /** True when this decide judge can answer the participant's question in one call (same model, same limits). */
-  combinable(participant: JudgeParticipant): boolean
   /** The cached verdict of a call (no model call), when there is a fresh one. */
   cachedVerdict(call: JudgeCall, store?: JudgeStore): Promise<JudgeVerdict | undefined>
   /** Cache key of a call (tool + canonical input hash + rule set). */
@@ -231,35 +193,6 @@ const decideSchema = z.object({
   decision: z.enum(['allow', 'block']).describe('allow the action, or block it'),
   reason: z.string().describe('one short sentence; for a block, what rule it matches'),
 })
-
-const combinedSchema = z.object({
-  auto: z.enum(['allow', 'block']).describe('review 1: allow the action, or block it'),
-  autoReason: z
-    .string()
-    .describe('review 1: one short sentence; for a block, what rule it matches'),
-  guard: z.enum(['allow', 'ask', 'deny']).describe('review 2: the application policy verdict'),
-  guardReason: z.string().describe('review 2: one short sentence the agent can read'),
-})
-
-/** Rules of one call that answers two independent reviews (permissions auto mode + guard). */
-function combinedInstructions(auto: string, guard: JudgeParticipant): string {
-  return `You answer TWO independent reviews of ONE tool call in a single reply. Fill both; never let the answer of one review influence the other.
-
-## Review 1: "auto" (the <environment> block, if any, belongs to this review)
-${auto}
-
-Answer this review in the fields "auto" (allow or block) and "autoReason". Where it says to reply allow or block, that is these fields.
-
-## Review 2: "guard" (the <policy> block belongs to this review)
-${guard.instructions}
-
-Answer this review in the fields "guard" (allow, ask or deny) and "guardReason". Where it says to answer with a "decision", that is these fields.`
-}
-
-/** Models are the same when they are the same instance, or the same gateway string. */
-function sameModel(a: LanguageModel, b: LanguageModel): boolean {
-  return a === b
-}
 
 function isUsage(value: unknown): value is LanguageModelUsage {
   return (
@@ -363,32 +296,14 @@ export function createJudge(options: JudgeOptions): Judge {
   const fallbackStore = memoryStore()
 
   const limitsView: JudgeLimits = { ...limits, maxCallChars }
-  const combinable = (participant: JudgeParticipant): boolean =>
-    role === 'decide' &&
-    sameModel(participant.model, model) &&
-    participant.limits.maxMessages === limitsView.maxMessages &&
-    participant.limits.maxChars === limitsView.maxChars &&
-    participant.limits.maxCallChars === limitsView.maxCallChars
-
   async function ask(
     call: JudgeCall,
     ctx: JudgeContext,
-    partner?: JudgeParticipant,
-  ): Promise<{
-    verdict: JudgeVerdict
-    reason: string
-    tighten?: { verdict: JudgeVerdict; reason: string }
-  }> {
+  ): Promise<{ verdict: JudgeVerdict; reason: string }> {
     // the roles differ in the words the model answers with ('block' for decide), mapped below
-    const schema = (
-      partner !== undefined ? combinedSchema : role === 'tighten' ? tightenSchema : decideSchema
-    ) as typeof tightenSchema
+    const schema = (role === 'tighten' ? tightenSchema : decideSchema) as typeof tightenSchema
     const prompt = renderPrompt({
-      ...(partner !== undefined
-        ? { policy: partner.policy }
-        : options.policy === undefined
-          ? {}
-          : { policy: options.policy }),
+      ...(options.policy === undefined ? {} : { policy: options.policy }),
       ...(options.environment === undefined ? {} : { environment: options.environment }),
       transcript: renderTranscript(ctx.transcript ?? [], limits),
       call: renderCall(call, maxCallChars),
@@ -402,8 +317,7 @@ export function createJudge(options: JudgeOptions): Judge {
     try {
       const result = await generateText({
         model: ctx.observeModel === undefined ? model : ctx.observeModel(model),
-        instructions:
-          partner === undefined ? instructions : combinedInstructions(instructions, partner),
+        instructions,
         prompt,
         output: Output.object({ schema }),
         abortSignal: AbortSignal.any(signals),
@@ -423,14 +337,6 @@ export function createJudge(options: JudgeOptions): Judge {
     }
     const parsed = schema.safeParse(output)
     if (!parsed.success) throw new JudgeUnavailableError('unreadable verdict', 'unreadable')
-    if (partner !== undefined) {
-      const both = parsed.data as unknown as z.infer<typeof combinedSchema>
-      return {
-        verdict: both.auto === 'block' ? 'deny' : 'allow',
-        reason: both.autoReason.trim(),
-        tighten: { verdict: both.guard, reason: both.guardReason.trim() },
-      }
-    }
     const decision = parsed.data.decision
     return {
       verdict: (decision as string) === 'block' ? 'deny' : decision,
@@ -443,7 +349,6 @@ export function createJudge(options: JudgeOptions): Judge {
   return {
     role,
     limits: limitsView,
-    combinable,
     async cachedVerdict(call, store = fallbackStore) {
       if (cache === undefined) return undefined
       const callKey = await key(call)
@@ -474,13 +379,8 @@ export function createJudge(options: JudgeOptions): Judge {
       let verdict: JudgeVerdict
       let reason: string
       let cached = false
-      let tighten: { verdict: JudgeVerdict; reason: string } | undefined
-      const partner =
-        ctx.alongside !== undefined && combinable(ctx.alongside) ? ctx.alongside : undefined
-      // a combined answer has a second half a cached decide verdict would not carry
-      const useCache = cache !== undefined && partner === undefined
       const hit =
-        !useCache || cache === undefined
+        cache === undefined
           ? undefined
           : store
               .verdicts()
@@ -490,12 +390,8 @@ export function createJudge(options: JudgeOptions): Judge {
         reason = hit[2]
         cached = true
       } else {
-        if (role === 'tighten' && ctx.precomputed !== undefined) {
-          ;({ verdict, reason } = ctx.precomputed)
-        } else {
-          ;({ verdict, reason, tighten } = await ask(call, ctx, partner))
-        }
-        if (useCache && cache !== undefined) {
+        ;({ verdict, reason } = await ask(call, ctx))
+        if (cache !== undefined) {
           const list = store.verdicts().filter((entry) => entry[0] !== callKey)
           list.push([callKey, verdict, reason, Date.now()])
           while (list.length > cache.maxEntries) list.shift()
@@ -506,20 +402,18 @@ export function createJudge(options: JudgeOptions): Judge {
         store.setDenials(0)
         return {
           ...base,
-          ...(tighten === undefined ? {} : { tighten }),
           cached,
           verdict,
           reason,
           outcome: role === 'decide' ? 'approve' : 'no-objection',
         }
       }
-      const extra = tighten === undefined ? {} : { tighten }
-      if (verdict === 'ask') return { ...base, ...extra, cached, verdict, reason, outcome: 'ask' }
+      if (verdict === 'ask') return { ...base, cached, verdict, reason, outcome: 'ask' }
       if (base.denials >= maxDenials) {
-        return { ...base, ...extra, cached, verdict, reason, outcome: 'ask', breaker: true }
+        return { ...base, cached, verdict, reason, outcome: 'ask', breaker: true }
       }
       store.setDenials(base.denials + 1)
-      return { ...base, ...extra, cached, verdict, reason, outcome: 'deny' }
+      return { ...base, cached, verdict, reason, outcome: 'deny' }
     },
   }
 }

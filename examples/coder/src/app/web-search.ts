@@ -4,8 +4,8 @@
  * (turndown), host resolution (`nodeResolveHost`, in `app/agent.ts`), and the provider-specific search (an OpenRouter web
  * plugin call or the AI Gateway's Perplexity search tool).
  */
-import { gateway, generateText, type LanguageModel, type LanguageModelUsage, stepCountIs } from 'ai'
-import type { WebSearchOptions } from 'eharness/web'
+import { gateway, type LanguageModel } from 'ai'
+import { type ModelSearchGenerate, modelSearch, type WebSearchOptions } from 'eharness/web'
 import TurndownService from 'turndown'
 import type { ModelProvider } from '../contracts.ts'
 
@@ -38,12 +38,7 @@ export const SEARCH_MODEL: Record<ModelProvider, string> = {
 export type SearchFn = WebSearchOptions['search']
 
 /** The part of `generateText` the search needs (inject a fake in tests). */
-export type GenerateFn = (options: Parameters<typeof generateText>[0]) => Promise<{
-  text: string
-  usage: LanguageModelUsage
-  sources?: ReadonlyArray<{ sourceType?: string; url?: string; title?: string }>
-  steps?: ReadonlyArray<{ toolResults?: ReadonlyArray<{ output?: unknown }> }>
-}>
+export type GenerateFn = ModelSearchGenerate
 
 /** Options of {@link createSearchFn}. */
 export interface CreateSearchOptions {
@@ -55,80 +50,42 @@ export interface CreateSearchOptions {
   generate?: GenerateFn
 }
 
-const SEARCH_PROMPT = (query: string): string =>
-  `Search the web for: ${query}\n\nAnswer with the facts the search found, concisely, and name the sources you used. Do not invent anything that the results do not say.`
-
-function urlsOf(output: unknown): Array<{ url: string; title?: string }> {
-  const results = (output as { results?: unknown } | null)?.results
-  if (!Array.isArray(results)) return []
-  return results.flatMap((r: { url?: unknown; title?: unknown }) =>
-    typeof r?.url === 'string'
-      ? [{ url: r.url, ...(typeof r.title === 'string' ? { title: r.title } : {}) }]
-      : [],
-  )
-}
-
 /**
- * The provider-specific search:
+ * The provider-specific search, on the library's `modelSearch()`:
  *
- * - OpenRouter: one `generateText` with a small fast model and the `web` plugin
- *   (`providerOptions.openrouter.plugins`, 5 results, domain filters passed through); the
- *   citations come back as AI SDK `url` sources.
- * - AI Gateway: one `generateText` with `gateway.tools.perplexitySearch()` (provider-executed).
+ * - OpenRouter: its `web` plugin (`providerOptions.openrouter.plugins`, 5 results, domain filters).
+ * - AI Gateway: `gateway.tools.perplexitySearch()` (provider-executed).
  */
 export function createSearchFn(opts: CreateSearchOptions): SearchFn {
-  const generate = (opts.generate ?? generateText) as GenerateFn
   const modelId = opts.model ?? process.env.CODER_SEARCH_MODEL ?? SEARCH_MODEL[opts.provider]
-  return async (query, { allowedDomains, blockedDomains, signal } = {}) => {
-    const model = opts.resolveModel(modelId)
-    const common = {
-      model,
-      prompt: SEARCH_PROMPT(query),
-      ...(signal ? { abortSignal: signal } : {}),
-    }
-    let result: Awaited<ReturnType<GenerateFn>>
-    if (opts.provider === 'openrouter') {
-      result = await generate({
-        ...common,
-        providerOptions: {
-          openrouter: {
-            plugins: [
-              {
-                id: 'web',
-                max_results: 5,
-                ...(allowedDomains?.length ? { include_domains: allowedDomains } : {}),
-                ...(blockedDomains?.length ? { exclude_domains: blockedDomains } : {}),
-              },
-            ],
+  return modelSearch({
+    model: () => opts.resolveModel(modelId),
+    ...(opts.generate ? { generate: opts.generate } : {}),
+    ...(opts.provider === 'openrouter'
+      ? {
+          providerOptions: ({ allowedDomains, blockedDomains }) => ({
+            openrouter: {
+              plugins: [
+                {
+                  id: 'web',
+                  max_results: 5,
+                  ...(allowedDomains ? { include_domains: allowedDomains } : {}),
+                  ...(blockedDomains ? { exclude_domains: blockedDomains } : {}),
+                },
+              ],
+            },
+          }),
+        }
+      : {
+          tools: ({ allowedDomains, blockedDomains }) => {
+            const filter = allowedDomains ?? (blockedDomains ?? []).map((d) => `-${d}`)
+            return {
+              web_search: gateway.tools.perplexitySearch({
+                maxResults: 5,
+                ...(filter.length > 0 ? { search_domain_filter: filter } : {}),
+              } as never) as never,
+            }
           },
-        },
-      } as Parameters<GenerateFn>[0])
-    } else {
-      const filter = allowedDomains?.length
-        ? allowedDomains
-        : (blockedDomains ?? []).map((d) => `-${d}`)
-      result = await generate({
-        ...common,
-        tools: {
-          web_search: gateway.tools.perplexitySearch({
-            maxResults: 5,
-            ...(filter.length > 0 ? { search_domain_filter: filter } : {}),
-          } as never),
-        },
-        stopWhen: stepCountIs(4),
-      } as Parameters<GenerateFn>[0])
-    }
-    const sources = new Map<string, { url: string; title?: string }>()
-    for (const s of result.sources ?? []) {
-      if ((s.sourceType === undefined || s.sourceType === 'url') && typeof s.url === 'string') {
-        sources.set(s.url, { url: s.url, ...(s.title ? { title: s.title } : {}) })
-      }
-    }
-    for (const step of result.steps ?? []) {
-      for (const r of step.toolResults ?? []) {
-        for (const s of urlsOf(r.output)) if (!sources.has(s.url)) sources.set(s.url, s)
-      }
-    }
-    return { text: result.text, sources: [...sources.values()], usage: result.usage, model }
-  }
+        }),
+  })
 }

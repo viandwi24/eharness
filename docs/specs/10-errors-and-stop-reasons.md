@@ -194,6 +194,7 @@ export interface HarnessWarning { code: WarningCode; message: string; details?: 
 | `W_DEPRECATED` | a deprecated API was used (once per API) |
 | `W_SESSION_OPTIONS_IGNORED` | options passed to a cached session differ |
 | `W_DEFAULT_CONTEXT_WINDOW` | `contextWindow` not set (or its function returned `undefined`) for a model; using 128k |
+| `W_DEFAULT_STORAGE` | no `storage.messages` / `storage.state` configured: a session fell back to the in-memory adapters, so data is lost on restart. Emitted once per agent, the first time the fallback is used (`details: { messages, state }`, each `'memory'` or `'configured'`); passing the memory adapters explicitly does not warn (spec 05 §1) |
 | `W_CONTINUE_LIMIT` | `turn.beforeEnd` asked to continue but the continuation is refused: `details.reason` `'no-progress'` (`loop.maxIdleContinues`) or `'max'` (`loop.maxContinues`) |
 | `W_BUDGET` | a USD budget reached `warnAt` or is used up (`details: { scope: 'turn' \| 'session' \| 'ledger', limitUsd, spentUsd, exceeded }`, spec 12 §4); for `scope: 'ledger'` (0.5.0) a reservation was refused: `ledgerScope` names the app scope, `spentUsd` is its spent + reserved amount, `exceeded` is always true (spec 12 §4.1) |
 | `W_BUDGET_LEDGER_FAILED` | a `budget.ledger` call failed and the turn went on (0.5.0, spec 12 §4.1 rule 5): `details.operation` is `reserve` / `scopes` / `estimate` (with `onError: 'continue'`; the step runs unreserved) or `commit` / `release` / `record` (always a warning) |
@@ -212,7 +213,6 @@ export interface HarnessWarning { code: WarningCode; message: string; details?: 
 | `W_GRANT_IGNORED` | a `remember: 'session'` grant could not apply (e.g. denied by policy) |
 | `W_ABORT_UNSUPPORTED` | `abort()` found a turn running in another instance but cannot reach it: the `StateAdapter` has no `setIf`, or `recovery: false` (spec 05 §9.1) |
 | `W_OUTPUT_INVALID` | a turn with `SendOptions.output` found no valid final answer within `maxRetries` retries (or a retry was refused by the continuation bounds); the turn stops with `'output-invalid'` (`details: { attempts, lastError }`, spec 05 §3.3; 0.4.0) |
-| `W_GUARD_UNAVAILABLE` | the approval guard's judge (`eharness/guard`) failed, timed out or gave no valid verdict; the call needs a person (`user-approval`). Once per turn (`details: { tool, toolCallId, error }`, spec 15 §2 rule 6; 0.5.0) |
 | `W_INBOX_FAILED` | an `InboxAdapter` call failed (`details: { sessionId, operation }`: `claim`, `ack`, `release`, `notify`, `subscribe`, `drain`, `deadLetter` — the item is released, never lost — `enqueue` of an abort — then the state request is used — or `input` for a stored input that no longer normalizes, which is dropped without `inbox.retry` and dead-lettered or retried with it); items are redelivered after their claim expires (spec 05 §12) |
 | `W_STREAM_LOG_FAILED` | a `StreamLogAdapter` call failed (`details: { sessionId, turnId, operation }`: `append`, `close`, `expire`); the turn is never affected, the log may be incomplete and readers of other processes fall back to the stored messages (spec 04 §6.2). Once per turn and operation |
 | `W_INBOX_DEAD_LETTER` | an inbox item was dead-lettered (`details: { sessionId, inboxId, kind, attempts, reason }`, `reason` `'max-attempts'` or `'non-retryable'`), after `deadLetter` succeeded or — without it — after `inbox.onDeadLetter` returned and the item was acked; a throwing `onDeadLetter` is `W_HOOK_FAILED` (`details: { hook: 'inbox.onDeadLetter', owner: 'app', sessionId, inboxId }`; spec 05 §12 rule 12; 0.5.0) |
@@ -246,6 +246,39 @@ Maps any error to a user-safe message for `error` chunks and `eh.notice`, and (i
   or connection strings. The redaction patterns are not public API; only the behaviour is;
 - never includes headers, API keys, request bodies or stack traces;
 - falls back to `Unexpected error (see server logs)` (`EH_RUN_FAILED`); the full error goes to `ctx.log.error`.
+
+### 3.1 Retry hint (`TurnResult.error.retryable`)
+
+`TurnResult.error` (and so `toTurnError`) also carries a structured retry hint, computed from the
+real error (statuses and codes, never message text):
+
+```ts
+error?: { code; message; details?;
+  retryable?: boolean       // true: the same turn may succeed later; absent = not classified (older stored summaries, some loop-internal errors such as overflow): treat as not retryable
+  retryAfterMs?: number     // provider `Retry-After` (delta-seconds or HTTP date, capped at 24 h), only with retryable: true
+}
+```
+
+- `retryable: true`: HTTP 408, 409, 425, 429 and 5xx; an AI SDK provider error with no HTTP answer;
+  network error codes (`ECONNRESET`, `ETIMEDOUT`, `ENOTFOUND`, …), `TypeError: fetch failed` or a
+  `TimeoutError` (`AbortSignal.timeout`); `EH_LOCK_UNAVAILABLE`. As in `describeError`, the first error of the `.cause` / `RetryError` chain
+  with a status decides.
+- `retryable: false`: every other status (400, 401, 402, 403, 404, 422), a missing API key, an
+  abort, every other `HarnessError` (including `EH_CONTEXT_OVERFLOW`) and anything unknown.
+- absent: a `HarnessError` that wraps another failure (`EH_PROVIDER`, `EH_RUN_FAILED`,
+  `EH_STORAGE`, `EH_COMPACTION_FAILED`, `EH_MCP_TIMEOUT`) is decided by its `cause`; with no cause,
+  or one not known to be transient (an external agent runtime's failure text), the hint is left
+  out, so an app may still classify the text itself. Content
+  filters and budget stops are stop reasons, not errors, and never carry the hint.
+
+Two pure helpers are exported from `eharness` (no timers, no scheduler):
+
+```ts
+retryDelay(attempt: number, o?: { baseMs?: number /*1000*/; maxMs?: number /*60000*/; jitter?: number /*0.2*/; random?: () => number; retryAfterMs?: number }): number
+shouldRetry(result: Pick<TurnResult, 'stop' | 'error'>): boolean   // stop === 'error' && error.retryable === true
+```
+
+`retryDelay` is `baseMs * 2^(attempt-1)` capped at `maxMs`, at least `retryAfterMs`, spread by `jitter`.
 
 ## 4. Stop reasons
 
@@ -329,6 +362,22 @@ type ObserveEvent =
 | `state.conflict` | count | a compare-and-set state write lost to another writer (retried or merged) |
 | `tool-source.backoff` | count | a tool source was skipped because it is in its failure backoff (`source`) |
 | `warning` | count | every warning (`code`), before deduplication |
+
+### 8.1 Ready-made handlers
+
+Two small helpers in core cover what every app writes first (both optional, no state is shared
+between instances):
+
+- `createObserver({ log?, slowMs?, slowModelMs? }): { observe, snapshot }`: pass `observe` as
+  `config.observe`. It counts failed spans (`fail:<span>`) and counters (`count:<name>`) in memory
+  (`snapshot()`), and calls `log` with one line only for a slow or failed span (`slowMs`, default
+  10 s; `model.call`, `tool.execute` and `compaction` use `slowModelMs`, default 60 s) and for each
+  counter except `warning`. Lines carry the session id and tool/hook/source/code, never user
+  content. Default sink is `console.warn`.
+- `createDedupedWarningLog({ dedupeWindowMs?, now?, print? })`: pass as `config.onWarning`. Prints
+  each code plus key (the stored message id for `W_REPAIRED_MESSAGE`, else the message text) once
+  per window (default 60 s) and appends how many repeats it held back. A custom `onWarning`
+  receives every occurrence, so use this to keep a log readable.
 
 Counters are reported for every occurrence even when the default warning handler deduplicates the
 text. See the [observability guide](https://viandwi24.github.io/eharness/guides/production/observability/) for an OpenTelemetry bridge.

@@ -120,6 +120,8 @@ type PathOperation = { path: string; abortSignal?: AbortSignal }
  * declared here too so the sandbox type-checks against older versions as well.
  */
 export type LocalSandbox = Sandbox & {
+  /** The absolute project root commands start in (the `shell()` plugin keeps the cwd inside it). */
+  readonly root: string
   /** Current OS sandbox state. */
   state(): SandboxState
   /** Replace the OS sandbox settings; applies to commands started afterwards. */
@@ -558,6 +560,7 @@ export function localSandbox(options: LocalSandboxOptions): LocalSandbox {
   }
 
   const sandbox: LocalSandbox = {
+    root,
     get description(): string {
       return describeState()
     },

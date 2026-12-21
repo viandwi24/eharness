@@ -93,7 +93,7 @@ describe('agents API', () => {
       json({
         name: 'Y',
         instructions: 'x',
-        connectors: { 'builtin:team': { enabled: 'on' } },
+        connectors: { 'builtin:agents': { enabled: 'on' } },
       }),
     )
     expect(delegate.status).toBe(400)

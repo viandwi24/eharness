@@ -5,8 +5,8 @@
  */
 import { HarnessError } from '../../index.ts'
 import { compileGlob } from '../glob.ts'
-import { statelessPattern } from '../text.ts'
-import type { FileMeta, FileSystem, GrepHit, MoveResult } from '../types.ts'
+import { grepContent, statelessPattern } from '../text.ts'
+import type { FileMeta, FileSystem, GrepHit, GrepOptions, MoveResult } from '../types.ts'
 
 /** One mount of {@link mountFs}. */
 export interface FsMount {
@@ -122,6 +122,15 @@ export function mountFs(options: MountFsOptions): FileSystem {
       return file === null ? null : { ...file, meta: { ...file.meta, path } }
     },
 
+    async readRange(path, range) {
+      const { mount, inner } = route(path)
+      if (mount.fs.readRange === undefined) {
+        throw new Error(`range reads are not supported: ${path}`)
+      }
+      const found = await mount.fs.readRange(inner, range)
+      return found === null ? null : { ...found, path }
+    },
+
     async writeBytes(path, bytes, opts) {
       const { mount, inner } = route(path)
       writable(mount, path)
@@ -158,10 +167,12 @@ export function mountFs(options: MountFsOptions): FileSystem {
       const all = current()
       const prefix = opts.prefix ?? '/'
       const hits: GrepHit[] = []
+      // `glob` is relative to the requested prefix, not to each mount's: the tool filters again
+      const { glob: _glob, ...rest } = opts
       for (const { mount, inner } of overlapping(prefix, all)) {
         const found = mount.fs.grep
-          ? await mount.fs.grep(pattern, { ...opts, prefix: inner })
-          : await grepByRead(mount.fs, pattern, inner)
+          ? await mount.fs.grep(pattern, { ...rest, prefix: inner })
+          : await grepByRead(mount.fs, pattern, inner, rest)
         for (const hit of found) {
           const path = toVirtual(mount, hit.path)
           if (path.startsWith(prefix) && !shadowed(mount, path, all)) hits.push({ ...hit, path })
@@ -169,6 +180,14 @@ export function mountFs(options: MountFsOptions): FileSystem {
       }
       hits.sort((a, b) => (a.path === b.path ? a.line - b.line : byPath(a, b)))
       return opts.maxHits === undefined ? hits : hits.slice(0, opts.maxHits)
+    },
+
+    async grepEngine() {
+      // linear only when every mounted adapter is
+      const engines = await Promise.all(
+        current().map((m) => m.fs.grepEngine?.() ?? Promise.resolve('backtracking' as const)),
+      )
+      return engines.every((e) => e === 'linear') ? 'linear' : 'backtracking'
     },
 
     async glob(pattern, opts) {
@@ -208,17 +227,23 @@ async function statByList(fs: FileSystem, path: string): Promise<FileMeta | null
   return (await fs.list(path)).find((m) => m.path === path) ?? null
 }
 
-async function grepByRead(fs: FileSystem, pattern: RegExp, prefix: string): Promise<GrepHit[]> {
+async function grepByRead(
+  fs: FileSystem,
+  pattern: RegExp,
+  prefix: string,
+  opts: GrepOptions,
+): Promise<GrepHit[]> {
   const re = statelessPattern(pattern)
+  const perFile = opts.maxPerFile ?? Number.POSITIVE_INFINITY
+  const glob = opts.glob === undefined ? undefined : compileGlob(opts.glob)
   const hits: GrepHit[] = []
   for (const meta of await fs.list(prefix)) {
     if (meta.binary) continue
+    if (glob?.ok === true && !glob.test(meta.path.slice(prefix.length))) continue
     const file = await fs.read(meta.path).catch(() => null)
     if (!file) continue
-    file.content.split('\n').forEach((raw, i) => {
-      const text = raw.replace(/\r$/, '')
-      if (re.test(text)) hits.push({ path: meta.path, line: i + 1, text })
-    })
+    hits.push(...grepContent(meta.path, file.content, re, perFile))
+    if (opts.maxHits !== undefined && hits.length >= opts.maxHits) break
   }
   return hits
 }

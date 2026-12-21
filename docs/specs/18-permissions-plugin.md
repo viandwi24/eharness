@@ -154,6 +154,7 @@ type ToolKind = 'read' | 'write' | 'shell' | 'fetch' | 'search' | 'agent' | 'ask
 interface ToolKindSpec {
   kind: ToolKind
   pathField?: string | readonly string[]   // read/write: virtual path field(s), first present wins
+  pathFields?: readonly string[]            // write: EVERY field holding a path the tool writes (move_file: ['path', 'to'])
   defaultPath?: string                      // read: used when the field is absent ('/' for list/grep/glob)
   commandField?: string                     // shell, default 'command'
   urlField?: string                         // fetch, default 'url'
@@ -164,10 +165,10 @@ interface ToolKindSpec {
 ```
 
 `DEFAULT_TOOL_KINDS` describes eharness's own tools: `read_file`, `list_files`, `grep`, `glob`
-(read), `edit_file` (including `edits[]`; only `path` matters), `write_file`, `delete_file`
+(read), `edit_file` (including `edits[]`; only `path` matters), `write_file`, `delete_file`, `move_file`
 (write), `bash` (shell, `eharness/shell`), `bash_output`, `kill_shell`, `todo_write`, `agent_output`, `agent_stop` (safe),
 `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete`, `memory_rename` (safe: `eharness/memory` confines them to the agent's own memory roots, not the project, so they are approved in every mode including `plan`; use `toolKinds` to make them `write` or `alwaysAsk` when notes need approval),
-`web_fetch`, `web_search`, the core tools `tool_search`, `load_skill`, `read_skill_file`, `search_skills` (safe, so deferred tools stay discoverable in `plan` mode), `agent`, `send_message` (safe: it only reaches agents that already run under the same rules, ADR-0038), `ask_user_question`, `exit_plan_mode`. A tool the map does not
+`web_fetch`, `web_search`, the core tools `tool_search`, `load_skill`, `read_skill_file`, `search_skills` (safe, so deferred tools stay discoverable in `plan` mode), `agent`, `send_message` (safe: it only reaches agents that already run under the same rules, ADR-0038), `ask_user_question`, `exit_plan_mode`. `move_file` (write) names both paths in `pathFields: ['path', 'to']`: the engine decides the call once per path present (rules, roots, protected paths, plan mode) and the strictest decision wins (denied, then ask, then allowed), so moving into a denied directory is denied. A tool the map does not
 know is `other`. Pass `toolKinds` to add or override (`{ run: { kind: 'shell', commandField: 'cmd' } }`).
 
 **`alwaysAsk: true`** (any kind except `ask`/`plan-exit`): the tool's calls are `user-approval` in
@@ -441,7 +442,7 @@ things without a human. `auto` is a `PermissionMode` and needs `classifier` in t
 ```ts
 type AutoClassifier = (action: AutoAction, ctx: AutoClassifierContext) => Promise<AutoVerdict> | AutoVerdict
 interface AutoAction { toolName; input; kind: ToolKind; summary?: string /* command or URL */; agent?: string }
-interface AutoClassifierContext { transcript: readonly GuardTranscriptEntry[]; abortSignal?: AbortSignal; coordinator?: JudgeCoordinator; toolCallId?: string; risk?: string }
+interface AutoClassifierContext { transcript: readonly GuardTranscriptEntry[]; abortSignal?: AbortSignal; toolCallId?: string; risk?: string }
 interface AutoVerdict { decision: 'allow' | 'block'; reason?: string }
 ```
 
@@ -484,16 +485,6 @@ runs it:
   dropped and the new mode decides (usually an ask).
 - `dontAsk` (global) still turns what would be an ask into a denial; the classifier is not called.
 
-**With an approval guard (one call).** The permissions plugin passes `judgeCoordinator(ctx.signal)`,
-the `toolCallId` and the tool risk to `decideAsync` (`DecideOptions.coordinator`, `risk`) and on to
-the classifier (`AutoClassifierContext`). `modelClassifier()` uses them to judge a call together
-with the session's `guard()` in one model call when both use the same model and limits (spec 15
-§7). The engine only sees the auto half: `allow`/`block`/`ask` and the counters behave exactly as
-with a separate classifier; the guard's objection reaches the call through the guard's own
-`tool.approve` answer (most restrictive wins), so auto allow + guard deny is denied with the guard
-reason and auto allow + guard ask asks a person. The classifier cache is bypassed for combined
-calls. Paused auto mode, `bypassPermissions`, rule-settled calls and other models: no combining.
-
 **Fallback (repeated blocks).** 3 blocks in a row, or 20 in total, **pause** auto mode
 (fixed limits, like in Claude Code). While paused,
 calls that would be classified ask a person (`auto: 'paused'`, `AUTO_PAUSED_REASON`); rules and
@@ -512,7 +503,7 @@ is the ready classifier: a thin wrapper over the **shared judge engine** (`creat
 role `decide`; [ADR-0060](../decisions/0060-shared-llm-judge-engine.md), guide
 [LLM judge: two modes](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)): one AI SDK `generateText` call with `Output.object`
 (`{ decision: 'allow' | 'block', reason }`). Role `decide` is the one that may approve; the same engine
-under `guard()` (spec 15) runs with role `tighten` and never approves. The engine's
+with role `tighten` never approves (it is for applications that build their own approval check on `createJudge`). The engine's
 verdict cache is **off** here by default (`cache: { maxEntries?, ttlMs? }` turns it on, in the
 classifier's own memory): a cached allow would ignore a boundary the user states later. Its
 circuit breaker is off too: the engine's pause logic above is the breaker in this mode.
@@ -525,7 +516,7 @@ prompt carries the restricted transcript (spec 11 §3.4: user messages and earli
 **never tool outputs**, so a prompt injection in a file or page cannot reach it) as a JSON array in
 `<transcript>`, the call under review is left out of it, and the action (tool, kind, summary, input)
 is framed as data in `<action>`; frame tags inside untrusted text are neutralised (the renderer is
-shared with the guard). The call sets `maxOutputTokens` (default 1024: a verdict
+the judge engine's). The call sets `maxOutputTokens` (default 1024: a verdict
 is one short sentence, and a provider default of the model maximum makes gateways reserve and bill
 for tens of thousands of tokens per permission decision) and `temperature` (default 0); `timeoutMs` defaults to 20 000, `maxRetries` to 1, `maxContext` to `{ maxEntries: 20, maxChars: 12_000 }` (transcript only), `maxCallChars` to 8 000 (the longest action input judged; longer asks a person); `onModelCall(record)` receives one model-call record per classification (activity logs, spec 12 §7).
 Use a cheap fast model; its usage is the application's to track

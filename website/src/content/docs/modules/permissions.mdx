@@ -188,10 +188,6 @@ Safety rules of auto mode:
 
 `engine.autoState()` returns `{ paused, consecutive, total }`. `engine.subscribeAuto(listener)` reports `blocked`, `unavailable`, `paused` and `resumed` events.
 
-<Aside type="note">
-`guard()` is deprecated in favour of this mode. When both judge with the same model and limits, one model call serves both. List `permissions` before `guard`.
-</Aside>
-
 ### The plugin
 
 `permissions(options)` wires the engine onto the core hooks.

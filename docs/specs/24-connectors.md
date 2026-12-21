@@ -221,7 +221,7 @@ activateConnectors({ definitions, connections, enablement?, agent, user?, orderi
 ```
 
 - **Order** is stable and independent of input order: built-in connectors first in
-  `DEFAULT_BUILTIN_ORDER` (`files, memory, planning, web, ask, team`; `ordering.builtin`
+  `DEFAULT_BUILTIN_ORDER` (`files, memory, planning, web, ask, agents`; `ordering.builtin`
   overrides), then connectors by id, within one by connection id (spec 02 §5–6, ADR-0013). The
   same order applies to `plugins`, `mcpSources` and `instructions` (one block per connector, only
   when something is on).
@@ -265,12 +265,12 @@ definitions only for the factories the app passes (the module imports no plugin)
 
 | Connector | Capabilities (tools) | Needs from the app |
 |---|---|---|
-| `files` | Read files (`read_file, list_files, grep, glob`), Edit files (`write_file, edit_file`), Delete files (`delete_file`, destructive); with `files.code`: Run Python (`run_python`, write, default `allow`) and, with `code: { install: true }`, Install packages (`install_packages`, external, default `ask`) | `files.plugin(input)` → `filesystem(...)` (+ `code(...)` when `run_python` is in `input.tools`) |
+| `files` | Read files (`read_file, list_files, grep, glob`), Edit files (`write_file, edit_file, move_file`), Delete files (`delete_file`, destructive); with `files.code`: Run Python (`run_python`, write, default `allow`) and, with `code: { install: true }`, Install packages (`install_packages`, external, default `ask`) | `files.plugin(input)` → `filesystem(...)` (+ `code(...)` when `run_python` is in `input.tools`) |
 | `memory` | Read memory (`memory_view`), Save to memory (the five write tools); scopes `workspace` ("Workspace memory", shared) and `agent` ("This agent's memory", private) | `memory.paths` and `memory.plugin(roots)` → `memory({ roots })` |
 | `planning` | Plan with todos (`todo_write`) | `planning.plugin` |
 | `web` | Search the web (`web_search`), Read web pages (`web_fetch`) | `web.search` / `web.read` factories (search backend) |
 | `ask` | Ask questions (`ask_user_question`) | `ask.plugin` |
-| `team` | Delegate work (`agent, agent_output, agent_stop`), Message agents (`send_message`) | `team.plugin` → `subagent({ agents })`; off by default |
+| `agents` | Delegate work (`agent, agent_output, agent_stop`), Message agents (`send_message`) | `team.plugin` → `subagent({ agents })`; off by default |
 
 `input` = `{ tools, modes, capabilities }` (what is on). Memory's `combine` builds one root per
 connection (`{ path, write, label, scope, connectionId }`; `write` follows the write capability),

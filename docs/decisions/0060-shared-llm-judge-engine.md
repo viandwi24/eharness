@@ -47,6 +47,8 @@ twice.
 
 ## Amendment 2026-10-11: one call when both roles are active
 
+> Superseded: the coordinator and the combined call were removed together with `eharness/guard` ([ADR-0077](0077-remove-deprecated-modules.md)).
+
 Two judge calls per risky call were the cost of combining the roles. Claude Code's auto mode
 uses one classifier per action, so, when the guard (`tighten`) and the classifier (`decide`) are
 both active in a session on the same model instance (or gateway string) and with equal view limits,

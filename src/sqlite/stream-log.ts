@@ -36,7 +36,7 @@ export function sqliteStreamLog(
   driver: SqlDriver,
   options: SqliteStreamLogOptions = {},
 ): StreamLogAdapter {
-  const names = tables(options.prefix)
+  const names = tables(options.prefix, options.tableNames)
   const log = names.streamLog
   const chunks = names.streamChunks
   const now = clock(options)

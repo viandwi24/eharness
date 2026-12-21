@@ -1,7 +1,9 @@
 # Reference
 
 Every option and method at a glance, with defaults and the guide or spec that explains it. The
-specs in [`../specs`](../specs) are the full contracts.
+specs in [`../specs`](../specs) are the full contracts. The agent options grouped by purpose
+(model, tools, storage, limits, observability) are in
+[which piece do I need?](choosing.md#agent-options-by-group).
 
 ## `defineHarnessAgent(config)`
 
@@ -38,6 +40,8 @@ specs in [`../specs`](../specs) are the full contracts.
 | `cache` | `{ mode: 'auto' }` | `{ mode?: 'auto' \| 'breakpoints'; ttl?: '5m' \| '1h' }` or `false`; Anthropic models only |
 | `reminders` | `{ turnPlacement: 'turn-start' }` | `{ turnPlacement?: 'turn-start' \| 'end' }`; `'end'` puts the turn reminder after the newest message so the previous turn stays in the provider's cached prefix (spec 02 §5–6) |
 | `toolOutput` | `{ maxChars: 50_000, strategy: 'truncate' }` | plus `perTool` — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
+| `toolCalls` | `{ maxPerStep: 24, maxIdenticalResults: 3 }` | limits per step: calls executed per step, and how many identical tool results in a row stop running the call (`0` disables) — spec 09 §4.1 |
+| `grants` | `{ by: 'session', applyAt: 'continuation' }` | how remembered approvals are keyed (`'session'` or `'principal'`) and when a grant recorded by `respond()` applies (spec 11 §3.1, ADR-0070) |
 | `toolErrorText` | `String(error)` | `(error, { toolName, toolCallId }) => string`: the text of a thrown tool error in UI, storage and wire (hide secrets) — [tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) |
 | `inputFiles` | `{ protocols: ['data:', 'https:'], maxBytes: 20 971 520 }` | allowed file URL protocols of user input and the decoded `data:` URL cap; others are `EH_INVALID_INPUT`. `resolve(url, { sessionId, mediaType, filename? })` maps a stored file reference (a custom protocol listed in `protocols`) to `{ data }` or `{ url }` at projection time; the stored message never changes |
 | `callOptions` | none | schema for `SendOptions.options` → `ctx.turn.options` |
@@ -137,11 +141,13 @@ external wait. It never throws
 (`inboxId`, `kind`, `reason`, `attempts`).
 
 File tools (`eharness/filesystem`): `read_file` takes `{ path, offset?, limit?, charOffset? }` —
-`charOffset` continues a very long line (the cut line's hint names it); `grep` accepts only a
-conservative safe subset of regular expressions (at most one variable-width quantifier — `*`,
-`+`, `?`, `{n,m}` — in the whole pattern, no quantified groups, no backreferences or lookarounds;
-e.g. `.*foo.*bar` and `(\d+\.)+\d+` are refused), matches the first 2 000 characters of a line, and names `charOffset=<c>` of a match
-beyond the shown 300 characters.
+`charOffset` continues a very long line (the cut line's hint names it); `grep` takes
+`{ pattern, prefix?, glob?, ignoreCase?, outputMode?, context?, before?, after?, headLimit?, offset? }`
+(`outputMode`: `content` | `files` | `count`; paged, 250 per call) and `list_files` takes
+`{ prefix?, depth?, ignore? }` (500 entries per call). Only the in-process regex engine (memory
+fs, JS fallback) applies a safe subset to model patterns (no nested quantifiers, repeated
+alternations or coupled repeats such as `.*foo.*bar`); ripgrep-backed `diskFs` accepts any
+pattern. A match beyond the shown 300 characters names `charOffset=<c>`.
 
 ## Which one do I use
 
@@ -251,14 +257,14 @@ their own with `ctx.warn()`. Codes (`WarningCode`, spec 10 §2):
 | Area | Codes |
 |---|---|
 | Loop and cost | `W_LOOP_STUCK` (`details.kind` includes `'tool-errors'`), `W_CONTINUE_LIMIT`, `W_BUDGET` (`details.scope`: `'turn'`, `'session'`, `'ledger'`), `W_MODEL_UNPRICED`, `W_BUDGET_LEDGER_FAILED` (`budget.ledger.onError: 'continue'`), `W_OUTPUT_INVALID` |
-| Context | `W_DEFAULT_CONTEXT_WINDOW`, `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_GUARD_TRIMMING`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_CACHE_BUST` (also `details.reason: 'client-tools'`), `W_PAGE_CONTEXT_LIMITED` |
+| Context | `W_DEFAULT_CONTEXT_WINDOW`, `W_DEFAULT_STORAGE`, `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_GUARD_TRIMMING`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_CACHE_BUST` (also `details.reason: 'client-tools'`), `W_PAGE_CONTEXT_LIMITED` |
 | Tools and sources | `W_SHADOWED`, `W_TOOL_SOURCE_FAILED`, `W_INVALID_TOOL_NAME`, `W_MCP_DRIFT`, `W_TOOL_OUTPUT_LIMITED`, `W_GRANT_IGNORED` |
 | Skills | `W_INVALID_SKILL`, `W_SKILL_SOURCE_FAILED` |
 | Messages and parts | `W_INVALID_MESSAGE`, `W_REPAIRED_MESSAGE`, `W_UNKNOWN_DATA_PART`, `W_UNKNOWN_STORED_PART`, `W_WRITE_OUTSIDE_TURN`, `W_TRANSIENT_OVERRIDE`, `W_INVARIANT_VIOLATION` (`debug.invariants`) |
 | API use | `W_HOOK_FAILED`, `W_HOOK_TIMEOUT`, `W_DEPRECATED`, `W_SESSION_OPTIONS_IGNORED` |
 | Sessions | `W_ABORT_UNSUPPORTED`, `W_INBOX_FAILED` (operations incl. `deadLetter`), `W_INBOX_DEAD_LETTER`, `W_STREAM_LOG_FAILED` |
 | Tools | `W_TOOL_ORDER` (`toolOrder` names no tool) |
-| Plugins | `W_GUARD_UNAVAILABLE` (`eharness/guard`: the judge failed and the call went to a person), `W_WEB_NO_RESOLVER` (`webFetch()` without `resolveHost`; once per session), `W_PERMISSION_SESSION_RULE_GLOBAL` (a session rule added without a session id; once per engine) |
+| Plugins | `W_WEB_NO_RESOLVER` (`webFetch()` without `resolveHost`; once per session), `W_PERMISSION_SESSION_RULE_GLOBAL` (a session rule added without a session id; once per engine) |
 
 ## Request-scoped client tools and page context
 
@@ -318,8 +324,6 @@ takes a `ToolRisk` or a `McpRiskFunction` per server tool. `ApprovalDecision` an
 | `PendingState.clientTools[]` | `waitId?`, `timeoutAt?`, `onTimeout?`, `result?` | timed request-declared client calls (recorded through the wait machinery) |
 | `PendingState.approvals[]` | `idempotent?` | trait of the tool, when known |
 | inbox item | kind `wait-timeout`, `availableAt?`, `lastError?` | durable timers (every `InboxItemInput` member may carry `availableAt`); `lastError` is set by failed attempts |
-| plugin state `guard` | `verdicts`, `calls`, `denials` | the guard's per-session verdict cache, its answer per tool call id and the consecutive-denial counter (all bounded) |
-| kind message | `group.message` (`model: 'omit'`) | a gated-out group message; `metadata.group` on user messages carries the speaker |
 
 ## Persisted fields: core state and messages
 
@@ -347,8 +351,7 @@ them (changing one is a minor change): `INTERRUPTED_TURN`, `INTERRUPTED_CRASH`,
 `FILE_UNAVAILABLE` (a file of an earlier turn that can no longer be downloaded),
 `FINAL_ANSWER_RECORDED` (structured output), `WAIT_TIMED_OUT`, `WAIT_CANCELLED_NEW_INPUT`
 (external waits) and `CLIENT_TOOL_TIMED_OUT` (request-declared client tools). Subpaths export
-their result texts the same way: `eharness/guard` the denial reasons `GUARD_DENIED`, `GUARD_ASK`,
-`GUARD_BREAKER` and `GUARD_UNAVAILABLE`, `eharness/subagent` `SUBAGENT_DENIED`,
+their result texts the same way: `eharness/subagent` `SUBAGENT_DENIED`,
 `SUBAGENT_NO_CLIENT` and `SUBAGENT_NO_USER`, `eharness/permissions` its `*_REASON` texts.
 
 Instruction wording is **internal** and not exported (it may change in any release): the progress
@@ -371,7 +374,7 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
   `WaitTimeoutResult`, `ResolveWaitResult`, `ExternalToolDef`, `WaitStart`, `WaitStartEvent`,
   `DeadInboxItem`, `InboxReleaseOptions`, `InboxStats`, `InboxRetryOptions`,
   `InboxBackoffOptions`, `GuardTranscriptEntry`; helper `neutralizeTags(text, tags)` (frames
-  untrusted text as data; shared by memory, group and page context).
+  untrusted text as data; shared by memory and page context).
 - Storage (`eharness/storage/memory`): `inMemoryMessages()`, `inMemoryState()`, `inMemoryInbox()`,
   `inMemoryBudgetLedger({ limits })`, `inMemoryStreamLog()`.
 - Testing (`eharness/testing`): `scriptedModel()`, `scriptedProvider()`, `schemaCheckedMessages()`,
@@ -391,9 +394,20 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
   `durationMs`, `pending`, `error`, `output`, …), `DataChunk`, `OutputPartData` (the
   `data-eh.output` part).
 - Skills: `defineSkill()`, `defineSkillSource()`, `parseSkillMarkdown()`, `validateSkillPath()`.
-- Plugins and judges: `definePlugin()`, `wrapPlugin()`, `createJudge()` (the shared LLM judge engine behind `guard()` and the permissions auto classifier; [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)), `JudgeUnavailableError`.
-- Helpers for plugin and subpath authors: `errorText(error)`, `isRecord(value)`, `isPrivateHost(host)`, `untrustedContent()`, `UNTRUSTED_CONTENT_INSTRUCTIONS`, `neutralizeTags()`, `messageToChunks()`.
-- Models: `modelsDevCatalog()`, `openRouterCatalog()`, `lookupModel()`, `computeCost()`, `estimateStepCostUsd()`, `observeModel()`;
+- Plugins and judges: `definePlugin()`, `wrapPlugin()`, `createJudge()` (the shared LLM judge engine behind the permissions auto classifier; [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)), `JudgeUnavailableError`.
+- Helpers for plugin authors: `untrustedContent()`, `UNTRUSTED_CONTENT_INSTRUCTIONS`, `neutralizeTags()`, `messageToChunks()`.
+
+#### Low-level utilities (used by shipped modules; stable but not a primary API)
+
+Shipped subpath modules may import core only through `src/index.ts` (ADR-0008), so the small helpers
+they share are exported from the root. They are covered by the same stability rules as the rest of
+the root but are not what you build an agent with; most applications never need them:
+`errorText()`, `isRecord()`, `isUuidV7()`, `isPrivateHost()` (SSRF host check), the glob helpers
+(`compileGlobRegExp`, `compileGitignorePattern`, `expandBraces`, `escapeRegExp`, `GLOB_MAX_*`), the
+rooted-path helpers (`normalizeRootedPath`, `collapseSegments`, `foldSegment`,
+`MAX_ROOTED_PATH_LENGTH`) and the regex-safety helpers (`isLiteralPattern`, `statelessPattern`,
+`unsafePatternReason`, `GREP_*`).
+- Models: `modelsDevCatalog()`, `openRouterCatalog()`, `lookupModel()`, `computeCost()`, `estimateStepCostUsd()`, `observeModel()`; Operations: `createObserver()` (a `config.observe` handler), `createDedupedWarningLog()` (an `onWarning` handler), spec 10 §8.1;
   budget ledger types `BudgetLedger`, `BudgetLedgerConfig`, `BudgetReservation`,
   `BudgetScopeStatus`, `BudgetEstimateEvent`.
 - `version`: the package version of the build.
@@ -406,9 +420,6 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
 | `eharness/filesystem` | `filesystem({ fs, … })` | spec 08 §2 | `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`, `grep`, `glob` |
 | `eharness/todos` | `todos()` | `enforce` (false), `maxNudges` (3), `remindEvery` (5), `maxItems` (50) | `todo_write` |
 | `eharness/memory` | `memory({ roots })` | `pinned`, `maxPinnedChars` (2_000), `maxFileChars` (20_000), `protocol` (a built-in text; `false` = none), `tool`, `onWrite`, `flushOnCompaction` (false) | `memory_view`, `memory_create`, `memory_str_replace`, `memory_insert`, `memory_delete`, `memory_rename` (or the app's `memory` tool) |
-| `eharness/guard` | `guard({ model, … })` | `policy` (a built-in default), `skipRisks` (`['read']`), `skipTools`, `onlyTools`, `transcript` (`{ maxMessages: 20, maxChars: 12_000 }`, transcript only), `maxCallChars` (8 000; longer inputs ask a person), `timeoutMs` (15 000), `maxRetries` (1), `maxConsecutiveDenials` (3; `Infinity` = off), `cache` (`{ maxEntries: 200, ttlMs? }`) | none (a `tool.approve` hook on the shared `createJudge` engine, role `tighten`) |
-| `eharness/group` | `group({ botId, … })`, `routeGroupMessage(group, session, message, options?)` | `botName`, `requireMention` (true), `mentionPatterns`, `replyCountsAsMention` (true), `historyLimit` (20), `maxBotTurns` (`{ count: 3, windowMs: 60_000 }`), `allowBots` (false), `shouldRespond`, `formatSpeaker` | none (kind `group.message`, `metadata.group`) |
-| `eharness/openapi` | `openApiSource({ spec, name, baseUrl, … })` (a tool source) | `headers`, `include`, `exclude`, `names`, `prefix` (`<name>_`), `risk` (from the HTTP method), `maxTools` (64), `defer` (`'auto'`: above 20), `timeoutMs` (30 000), `maxResponseChars` (50 000), `schema`, `useSpecServers` (false), `wrapUntrusted` (true), `fetch` | one tool per selected operation; input `{ path?, query?, headers?, body? }` |
 | `eharness/filesystem/node` (Node-only) | `diskFs({ root, … })`, `mountFs({ mounts })`, `nodeWorkspace({ … })`, `nodeCheckpointStore({ dir, … })`, `compileIgnore()`, `nodeRealpath()` | `diskFs`: `maxFileBytes`, `maxBinaryBytes`, `grepTimeoutMs` (30 000), `grepMaxOutputBytes` (64 MiB), `onGrepFallback`, `.gitignore` subset; spec 08 §8 | none (a `FileSystem` for `filesystem()`) |
 | `eharness/shell` (Node-only) | `shell({ sandbox, … })`, `localSandbox({ root, … })` | `timeoutMs` (120 000), `maxTimeoutMs` (600 000), `maxOutputChars` (30 000), `background` (false), `onTaskEvent`, `toolName` (`bash`), `risk` (`'external'`); sandbox `os`, `env`, `inheritEnv` (false), `shell` | `bash`, with `background`: `bash_output`, `kill_shell`; service `shellTasks`, part `data-shell.output` |
 | `eharness/permissions` | `permissions({ engine })`, `createPermissionEngine({ roots, … })` | `mode` (`'default'`), `rules`, `protectedPaths` (`['.git']`), `builtinAsk`, `readOnlyCommands`, `toolKinds`, `aliases`, `modeCycle`, `classifier` (auto mode), `realpath`, `persist` | none (a `tool.approve` hook, plan mode, output filter) |
@@ -416,9 +427,7 @@ or replaces the default. `eharness/memory` exports `MEMORY_TOOLS`, `MEMORY_FLUSH
 | `eharness/ask` | `ask(options?)`, `pendingQuestions()`, `answerOutput()` | `toolName`, `maxQuestions` (4), `interactive` (true), `whenNoHuman` (`'dismiss'`) | `ask_user_question` (a client tool, or executed with `interactive: false`) |
 | `eharness/web` | `webFetch(options?)`, `webSearch({ search, … })`, constants `WEB_FETCH_TOOL`, `WEB_SEARCH_TOOL` | `webFetch`: `allow`, `deny`, `onlyAllowed`, `maxBytes` (5 MiB), `maxChars` (30 000), `timeoutMs` (15 000), `maxRedirects` (5), `toMarkdown`, `wrapUntrusted` (true), `userAgent`, `resolveHost` (Node: `nodeResolveHost` from `eharness/web/node`), `fetch` | `web_fetch`, `web_search` (risk `'external'`) |
 
-`openApiSource` derives the risk from the HTTP method: `GET`, `HEAD`, `OPTIONS` give `'read'`,
-`DELETE` gives `'destructive'`, the rest `'write'` (override with `risk`). Guides: [guard](https://viandwi24.github.io/eharness/guides/agents/guard/), [group chat](https://viandwi24.github.io/eharness/guides/agents/group-chat/),
-[OpenAPI tools](https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/), [shell](https://viandwi24.github.io/eharness/guides/integrations/shell/), [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/),
+Guides: [shell](https://viandwi24.github.io/eharness/guides/integrations/shell/), [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/),
 [subagents](https://viandwi24.github.io/eharness/guides/agents/subagents/), [ask](https://viandwi24.github.io/eharness/guides/agents/ask/), [web](https://viandwi24.github.io/eharness/guides/integrations/web/).
 
 `FileSystem.move` is optional (atomic rename → `MoveResult`; `inMemoryFs` implements it,

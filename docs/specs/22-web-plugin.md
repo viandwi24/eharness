@@ -107,6 +107,44 @@ abort → `ERROR: the search was aborted`. Unless `wrapUntrusted: false`, the an
 turn through `ctx.turn.addUsage(…, { source: 'web_search' })`. The library has no provider code;
 recipes are in the guide.
 
+### 3.1 `modelSearch(options)` — search through a model with a native search tool
+
+```ts
+modelSearch({
+  model: LanguageModel | (() => LanguageModel)      // read per call
+  tools?: ToolSet | ((f: { allowedDomains?, blockedDomains? }) => ToolSet)   // provider-executed tools
+  providerOptions?: Record<string, unknown> | ((f) => Record<string, unknown>)
+  maxOutputTokens?: number   // default 4096 (MODEL_SEARCH_MAX_OUTPUT_TOKENS)
+  maxSteps?: number          // default 4, used when tools are set
+  timeoutMs?: number         // joined with the call's abort signal
+  prompt?: (query: string) => string
+  generate?: …               // replaces generateText (tests)
+}) => (query, o?: SearchOptions) => Promise<SearchResult>
+```
+
+One `generateText` call with the app's model and the provider's own search. The library imports no
+adapter: the provider tool objects (or `providerOptions`) are built by the app, receive the domain
+filters, and are passed in. Sources are the AI SDK `url` sources plus `results[].url` of tool
+outputs, deduplicated; `usage` and the `model` are returned so the turn is charged. Failures throw
+and `webSearch()` turns them into `ERROR: web search failed: …`; abort gives `ERROR: the search was aborted`.
+
+```ts
+// OpenAI
+modelSearch({ model: openai('gpt-5-mini'), tools: ({ allowedDomains, blockedDomains }) => ({
+  web_search: openai.tools.webSearch({ filters: { allowedDomains, blockedDomains } }) }) })
+// Anthropic (one list or the other)
+modelSearch({ model: anthropic('claude-haiku-5-5'), tools: ({ allowedDomains, blockedDomains }) => ({
+  web_search: anthropic.tools.webSearch_20250305({ maxUses: 5, allowedDomains, blockedDomains }) }) })
+// OpenRouter: the `web` plugin
+modelSearch({ model: openrouter('google/gemini-2.5-flash'), providerOptions: ({ allowedDomains, blockedDomains }) => ({
+  openrouter: { plugins: [{ id: 'web', max_results: 5, include_domains: allowedDomains, exclude_domains: blockedDomains }] } }) })
+// AI Gateway: Perplexity search (`-domain` excludes)
+modelSearch({ model: gateway('anthropic/claude-haiku-4.5'), tools: ({ allowedDomains, blockedDomains }) => ({
+  web_search: gateway.tools.perplexitySearch({ maxResults: 5,
+    search_domain_filter: allowedDomains ?? blockedDomains?.map((d) => `-${d}`) }) }) })
+// then: webSearch({ search: modelSearch(...) })
+```
+
 `o.ctx` (0.13.0) is the plugin's session `HarnessContext`, the same object `webFetch` passes to its
 `allow` / `deny` functions. A `search` function that makes its own paid or audited call uses it to
 attribute, limit or key that call per person or tenant: `ctx.principal` (the turn principal, spec

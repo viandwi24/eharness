@@ -10,6 +10,7 @@ import {
   errorChain,
   messageOf,
   redactProviderMessage,
+  retryHint,
   statusOf,
 } from '../internal/provider-errors.ts'
 
@@ -119,6 +120,52 @@ export interface TurnError {
   code: HarnessErrorCode
   message: string
   details?: Record<string, unknown>
+  /**
+   * Whether trying the same turn again later can succeed: a provider outage, rate limit, timeout,
+   * network failure or unavailable lock service (`true`); a rejected request, auth or credit
+   * error, context overflow, abort or any other error (`false`). Computed from statuses and
+   * codes, not messages (spec 10 §3). Absent when the library cannot tell: an `EH_PROVIDER` /
+   * `EH_RUN_FAILED` (and similar wrapping codes) without a cause known to be transient, e.g. the
+   * failure text of an external agent runtime; treat absent as "not known to be retryable".
+   */
+  retryable?: boolean
+  /** Wait asked by the provider (`Retry-After`), in ms; only with `retryable: true`. */
+  retryAfterMs?: number
+}
+
+/** Codes of `HarnessError`s that are infrastructure failures a later retry can get past. */
+const RETRYABLE_HARNESS_CODES: ReadonlySet<string> = new Set(['EH_LOCK_UNAVAILABLE'])
+/**
+ * Codes of `HarnessError`s that wrap a failure of something else (a provider, an external
+ * runtime, storage): their cause decides, and without a cause that is known to be transient they
+ * stay unclassified (`retryable` absent), so an app may still look at the text.
+ */
+const WRAPPING_HARNESS_CODES: ReadonlySet<string> = new Set([
+  'EH_PROVIDER',
+  'EH_RUN_FAILED',
+  'EH_STORAGE',
+  'EH_COMPACTION_FAILED',
+  'EH_MCP_TIMEOUT',
+])
+
+/** Retry hint of any error (internal): see {@link TurnError.retryable}. */
+export function retryOf(error: unknown): { retryable?: boolean; retryAfterMs?: number } {
+  const chain = errorChain(error)
+  for (const candidate of chain) {
+    if (!isHarnessError(candidate)) continue
+    if (RETRYABLE_HARNESS_CODES.has(candidate.code)) return { retryable: true }
+    if (!WRAPPING_HARNESS_CODES.has(candidate.code)) return { retryable: false }
+    const cause = (candidate as { cause?: unknown }).cause
+    if (cause === undefined) return {}
+    const hint = retryHint(cause)
+    return hint.retryable ? hint : {}
+  }
+  for (const candidate of chain) {
+    if (isGatewayAuthError(candidate) || LoadAPIKeyError.isInstance(candidate)) {
+      return { retryable: false }
+    }
+  }
+  return retryHint(error)
 }
 
 /**
@@ -130,6 +177,7 @@ export function toTurnError(
   log?: (message: string, data?: Record<string, unknown>) => void,
 ): TurnError {
   const { code, message } = describeErrorWithCode(error, log)
-  if (!isHarnessError(error) || error.details === undefined) return { code, message }
-  return { code, message, details: structuredClone(error.details) }
+  const retry = retryOf(error)
+  if (!isHarnessError(error) || error.details === undefined) return { code, message, ...retry }
+  return { code, message, details: structuredClone(error.details), ...retry }
 }

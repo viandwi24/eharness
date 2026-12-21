@@ -24,7 +24,6 @@ import {
   type GuardTranscriptEntry,
   HarnessError,
   type HarnessWarning,
-  type JudgeCoordinator,
 } from '../index.ts'
 import { parseCommand, restrictiveForms } from './command.ts'
 import {
@@ -57,7 +56,7 @@ import {
   toRealPath,
   urlHost,
 } from './rules.ts'
-import { commandOf, createToolTable, fieldOf, type ToolTable } from './tools.ts'
+import { commandOf, createToolTable, fieldOf, splitPathCalls, type ToolTable } from './tools.ts'
 import {
   type AutoAction,
   type AutoClassifier,
@@ -198,8 +197,6 @@ export interface DecideOptions {
   /** The restricted transcript for the classifier (`tool.approve` event `transcript()`). */
   transcript?: () => readonly GuardTranscriptEntry[]
   abortSignal?: AbortSignal
-  /** Passed to the classifier (`AutoClassifierContext.coordinator`): the guard of the same session. */
-  coordinator?: JudgeCoordinator
   /** Passed to the classifier (`AutoClassifierContext.risk`). */
   risk?: string
   /** Session id of the call: its `session` rules apply, other sessions' do not (spec 18 §2). */
@@ -1147,8 +1144,7 @@ export function createPermissionEngine(options: PermissionEngineOptions): Permis
     }
     const ctx: AutoClassifierContext = { transcript }
     if (opts.abortSignal !== undefined) ctx.abortSignal = opts.abortSignal
-    if (opts.coordinator !== undefined && opts.toolCallId !== undefined) {
-      ctx.coordinator = opts.coordinator
+    if (opts.toolCallId !== undefined) {
       ctx.toolCallId = opts.toolCallId
       if (opts.risk !== undefined) ctx.risk = opts.risk
     }
@@ -1305,10 +1301,18 @@ export function createPermissionEngine(options: PermissionEngineOptions): Permis
   ): PermissionDecision => {
     activeSession = session
     try {
-      return decideNow(call, modeOverride)
+      const parts = splitPathCalls(call, tools.spec(call.toolName))
+      if (parts.length === 1) return decideNow(call, modeOverride)
+      return strictest(parts.map((part) => decideNow(part, modeOverride)))
     } finally {
       activeSession = undefined
     }
+  }
+  /** The strictest of several decisions: denied, then user-approval, then approved. */
+  const strictest = (decisions: PermissionDecision[]): PermissionDecision => {
+    const rank = (d: PermissionDecision): number =>
+      d.status === 'denied' ? 2 : d.status === 'user-approval' ? 1 : 0
+    return decisions.reduce((a, b) => (rank(b) > rank(a) ? b : a))
   }
   const decideNow = (call: PermissionCall, modeOverride?: PermissionMode): PermissionDecision => {
     const m = modeOverride ?? mode
@@ -1420,19 +1424,33 @@ export function createPermissionEngine(options: PermissionEngineOptions): Permis
     async decideAsync(call: PermissionCall, opts: DecideOptions = {}): Promise<PermissionDecision> {
       const m = opts.mode ?? mode
       let decision: PermissionDecision
-      if (options.realpath === undefined && options.containsProtected === undefined) {
-        decision = decide(call, opts.mode, opts.session)
-      } else {
-        const found = await resolveCallPaths(call)
-        const hits = await lookIntoRecursiveReads(call, found, opts.session)
+      const parts = splitPathCalls(call, tools.spec(call.toolName))
+      const decideOne = async (part: PermissionCall): Promise<PermissionDecision> => {
+        if (options.realpath === undefined && options.containsProtected === undefined) {
+          return decide(part, opts.mode, opts.session)
+        }
+        const found = await resolveCallPaths(part)
+        const hits = await lookIntoRecursiveReads(part, found, opts.session)
         resolvedPaths = found
         recursiveHits = hits
         try {
-          decision = decide(call, opts.mode, opts.session)
+          return decide(part, opts.mode, opts.session)
         } finally {
           resolvedPaths = undefined
           recursiveHits = undefined
         }
+      }
+      if (
+        parts.length === 1 &&
+        options.realpath === undefined &&
+        options.containsProtected === undefined
+      ) {
+        // no await before the classifier starts: a synchronous mode switch right after must see it
+        decision = decide(call, opts.mode, opts.session)
+      } else {
+        const decided: PermissionDecision[] = []
+        for (const part of parts) decided.push(await decideOne(part))
+        decision = strictest(decided)
       }
       if (decision.auto !== 'classify') return decision
       if (classifier === undefined) {

@@ -443,7 +443,7 @@ describe('built-in connectors', () => {
       enablement: { 'builtin:files': { capabilities: { edit: 'off', delete: 'off' } } },
     })
     expect(received).toEqual(['read_file', 'list_files', 'grep', 'glob'])
-    expect(out.rules.deny.sort()).toEqual(['delete_file', 'edit_file', 'write_file'])
+    expect(out.rules.deny.sort()).toEqual(['delete_file', 'edit_file', 'move_file', 'write_file'])
     expect(out.rules.allow).toEqual([]) // builtin allow adds no rule
     expect(out.rules.pinnedAsk).toEqual([]) // builtin asks are never pinned
   })
@@ -522,7 +522,7 @@ describe('built-in connectors', () => {
       definitions: defs,
       connections: await store.list(),
       agent: { id: 'a1' },
-      enablement: { 'builtin:team': { enabled: 'on' } },
+      enablement: { 'builtin:agents': { enabled: 'on' } },
     })
     expect(on.plugins.map((p) => p.name)).toEqual(['ws', 'team-p'])
   })

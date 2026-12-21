@@ -2,6 +2,7 @@
   "eharness": [
     "CLIENT_TOOL_TIMED_OUT",
     "DEFAULT_JUDGE_MAX_CALL_CHARS",
+    "DEFAULT_WARNING_DEDUPE_WINDOW_MS",
     "DENIED_NEW_INPUT",
     "FILE_UNAVAILABLE",
     "FINAL_ANSWER_RECORDED",
@@ -32,8 +33,10 @@
     "compileGitignorePattern",
     "compileGlobRegExp",
     "computeCost",
+    "createDedupedWarningLog",
     "createJudge",
     "createKindMessage",
+    "createObserver",
     "defineDataPart",
     "defineHarnessAgent",
     "defineMessageKind",
@@ -56,7 +59,6 @@
     "isPrivateHost",
     "isRecord",
     "isUuidV7",
-    "judgeCoordinator",
     "lookupModel",
     "messageToChunks",
     "modelsDevCatalog",
@@ -64,12 +66,17 @@
     "normalizeRootedPath",
     "observeModel",
     "openRouterCatalog",
+    "pageSessions",
     "parseSkillMarkdown",
     "providerReportedCost",
+    "retryDelay",
+    "sessionTitle",
     "settledCostOf",
+    "shouldRetry",
     "statelessPattern",
     "stripLeakedToolMarkup",
     "toolTraits",
+    "trimLinePattern",
     "unsafePatternReason",
     "untrustedContent",
     "uuidv7",
@@ -250,11 +257,13 @@
     "detectMediaType",
     "filesystem",
     "fsSkillSource",
+    "grepContent",
     "inMemoryCheckpointStore",
     "isFileMediaRef",
     "loadProjectInstructions",
     "looksBinary",
     "normalizePath",
+    "parseEditInput",
     "projectInstructions",
     "rewindFiles",
     "splitLines",
@@ -273,17 +282,6 @@
     "nodeContainsProtected",
     "nodeRealpath",
     "nodeWorkspace"
-  ],
-  "eharness/group": [
-    "group",
-    "routeGroupMessage"
-  ],
-  "eharness/guard": [
-    "GUARD_ASK",
-    "GUARD_BREAKER",
-    "GUARD_DENIED",
-    "GUARD_UNAVAILABLE",
-    "guard"
   ],
   "eharness/handoff": [
     "HANDOFF_CANCELLED_TEXT",
@@ -391,9 +389,6 @@
     "MEMORY_TOOLS",
     "executeMemoryCommand",
     "memory"
-  ],
-  "eharness/openapi": [
-    "openApiSource"
   ],
   "eharness/permissions": [
     "AUTO_PAUSED_REASON",
@@ -557,8 +552,10 @@
     "todos"
   ],
   "eharness/web": [
+    "MODEL_SEARCH_MAX_OUTPUT_TOKENS",
     "WEB_FETCH_TOOL",
     "WEB_SEARCH_TOOL",
+    "modelSearch",
     "webFetch",
     "webSearch"
   ],

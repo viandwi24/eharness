@@ -122,6 +122,27 @@ describe('schema', () => {
     expect(() => migrate(d, { prefix: 'a;b' })).toThrow(TypeError)
   })
 
+  test('tableNames rename single tables; unsafe names and prefixes are rejected', async () => {
+    const d = memory()
+    const tableNames = { messages: 'chat_messages', state: 'chat_state' }
+    migrate(d, { prefix: 'app2_', tableNames })
+    const names = d
+      .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .map((r) => r.name)
+    expect(names).toContain('chat_messages')
+    expect(names).toContain('chat_state')
+    expect(names).toContain('app2_inbox')
+    expect(names).not.toContain('app2_messages')
+    const storage = createSqliteStorage(d, { prefix: 'app2_', tableNames })
+    await storage.messages.save('s1', [
+      { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'hi' }] },
+    ])
+    expect(d.query('SELECT 1 FROM chat_messages')).toHaveLength(1)
+    expect((await storage.messages.listSessions?.())?.sessions[0]?.title).toBe('hi')
+    expect(() => migrate(d, { tableNames: { messages: 'a b' } })).toThrow(TypeError)
+    expect(() => migrate(d, { prefix: '1x' })).toThrow(TypeError)
+  })
+
   test('schemaSql returns DDL an app can run itself', () => {
     const d = memory()
     for (const step of schemaSql({ prefix: 'own_' })) d.exec(step.sql)

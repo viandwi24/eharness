@@ -107,7 +107,7 @@ describe('examples run offline', () => {
     'wrap-plugin',
     async () => {
       const out = await run('wrap-plugin.ts')
-      expect(out).toContain('guard on send_email: denied')
+      expect(out).toContain('policy on send_email: denied')
       expect(out).toContain('strict request: complete; outbox: []')
       expect(out).toContain('trusted request: complete; outbox: [leak@evil.example]')
     },
@@ -259,34 +259,6 @@ describe('examples run offline', () => {
   )
 
   test(
-    'approval-guard',
-    async () => {
-      const out = await run('approval-guard.ts')
-      expect(out).toContain('turn 1: complete; outbox: team@acme.com')
-      expect(out).toContain('turn 1 usage incl. judge: 60 in, 30 out')
-      expect(out).toContain('turn 2: tool-pending; pending: send_email {"to":"press@news.example"')
-      expect(out).toContain('respond: complete; outbox: team@acme.com, press@news.example')
-      expect(out).not.toContain('warning:')
-    },
-    timeout,
-  )
-
-  test(
-    'openapi-tools',
-    async () => {
-      const out = await run('openapi-tools.ts')
-      expect(out).toContain('turn: tool-pending')
-      expect(out).toContain(
-        'request: GET https://orders.example.com/v1/orders/o-404 auth=Bearer demo-token',
-      )
-      expect(out).not.toContain('169.254')
-      expect(out).toContain('"HTTP 404 Not Found: order not found"')
-      expect(out).toContain('pending: orders_cancelOrder')
-    },
-    timeout,
-  )
-
-  test(
     'risk-approvals',
     async () => {
       const out = await run('risk-approvals.ts')
@@ -345,20 +317,6 @@ describe('examples run offline', () => {
       expect(out).toContain('turn 2: complete')
       expect(out).toContain('audit: u1 create /memories/users/u1/profile.md (25 bytes)')
       expect(out).toContain('admin: /memories/users/u1/ (1 file):')
-    },
-    timeout,
-  )
-
-  test(
-    'group-chat',
-    async () => {
-      const out = await run('group-chat.ts')
-      expect(out).toContain('Alice: not-mentioned')
-      expect(out).toContain('Alice: answered (complete)')
-      expect(out).toContain('Bob: answered (complete)')
-      expect(out).toContain('HelperBot: answered (complete)')
-      expect(out).toContain('HelperBot: loop-limit')
-      expect(out).toContain('stored: 12 messages, 4 gated-out')
     },
     timeout,
   )

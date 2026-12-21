@@ -44,7 +44,7 @@ export interface TurnEndFacts {
   sessionId: string
   turnId: string
   stop: string
-  error?: { code: string; message: string } | undefined
+  error?: { code: string; message: string; retryable?: boolean } | undefined
 }
 
 /** What `observe` decided for a failed turn. */

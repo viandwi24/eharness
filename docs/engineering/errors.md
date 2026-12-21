@@ -68,9 +68,9 @@ All are stable and delivered through `onWarning` (default: `console.warn`). Grou
 | MCP | `W_MCP_DRIFT` |
 | Messages and stream | `W_INVALID_MESSAGE`, `W_REPAIRED_MESSAGE`, `W_UNKNOWN_DATA_PART`, `W_UNKNOWN_STORED_PART`, `W_WRITE_OUTSIDE_TURN`, `W_TRANSIENT_OVERRIDE`, `W_INVARIANT_VIOLATION`, `W_STREAM_LOG_FAILED` |
 | Compaction and context | `W_COMPACTION_FAILED`, `W_COMPACTION_FLUSH_SKIPPED`, `W_CONTEXT_TRUNCATED`, `W_OVERFLOW_RETRY`, `W_CONTEXT_THRASH`, `W_CACHE_BUST` |
-| Loop, budget, output | `W_CONTINUE_LIMIT`, `W_LOOP_STUCK`, `W_BUDGET`, `W_BUDGET_LEDGER_FAILED`, `W_MODEL_UNPRICED`, `W_DEFAULT_CONTEXT_WINDOW`, `W_OUTPUT_INVALID` |
+| Loop, budget, output | `W_CONTINUE_LIMIT`, `W_LOOP_STUCK`, `W_BUDGET`, `W_BUDGET_LEDGER_FAILED`, `W_MODEL_UNPRICED`, `W_DEFAULT_CONTEXT_WINDOW`, `W_DEFAULT_STORAGE`, `W_OUTPUT_INVALID` |
 | Hooks, sessions, inbox | `W_HOOK_FAILED`, `W_HOOK_TIMEOUT`, `W_SESSION_OPTIONS_IGNORED`, `W_ABORT_UNSUPPORTED`, `W_INBOX_FAILED`, `W_INBOX_DEAD_LETTER` |
-| Shipped plugins | `W_GUARD_UNAVAILABLE` (`eharness/guard`, deprecated module), `W_WEB_NO_RESOLVER` (`eharness/web`), `W_PERMISSION_SESSION_RULE_GLOBAL` (`eharness/permissions`) |
+| Shipped plugins | `W_WEB_NO_RESOLVER` (`eharness/web`), `W_PERMISSION_SESSION_RULE_GLOBAL` (`eharness/permissions`) |
 
 ## Codes outside `codes.ts`
 

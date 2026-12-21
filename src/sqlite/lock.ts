@@ -18,7 +18,7 @@ export interface SqliteLockOptions extends AdapterOptions {
  * same owner by a holder this process does not know is taken over at once (P62 workstream E).
  */
 export function sqliteLock(driver: SqlDriver, options: SqliteLockOptions = {}): SessionLock {
-  const t = tables(options.prefix).locks
+  const t = tables(options.prefix, options.tableNames).locks
   const now = clock(options)
   const leaseMs = options.ms ?? 30_000
   const defaultInstance = options.owner ?? uuidv7()

@@ -3,11 +3,9 @@
  * `next`, per-request configuration from `ctx.runtime`, boot validation, shipped plugins.
  */
 import { describe, expect, test } from 'bun:test'
-import { tool } from 'ai'
 import { z } from 'zod/v4'
 import { inMemoryFs } from '../filesystem/memory.ts'
 import { filesystem } from '../filesystem/plugin.ts'
-import { guard } from '../guard/index.ts'
 import {
   defineDataPart,
   defineHarnessAgent,
@@ -217,52 +215,6 @@ describe('wrapPlugin', () => {
   test('a renamed wrapper is a different plugin (name, namespace)', () => {
     const wrapped = wrapPlugin(base([]), { name: 'renamed' })
     expect(wrapped.name).toBe('renamed')
-  })
-
-  test('wraps guard: per-request judge model and a tighten-only combination', async () => {
-    const judgeA = scriptedModel([{ text: '{"decision":"allow","reason":"fine."}' }])
-    const judgeB = scriptedModel([{ text: '{"decision":"deny","reason":"nope."}' }])
-    const sent: string[] = []
-    const wrapped = wrapPlugin(guard({ model: judgeA }), {
-      session: (ctx, next) =>
-        ctx.runtime.judge === undefined
-          ? next()
-          : next.using(guard({ model: ctx.runtime.judge as never })),
-      hooks: {
-        'tool.approve': async (_ctx, _e, next) => {
-          const status = await next()
-          // never loosen: only pass the guard's own answer through
-          return status === 'approved' ? 'not-applicable' : status
-        },
-      },
-    })
-    const send = (to: string) => ({ toolCalls: [{ toolName: 'send_email', input: { to } }] })
-    const { agent } = agentOf(
-      [wrapped],
-      {
-        approval: { risk: { external: 'approved' } },
-        tools: {
-          send_email: tool({
-            description: 'Send an email.',
-            inputSchema: z.object({ to: z.string() }),
-            metadata: { risk: 'external' },
-            execute: async ({ to }) => {
-              sent.push(to)
-              return `Sent to ${to}`
-            },
-          }),
-        },
-      },
-      [send('a@x.com'), { text: 'done' }, send('b@x.com'), { text: 'done' }, { text: 'done' }],
-    )
-    await agent.session('s1').send('mail a').result
-    expect(judgeA.calls).toHaveLength(1)
-    expect(sent).toEqual(['a@x.com'])
-    await agent.session('s2', { runtime: { judge: judgeB } }).send('mail b').result
-    expect(judgeB.calls).toHaveLength(1)
-    expect(judgeA.calls).toHaveLength(1)
-    expect(sent).toEqual(['a@x.com'])
-    await agent.close()
   })
 
   test('wraps memory: roots stay, the wrapper adds its own instructions per session', async () => {

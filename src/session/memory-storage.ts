@@ -8,12 +8,14 @@
  */
 import type { MessageAdapter, SessionStateSnapshot, StateAdapter } from '../agent/session-types.ts'
 import { invalidInputError } from '../errors.ts'
+import { pageSessions, sessionTitle } from './list-sessions.ts'
 
 type StoredMessage = Parameters<MessageAdapter['save']>[1][number]
 
 /** Private in-memory `MessageAdapter` (see `eharness/storage/memory`). */
 export function defaultMemoryMessages(): MessageAdapter {
   const sessions = new Map<string, Map<string, StoredMessage>>()
+  const times = new Map<string, { createdAt: number; updatedAt: number }>()
 
   const sorted = (sessionId: string): StoredMessage[] => {
     const messages = sessions.get(sessionId)
@@ -45,10 +47,27 @@ export function defaultMemoryMessages(): MessageAdapter {
         stored = new Map()
         sessions.set(sessionId, stored)
       }
-      for (const message of structuredClone(messages)) stored.set(message.id, message)
+      for (const message of structuredClone(messages)) {
+        if (!stored.has(message.id)) {
+          const at = Date.now()
+          const t = times.get(sessionId)
+          if (t === undefined) times.set(sessionId, { createdAt: at, updatedAt: at })
+          else t.updatedAt = Math.max(t.updatedAt, at)
+        }
+        stored.set(message.id, message)
+      }
     },
     async lastId(sessionId) {
       return sorted(sessionId).at(-1)?.id ?? null
+    },
+    async listSessions(query = {}) {
+      const candidates = [...sessions.entries()].map(([id, messages]) => ({
+        id,
+        createdAt: times.get(id)?.createdAt ?? 0,
+        updatedAt: times.get(id)?.updatedAt ?? 0,
+        messageCount: messages.size,
+      }))
+      return pageSessions(candidates, query, (id) => sessionTitle(sorted(id)))
     },
   }
 }

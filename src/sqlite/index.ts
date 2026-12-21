@@ -40,4 +40,4 @@ export {
   type SqliteStorageOptions,
 } from './storage.ts'
 export { type SqliteStreamLogOptions, sqliteStreamLog } from './stream-log.ts'
-export type { AdapterOptions } from './util.ts'
+export type { AdapterOptions, TableNames } from './util.ts'

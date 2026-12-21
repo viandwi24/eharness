@@ -68,7 +68,13 @@
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { OpenAPIHono } from '@hono/zod-openapi'
-import { errorText, type ModelCatalog, uuidv7 } from 'eharness'
+import {
+  createDedupedWarningLog,
+  createObserver,
+  errorText,
+  type ModelCatalog,
+  uuidv7,
+} from 'eharness'
 import { HARNESS_PROFILE_KIND } from 'eharness/harness'
 import { type SecretVault, sealedProfileStore } from 'eharness/providers'
 import { websocket } from 'hono/bun'
@@ -260,7 +266,6 @@ import { INSTRUCTION_METADATA } from './infra/eh/instruction-marks.ts'
 import { type LibraryChange, libraryFs } from './infra/eh/library-fs.ts'
 import { sqliteLibraryStore } from './infra/eh/library-store.ts'
 import { createModeService } from './infra/eh/mode-service.ts'
-import { createObserver } from './infra/eh/observe.ts'
 import { needsToolsOf } from './infra/eh/order-tools.ts'
 import type { PersonaIntake } from './infra/eh/persona-plugin.ts'
 import { sqliteProfileStore } from './infra/eh/profile-store.ts'
@@ -291,7 +296,6 @@ import { withThreadActivity } from './infra/eh/thread-activity.ts'
 import { sqliteToolUsage, warmTools } from './infra/eh/tool-usage.ts'
 import { createTurnRetryService, type TurnRetryService } from './infra/eh/turn-retry-service.ts'
 import { sqliteUploadStore } from './infra/eh/upload-store.ts'
-import { createDedupedWarningLog } from './infra/eh/warning-log.ts'
 import type { WorkQueueIntake } from './infra/eh/work-queue-plugin.ts'
 import { createEventStream } from './infra/events/stream.ts'
 import {
@@ -961,7 +965,7 @@ export function compose(config: ServerConfig): Server {
   let routines: RoutineService | undefined
   // the automatic retry of transient failures: late-bound, it needs the factory and the app deps
   let turnRetries: TurnRetryService | undefined
-  const observer = createObserver({ log: (message) => console.warn(message) })
+  const observer = createObserver({ log: (line) => console.warn(`team: ${line}`) })
   const logWarning = createDedupedWarningLog({})
   const factory = createAgentFactory({
     sqlite: conn.sqlite,

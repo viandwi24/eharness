@@ -26,6 +26,7 @@ shell({
     monitorIntervalMs?: number  // min. time between two notify_on events. Default 5000
   }
   onTaskEvent?: (e: ShellTaskEvent) => void | Promise<void>   // §5; overrides the default ctx.session.inject
+  persistCwd?: boolean          // default true: the cwd carries between calls of a session (§2)
   toolName?: string             // default 'bash'
   risk?: ToolRisk               // default 'external'
 }): HarnessPlugin<'shell', ShellDataParts>
@@ -71,7 +72,7 @@ hint text and the task output cap constant (1 MB, §2) are internal.
 
 ### `bash`
 
-Input: `{ command, description?, timeoutMs? }`; with `background`: plus `run_in_background?`,
+Input: `{ command, description?, workdir?, timeoutMs? }`; with `background`: plus `run_in_background?`,
 `notify_on?`. `metadata.risk` = `risk` (default `'external'`). The description is the text in
 `src/shell/texts.ts` (`BASH_DESCRIPTION` with the timeouts filled in, plus `BACKGROUND_NOTE` when
 `background` is on). When the sandbox exposes `state()` (`localSandbox` does) a sandbox line is
@@ -86,10 +87,25 @@ Foreground result (always a string, never a throw):
 | Situation | Result |
 |---|---|
 | finished | `<output>\nExit code <n> · <s>s` (only the footer when there is no output); a non-zero code is **not** an error |
-| timed out | `<output>\n(timed out after <n>s)`; the process group is killed |
+| timed out | `<output>\n(timed out after <n>s and was killed; the output above is partial. For a long command: run it with run_in_background: true or raise timeoutMs (now <ms>, max <ms>))`; the hints are listed only when available (background enabled, timeout below the max); the process group is killed |
 | aborted (turn abort) | `<output>\n(aborted after <s>s)` |
 | cannot start | `ERROR: could not start the command: <message>` |
 | other failure | `ERROR: <message>` |
+
+**Working directory.** `workdir` is relative to the sandbox root (an absolute path is accepted when it is
+inside the root) and must stay inside it: a path outside, through a symlink, or missing is an
+`ERROR: workdir …` result and nothing runs. With `persistCwd` (default) and a sandbox that exposes
+`root` (`localSandbox` does) the plugin keeps the final physical directory of each foreground
+call per session (the session closure) and starts the next call there; `workdir` applies to that one call only
+(a call with `workdir` does not change the carried directory, so the next call starts where the
+previous persisted call ended). A persisted directory that no longer exists falls back to the root
+(a short note in the footer) instead of failing the command. The command is wrapped in the shell: `trap 'printf … "$(pwd -P)"' EXIT` reports the final
+directory on a unique marker line that is stripped from the output and the live stream (also when the marker is split across chunks; a missing marker, e.g. an overridden trap or `exec`, keeps the previous cwd), `cd -- <dir>`
+enters the start directory. This works for every sandbox (local, OS sandbox, bubblewrap, seatbelt)
+because it is plain shell. A final directory outside the root resets the cwd to the root and adds
+`cwd left the project root, reset to the root` to the footer. The footer shows ` · cwd <relative>`
+only when the cwd is not the root. Background tasks start in the cwd at launch (or `workdir`) and do
+not change it. With `persistCwd: false` every call starts in the root (or `workdir`).
 
 Output is stdout and stderr interleaved as they arrive, capped at `maxOutputChars`: the first
 `min(10 000, max/3)` characters, `\n… [<n> characters omitted] …\n`, and the tail. Memory is

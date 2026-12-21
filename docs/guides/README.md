@@ -12,6 +12,8 @@ New here? Read [getting started](https://viandwi24.github.io/eharness/guides/age
 | [Which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) | the 33 entry points in three groups, when you need each, its stability label (stable, experimental, deprecated) and a 20-line example |
 | [Getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/) | install, a first agent, run it on Node or Bun, offline testing, tools that use the running chat, serving `useChat`, a tour of cost, approvals, waits, memory and several instances, defaults |
 | [Upgrading to 0.7 and 0.8](https://viandwi24.github.io/eharness/guides/production/upgrading/) | 0.7 to 0.8 (renames, removed exports, breaking changes by area, behaviour changes) and 0.6 to 0.7, with migration snippets and known gaps |
+| [Which piece do I need?](choosing.md) | a tiered map of every module (core, coding plugins, platform modules) with maturity, a "I want to build X" table, the agent options by group and the one path for models |
+| [Build a coding agent](build-a-coding-agent.md) | a minimal terminal coding agent: filesystem, shell, permissions, todos, storage and a streaming session loop |
 | [Reference](reference.md) | every option, method, stop reason, error and warning at a glance |
 
 ## Build an agent
@@ -44,7 +46,6 @@ New here? Read [getting started](https://viandwi24.github.io/eharness/guides/age
 |---|---|
 | [Approvals and interaction](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/) | tool approval by policy or risk, audit hook, approval inbox, client tools, regenerate/edit, steer, queue, wake |
 | [Permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/) | `eharness/permissions`: rules, modes, plan mode, shell analysis, protected paths; autonomous, CLI and web/server setups |
-| [Approval guard](https://viandwi24.github.io/eharness/guides/agents/guard/) | `guard()`: an LLM judge that can only tighten, the restricted transcript, cache, circuit breaker, cost |
 | [LLM judge: two modes](https://viandwi24.github.io/eharness/guides/agents/llm-judge/) | the approval guard (`tighten`) vs permissions auto mode (`decide`): one shared engine, when to use which, combining them |
 | [Frontend tools and page context](https://viandwi24.github.io/eharness/guides/agents/client-tools/) | request-declared client tools and page context: opt-in, validation, approval, timeouts, the cache cost |
 | [Ask the user](https://viandwi24.github.io/eharness/guides/agents/ask/) | `ask()`: multiple-choice questions, answering through the pending state, non-interactive fallback |
@@ -57,8 +58,6 @@ New here? Read [getting started](https://viandwi24.github.io/eharness/guides/age
 |---|---|
 | [Todos](https://viandwi24.github.io/eharness/guides/agents/todos/) | the `todos()` plugin: checklist tool, rendering, reminders, enforcement |
 | [Memory](https://viandwi24.github.io/eharness/guides/agents/memory/) | the `memory()` plugin: per-user memory files, read-only roots, pinned files, audit, provider memory tools |
-| [OpenAPI tools](https://viandwi24.github.io/eharness/guides/integrations/openapi-tools/) | `openApiSource()`: curate operations, base URL and auth, risk and approval, limits |
-| [Group chat](https://viandwi24.github.io/eharness/guides/agents/group-chat/) | `group()`: answer only when addressed, history of missed messages, bot-to-bot loop limit |
 | [Subagents](https://viandwi24.github.io/eharness/guides/agents/subagents/) | the `subagent()` plugin: child sessions, approvals inline / parked / by policy, background children, the manual pattern |
 | [Chunked work](https://viandwi24.github.io/eharness/guides/agents/chunked-work/) | process thousands of items without filling the context: collector and ingest, code pre-filter, manifest and resume, findings per chunk, reduce, report |
 | [Code sandbox](https://viandwi24.github.io/eharness/guides/integrations/code-sandbox/) | `eharness/code`: `run_python` over the virtual file system, incremental sync and compare-and-set write-back, drivers and isolation, packages, disposable sandboxes, connector, `sync: false` |

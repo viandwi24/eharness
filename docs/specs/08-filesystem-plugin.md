@@ -22,14 +22,19 @@ export interface FileSystem {
   list(prefix?: string): Promise<FileMeta[]>
   /** Optional fast paths; the plugin falls back to list+read when absent. */
   stat?(path: string): Promise<FileMeta | null>
-  grep?(pattern: RegExp, opts?: { prefix?: string; maxHits?: number }): Promise<GrepHit[]>
+  grep?(pattern: RegExp, opts?: GrepOptions): Promise<GrepHit[]> // { prefix?, maxHits?, maxPerFile?, glob? }
+  grepEngine?(): Promise<'linear' | 'backtracking'>
   /**
    * Optional fast path of the `glob` tool. `pattern` is relative to `prefix` (a
    * directory prefix ending in `/`) and uses the glob syntax of §3; at most `limit` files, any order.
    */
   glob?(pattern: string, opts: { prefix: string; limit: number }): Promise<FileMeta[]>
-  /** Optional: atomic rename of one file; never overwrites `to`. */
-  move?(from: string, to: string, opts?: { ifVersion?: string }): Promise<MoveResult>
+  /**
+   * Optional: atomic rename of one file; never overwrites `to` unless `opts.overwrite` (then `to`
+   * is replaced in the same step, never deleted first; an adapter that ignores `overwrite`
+   * answers `'exists'`).
+   */
+  move?(from: string, to: string, opts?: { ifVersion?: string; overwrite?: boolean }): Promise<MoveResult>
   /** Optional (§14): states of a file, newest first. */
   versions?(path: string): Promise<FileVersion[]>
   /** Optional (§14): content of one listed state; `null` if unknown or pruned. */
@@ -75,11 +80,16 @@ Rules for adapters:
   given, is the stored version. Conditional writes and deletes are atomic compare-and-set.
 - `grep` (optional; `diskFs` may use ripgrep, bounded by `grepTimeoutMs` / `grepMaxOutputBytes` and falling back to the JS path, reported through `onGrepFallback`): lines are split on `\n` with a trailing `\r` removed; `line` is 1-based;
   hits sorted by path then line, at most `maxHits`; `prefix` has the `list` semantics; the
-  pattern's `g`/`y` flags must not make matching stateful. The tool only passes patterns of its
-  conservative safe subset (§3: at most one variable-width quantifier, no quantified groups), a syntactic guard, not a guarantee: an adapter that pushes `grep`
-  down (a database, a search service) should run a linear-time engine (e.g. RE2) or apply the
-  same limits — at most 512 pattern characters, only the first 2 000 characters of each line
-  matched (`inMemoryFs` does) — so a model's pattern cannot freeze the process or the backend.
+  pattern's `g`/`y` flags must not make matching stateful. `GrepOptions` (all optional, additive
+  since 0.9): `maxPerFile` caps hits per file, `glob` only searches files matching the `glob`
+  syntax relative to `prefix`; an adapter may ignore both (the tool filters and caps again).
+  `grepEngine()` (optional) says whether the regex engine is `'linear'` (ripgrep, RE2: the tool
+  skips its safe-subset check, §3) or `'backtracking'` (the default when absent: the check
+  applies). An adapter that answers `'linear'` must still guard its own backtracking fallback
+  with `unsafePatternReason` (`diskFs` does: it throws `invalid pattern: …`; `mountFs` is linear
+  only when every mount is). Whatever the engine, apply at most 512 pattern characters and match
+  only the first 2 000 characters of each line (`inMemoryFs` does), so a model's pattern cannot
+  freeze the process or the backend.
 - `move` (optional): `to` gets the content — and therefore the version — of `from` and
   `from` disappears, as one atomic step. Checks in this order: `from` missing → `'missing'`;
   `ifVersion` given and not the version of `from` → `'conflict'` (with `currentVersion`); `to`
@@ -119,7 +129,7 @@ export interface FilesystemOptions {
   /** Max characters returned by read_file per call. Default 50_000. */
   maxReadChars?: number
   /** Which tools to expose. Default all. */
-  tools?: Array<'list_files' | 'read_file' | 'write_file' | 'edit_file' | 'delete_file' | 'grep' | 'glob'>
+  tools?: Array<'list_files' | 'read_file' | 'write_file' | 'edit_file' | 'move_file' | 'delete_file' | 'grep' | 'glob'>
   /**
    * Maps an exception thrown by an adapter method to the model-visible text. Default:
    * `ERROR: <message>` (a leading `Error: ` dropped). Return `undefined` to rethrow (an ordinary
@@ -209,12 +219,13 @@ directory, and is not checkpointed. Other cleanup (age based) is the application
 
 | Tool | Input | Behaviour |
 |---|---|---|
-| `list_files` | `{ prefix? }` | paths + sizes, hidden prefixes excluded |
+| `list_files` | `{ prefix?, depth?, ignore? }` | paths + sizes, hidden prefixes excluded, at most 500 entries |
 | `read_file` | `{ path, offset?, limit?, charOffset? }` | line-numbered text window; records `lastRead[path] = version`; images (and PDFs with `media.pdf`) are shown as media (§12) |
-| `write_file` | `{ path, content }` | create or overwrite; overwrite requires a prior read with matching version |
+| `write_file` | `{ path, content }` | create (missing parent directories are created by the adapter) or overwrite; overwrite requires a prior read with matching version and keeps the file's CRLF line endings and BOM |
 | `edit_file` | `{ path, old_string, new_string, replace_all? }` or `{ path, edits }` | smart replace (§4); requires prior read; `edits` = 1–50 `{ old_string, new_string, replace_all? }`, all or nothing |
+| `move_file` | `{ path, to, overwrite? }` | move or rename one file (the destination's parent directories are created); needs an adapter with `move`; never replaces an existing file unless `overwrite` (which needs a prior read of the destination) |
 | `delete_file` | `{ path }` | requires prior read; respects `isUndeletable` |
-| `grep` | `{ pattern, prefix? }` | regex, max 50 hits |
+| `grep` | `{ pattern, prefix?, glob?, ignoreCase?, outputMode?, context?, before?, after?, headLimit?, offset? }` | regex per line; content / files / count modes, paged (default 250) |
 | `glob` | `{ pattern, path? }` | files matching a glob under `path` (default `/`), max 200 |
 
 All tools **return strings**, except `read_file` of an image or PDF, which returns a media
@@ -235,7 +246,12 @@ Exact formats (model-visible, api-stability.md):
 - Invalid path → `ERROR: invalid path: <reason>` (reason from `normalizePath`; `write_file` on `/`
   → `the path does not name a file`).
 - `list_files`: one line `<path> (<size> bytes)` per visible file, sorted; none →
-  `No files under <prefix>.`
+  `No files under <prefix>.` `depth` (1–20) lists that many directory levels below the prefix and
+  shows each deeper directory as one `<dir>/ (<n> files)` line at the position of its first file.
+  `ignore` (up to 20 globs, relative to the prefix, `glob` syntax; a pattern without `/` matches at
+  any depth and a directory name skips its whole subtree) leaves files out; an invalid one →
+  `ERROR: invalid ignore pattern <p>: <reason>`. At most 500 entries, then
+  `(Showing 500 of <n> entries. Narrow with prefix, collapse with depth, skip with ignore, or find files with glob.)`
 - `read_file`: `offset` is the 1-based first line (default 1), `limit` the line count (default and
   maximum 2000). Lines are split like `grep` (a final line break does not start a line) and shown
   `cat -n` style: the number right-aligned to 6 characters, a tab, the text. `charOffset` (default
@@ -252,10 +268,35 @@ Exact formats (model-visible, api-stability.md):
   `charOffset` at or past the end of a non-empty line →
   `ERROR: charOffset <c> is past the end of line <o> (<len> characters)`; missing →
   `ERROR: file not found: <path>`. Every successful read records `lastRead[path]`.
-- `write_file` → `Created <path> (<bytes> bytes).` / `Wrote <path> (<bytes> bytes).`
+- `read_file` of a **large text file** (`FileMeta.large`, over the adapter's whole-file limit; needs
+  `FileSystem.readRange`): `offset` / `limit` read a window without loading the rest, numbered with
+  the file's own line numbers; the continuation hint omits `of <n>` while the end was not reached.
+  Without `offset` and `limit`: `ERROR: <path> is a large text file (<bytes> bytes) and cannot be
+  read whole. Read it in windows with offset and limit (at most 2000 lines per call), or find the
+  part you need with grep.` `write_file` / `edit_file` on one: `ERROR: <path> is too large to
+  overwrite|edit (<bytes> bytes). …`. A leading BOM is never shown.
+- `write_file` → `Created <path> (<bytes> bytes).` / `Wrote <path> (<bytes> bytes).` An existing
+  file that is uniformly CRLF stays CRLF even though the model sends `\n` (a file with mixed endings
+  is written as given); an existing UTF-8 BOM is kept by the adapter.
+- `move_file` → `Moved <from> to <to>.`; missing source → `ERROR: file not found: <from>`; existing
+  destination without `overwrite` → `ERROR: <to> already exists; pick another path, or set
+  overwrite to true to replace it (read it first).`; with `overwrite`, an unread destination →
+  `ERROR: read <to> with read_file before overwriting it.` (`STALE:` when it changed); the move then
+  passes `overwrite: true` to `fs.move` (the destination is never deleted first, so a failed move
+  loses nothing; an adapter that ignores it → `ERROR: this file system cannot replace <to> by
+  moving; …`); a case-only rename (`Foo.ts` → `foo.ts`) on a case-insensitive file system is
+  allowed (the adapter checks it is the same file); adapter
+  without `move` → `ERROR: this file system cannot move files; …`. Policy: the source needs write
+  and delete rights, the destination write rights (`REJECTED:`). Emits a `delete` change for the
+  source and a `create` for the destination; `lastRead` follows the file. `eharness/permissions`
+  classifies it as a write and checks both paths (`pathFields`, spec 18).
 - `edit_file` → `Edited <path> (1 replacement).` / `(<n> replacements).`; missing file →
   `ERROR: file not found: <path> (use write_file to create it)`; smart replace failures →
-  `ERROR: <reason>`.
+  `ERROR: <reason>`. A match that was not exact appends ` Note: <how it matched>.` (§4).
+- `parseEditInput(input: unknown): ParsedFileEdit[] | undefined` (and the `EditFileInput` /
+  `EditFileEntry` types) normalise a recorded `edit_file` input for permission prompts, diffs and
+  tool cards: `edits[]` when present, else the single pair; malformed entries are skipped,
+  `undefined` when nothing usable is there; it never throws.
 - `edit_file` with `edits`: exactly one form per call — both →
   `ERROR: pass either old_string and new_string, or edits, not both.`, neither →
   `ERROR: pass old_string and new_string, or edits.`, `old_string` without `new_string` (or the
@@ -292,36 +333,63 @@ Exact formats (model-visible, api-stability.md):
   `REJECTED: <path>: extension not allowed (allowed: .md, .pine).`
 - Hidden prefixes: `read_file` answers exactly like a missing file, `list_files` / `grep` skip
   them (a hidden prefix lists `No files under <prefix>.`), mutations are `REJECTED`.
-- `grep`: `pattern` is a JavaScript regular expression without flags, matched per line (only
-  the first 2 000 characters of a line are matched; a pattern without regex metacharacters is a
-  plain substring search); `ERROR: invalid pattern: <message>` when it does not compile.
-  A **leading inline flag group** `(?i)`, `(?s)`, `(?m)` (models write it from other engines) is
-  stripped and becomes the matching JS flag (`i`, `s`, `m`); a literal pattern with a flag is
-  matched as a regex, not as a plain substring. Inline groups anywhere else are not JS syntax:
-  the error then adds a hint that they are accepted only at the very start.
-  **Safe subset** — a conservative guard against slow backtracking, so an accepted
-  pattern is at worst quadratic in the 2 000 scanned characters (a few ms per line). The rule,
-  exactly: at most 512 characters; **at most one variable-width quantifier in the whole pattern**,
-  counting `*`, `+`, `?`, their lazy variants, `{n,}` and `{n,m}` with m > n (a fixed `{n}` on a
-  single atom is fine); **no quantified group** — `(…)` or `(?:…)` followed by any quantifier,
-  even a fixed `{n}`; no backreferences; no lookarounds. Alternation is allowed (outside
-  quantified groups, which do not exist). So `foo|bar`, `import .* from`, `^\s*export`,
-  `[A-Z][a-z]+Error`, `a.{0,90}b` work, while `.*foo.*bar`, `\w+\d{0,99}x`,
-  `(\d+\.)+\d+`, `(ab){3}` are refused with
-  `ERROR: invalid pattern: <reason>. grep accepts only a safe subset of regular expressions: at
-  most one variable-width quantifier (*, +, ?, {n,m}) in the whole pattern, no quantified groups,
-  no backreferences or lookarounds. Search for a plain literal, or split the search into simpler
-  ones.` — reason `longer than 512 characters`, `more than one variable-width quantifier`,
-  `a quantified group`, `backreferences are not supported` or
-  `lookaround assertions are not supported`. One line
-  `<path>:<line>: <text>` per hit (text cut to 300 characters + ` …`; a cut line ends with
-  ` (match at charOffset=<c>)`, the 0-based character offset of the first match, for
-  `read_file`), sorted by path and line,
-  at most 50, then `(Stopped at 50 matches; narrow the pattern or the prefix.)` when more exist;
-  none → `No matches.` The adapter's `grep` (when implemented) is always tried first, with a
-  budget of 500 hits; hidden and unlisted hits are filtered out afterwards. When the adapter
-  returned a full budget and fewer than 51 hits remain visible (hidden files used up the
-  budget), the tool falls back to list + read, so hidden files never hide visible hits.
+- `grep`: `pattern` is a JavaScript regular expression, matched per line (only the first 2 000
+  characters of a line are matched; a pattern without regex metacharacters and flags is a plain
+  substring search); `ERROR: invalid pattern: <message>` when it does not compile. `ignoreCase`
+  adds the `i` flag. A **leading inline flag group** `(?i)`, `(?s)`, `(?m)` (models write it from
+  other engines) is stripped and becomes the matching JS flag; inline groups anywhere else are not
+  JS syntax and the error adds a hint that they are accepted only at the very start.
+  - `glob` filters files (the `glob` tool's syntax, relative to `prefix`); a pattern without `/`
+    matches at any depth (`*.ts` = `**/*.ts`, like ripgrep). Invalid → `ERROR: invalid glob: <reason>`.
+  - `outputMode`: `content` (default) one line `<path>:<line>: <text>` per hit (text cut to 300
+    characters + ` …`; a cut line ends with ` (match at charOffset=<c>)`, the 0-based offset of the
+    first match, for `read_file`); `files` one matching path per line; `count` `<path>:<n>` per file
+    and a last line `(<n> matches in <m> files.)`. Sorted by path, then line.
+  - `context` (0–10) lines before and after each content hit, `before` / `after` override it.
+    Context lines are `<path>-<line>- <text>`, overlapping windows merge, and non-adjacent groups
+    are separated by a `--` line. Context is read with `read_file`'s reader (`fs.read`).
+  - Paging: `headLimit` (1–1000, default 250) entries per call (matches, files or per-file counts),
+    `offset` entries skipped. When more exist: `(Showing matches <a>-<b>. More exist: pass
+    offset=<b> to continue, raise headLimit (max 1000), or narrow with glob, prefix or a more
+    specific pattern.)` (`files` instead of `matches` in the other modes); a later page ends with
+    `(Showing matches <a>-<b> of <n>.)`; an offset past the end → `No more matches (offset <o> is
+    past the <n> found).`; none → `No matches.` A search that had to stop early (time budget of
+    15 s for the plugin's own scan, or the hit budget in `count` mode) ends with a note that it was
+    cut short / the counts are partial.
+  - **Safe subset, in-process engine only.** The regular expression engine of `inMemoryFs`, of the
+    plugin's own list + read scan and of the `diskFs` JavaScript fallback backtracks, so a model
+    pattern must pass `unsafePatternReason` there, after `trimLinePattern` drops a leading `.*` /
+    `^.*` and a trailing `.*` / `.*$` (they never change which lines match: `.*foo.*bar` is
+    searched as `foo.*bar`); an adapter whose `grepEngine()` answers
+    `'linear'` (ripgrep, RE2) skips the check for `fs.grep` (its own fallback paths still apply it).
+    Any other in-process execution of the model pattern is gated the same way, whatever the
+    engine: the match-offset hint on a cut line is skipped for an unsafe pattern, and the plugin's
+    list + read scan returns the invalid-pattern error. The JavaScript fallback runs the trimmed
+    pattern. Parts of a group that has alternatives (`(?:\.|)`) may all be skipped (an empty or
+    other branch), so none of them separates two repeating parts. `diskFs` runs ripgrep with
+    `--crlf` (so `foo$` matches CRLF lines like the JS path) and its `!.git` / `!node_modules`
+    globs come last (the later glob wins).
+    The rule keeps every accepted pattern at worst quadratic in the 2 000 scanned characters: at
+    most 512 characters; no backreferences or lookarounds; a *repeated* group (`(…)*`, `(…)+`,
+    `(…){n,}`) holds only a plain sequence — no quantifier and no alternation inside, except
+    alternatives that are plain literals with different first characters (`(foo|bar)+`); an
+    optional group `(…)?` may hold anything; at most 6 optional parts (`?`, `*`, `{0,n}`, optional
+    groups); and no two repeating parts are *coupled*: scanning forward from one, another repeating
+    part is reached before a part the first cannot match. A part that must match next and that the
+    first cannot match (`\s+\w+`) or a literal it cannot match (`\w+@\w+`) separates them.
+    Accepted: `function\s+\w+\s*\(`, `export (async )?function`, `class\s+\w+(\s+extends\s+\w+)?`,
+    `\w+@\w+\.\w+`, `import .* from`, `foo|bar`, `(foo|bar)+x`. Refused: `(a+)+$`, `(a|a)*b`,
+    `.*foo.*bar`, `\w+\s*\w+`, `(ab)+\d+`, `a?a?a?a?a?a?a?aaaaaaa`, `(a|b)\1`. The refusal is
+    `ERROR: invalid pattern: <reason>. <GREP_PATTERN_RULE>` with reason `longer than 512
+    characters`, `backreferences are not supported`, `lookaround assertions are not supported`,
+    `a quantifier inside a repeated group (nested quantifiers)`, `an alternation inside a repeated
+    group`, `overlapping repeating parts` or `more than 6 optional parts`.
+  - The adapter's `grep` (when implemented) is always tried first, with `{ prefix, maxHits, maxPerFile?,
+    glob? }` and a budget of `max(2000, offset + headLimit + 1)` hits (20 000 in `count` mode;
+    `files` mode asks for 1 hit per file); the tool filters the hits again (hidden, unlisted, glob,
+    per-file cap), so an adapter may ignore `maxPerFile` and `glob`. When the adapter returned a full
+    budget and too few hits remain visible (hidden files used up the budget), the tool falls back to
+    list + read (one read per file, stopping as soon as enough hits are known).
 - Order of checks for mutations: path → policy (`REJECTED`) → existence → read-before-write →
   staleness → operation (`CONFLICT`). Adapter exceptions (I/O failures, e.g. a binary or
   oversized file) are mapped by `onAdapterError`: by default the tool returns
@@ -344,8 +412,26 @@ Exact formats (model-visible, api-stability.md):
   first line is indented, whole lines are replaced from the line start (`new_string` carries its
   own indentation, so nothing is indented twice); an unindented needle keeps the file's
   indentation of the first line. Whitespace-normalized: every whitespace run counts as one space.
-  `new_string` is inserted verbatim; `replace_all` replaces all non-overlapping matches. An empty
-  `old_string` or one equal to `new_string` → `ERROR:`.
+  An exact match inserts `new_string` verbatim; after a line-trimmed or whitespace-normalized match
+  the indentation *style* of `new_string` is converted to the file's (the file uses tabs and the
+  model wrote spaces, or the reverse: the model's indent unit of 2–4 spaces becomes one tab, a tab
+  becomes the file's space unit); depth is never shifted. The tool result then ends with
+  ` Note: old_string matched only after …` (with `; new_string was re-indented …` when it changed).
+  `replace_all` replaces all non-overlapping matches. An empty `old_string` or one equal to
+  `new_string` → `ERROR:`.
+- **Fallbacks** (only when the cascade found nothing, each accepted only for a unique match, or any
+  number with `replace_all`): (1) every non-empty line of `old_string` starts with a `read_file`
+  line prefix (`<spaces><n><tab>` or `<spaces><n>→`): the prefixes are stripped (from `new_string`
+  too when all its lines carry one); (2) curly quotes (`‘ ’ “ ”`) are read as straight ones (a 1:1
+  mapping; `new_string` is inserted as given). The result carries a `Note:` saying which.
+- **Line endings and BOM:** `edit_file` matches and edits in LF text (an `old_string` with `\r\n`
+  also matches) and restores line endings per line: lines it did not touch keep their own ending
+  byte for byte (mixed files stay mixed), changed lines take the ending of the line they replaced,
+  new lines the dominant ending of the file (`\r\n` when more frequent than a bare `\n`).
+  `write_file` over an existing file converts to CRLF only when that file is uniformly CRLF. A
+  UTF-8 BOM: `diskFs.read` / `readRange` strip it (consumers never see it, versions ignore it);
+  `diskFs.write` keeps the BOM of an existing file when the new content has none (also through
+  `mountFs`); `inMemoryFs` keeps content as given. Helpers in `src/filesystem/eol.ts` (not public API).
 - **Optimistic lock:** all writes use `ifVersion` with the version read; `{ ok: false }` →
   `CONFLICT:`.
 - `lastRead` lives in `ctx.state` (`plugins.filesystem.lastRead`: path → version), so it survives
@@ -443,14 +529,20 @@ contract: `stat`, `grep`, `glob`, `move`, `readBytes` and `writeBytes`; it passe
   text file over `maxFileBytes` (the limit in the message follows the option); the filesystem
   plugin turns the exception into `ERROR: …` (§2, `onAdapterError`). `list`, `glob` and `stat`
   show binary files (`binary: true`, `size` in bytes, version = SHA-1 of the bytes) up to
-  `maxBinaryBytes`; `grep` skips them; text files over `maxFileBytes` are skipped. `readBytes`
+  `maxBinaryBytes`; `grep` skips them. Text files over `maxFileBytes` (up to `maxBinaryBytes`) are
+  listed too, marked `large: true` on their `FileMeta`; `read` refuses them but
+  `readRange(path, { offset, limit })` streams only the requested lines (`FileRange`: `content`,
+  `startLine`, `endLine`, `hasMore`, `totalLines` once the end was reached), which is what
+  `read_file` uses with `offset` / `limit`; `grep` does not search them and edits are refused.
+  Larger files stay invisible. `mountFs` forwards `readRange`. `readBytes`
   throws `too large file: <path> (up to 10 MB only)` above `maxBinaryBytes`; special files throw
   the binary error.
 - **Writes.** Content goes to a temp file next to the target and is renamed over it (atomic on the
   same volume); the mode of an existing file (e.g. `+x`) is carried over. Parent directories are
   created. `ifVersion` is compare-and-set under a per-path in-process mutex (not a cross-process
   lock: two processes writing the same file can still race). `move` is `rename` under the mutexes
-  of both paths, never overwrites, and creates parent directories.
+  of both paths, creates parent directories, and replaces `to` only with `overwrite: true` (`rename`
+  is atomic; a case-only rename on a case-insensitive volume is recognised by inode).
 - **Ignore rules** hide paths from `list`, `grep` and `glob` (explicit `read`/`write` still work):
   `.git/` and `node_modules/` at any depth, always; the root `.gitignore` unless
   `ignore.gitignore` is `false`; then `ignore.hidden` (extra patterns in the same syntax). The

@@ -28,6 +28,42 @@ export interface MessageAdapter<M extends UIMessage = UIMessage> {
   save(sessionId: string, messages: M[]): Promise<void>
   /** Optional: id of the newest message, for multi-instance cache validation. */
   lastId?(sessionId: string): Promise<string | null>
+  /**
+   * Optional: the stored sessions, most recently updated first (ties: id descending). Adapters
+   * that cannot enumerate sessions omit it; callers must check for it.
+   */
+  listSessions?(query?: ListSessionsQuery): Promise<ListSessionsResult>
+}
+
+/** Query of {@link MessageAdapter.listSessions}. */
+export interface ListSessionsQuery {
+  /** Page size. Default 50, at most 200. */
+  limit?: number
+  /** `nextCursor` of the previous page (opaque). */
+  cursor?: string
+  /** Case-insensitive substring of the session id or its title. */
+  search?: string
+  /** Only sessions whose id starts with this prefix (e.g. an owner or project namespace). */
+  idPrefix?: string
+}
+
+/** One stored session, derived from its messages. */
+export interface StoredSessionSummary {
+  id: string
+  /** Epoch ms when the first message was stored. */
+  createdAt: number
+  /** Epoch ms when the newest message was first stored. */
+  updatedAt: number
+  messageCount: number
+  /** Preview of the first user message with text (whitespace collapsed, at most 80 characters). */
+  title?: string
+}
+
+/** Result of {@link MessageAdapter.listSessions}. */
+export interface ListSessionsResult {
+  sessions: StoredSessionSummary[]
+  /** Present when more sessions follow; pass it as `cursor`. */
+  nextCursor?: string
 }
 
 /** Options of {@link HarnessSession.compact} (this call only). */

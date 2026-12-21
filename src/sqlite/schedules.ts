@@ -27,7 +27,7 @@ export function sqliteScheduleStore(
   driver: SqlDriver,
   options: AdapterOptions = {},
 ): ScheduleStore {
-  const t = tables(options.prefix).schedules
+  const t = tables(options.prefix, options.tableNames).schedules
 
   const read = (id: string): Schedule | undefined => {
     const row = one<Row>(driver, `SELECT doc, version FROM ${t} WHERE id = ?`, [id])

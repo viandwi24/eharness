@@ -442,7 +442,7 @@ describe('connect flows', () => {
         'planning',
         'web',
         'ask',
-        'team',
+        'agents',
         'github',
         'mcp-remote',
       ]),
@@ -767,11 +767,11 @@ describe('enablement', () => {
     // the Team connector is the lead's
     const team = (await call(server, 'GET', `/agents/${writer.id}/connectors`)).json
       .connectors as Json[]
-    expect(team.find((c) => c.connectorId === 'team')).toBeUndefined()
+    expect(team.find((c) => c.connectorId === 'agents')).toBeUndefined()
     const lead = server.deps.agents.getBySlug('lead')
     const ofLead = (await call(server, 'GET', `/agents/${lead?.id}/connectors`)).json
       .connectors as Json[]
-    expect(ofLead.find((c) => c.connectorId === 'team')).toMatchObject({ enabled: true })
+    expect(ofLead.find((c) => c.connectorId === 'agents')).toMatchObject({ enabled: true })
   })
 
   test('capability modes: most restrictive wins, writes of external connectors are pinned, even in Bypass', async () => {

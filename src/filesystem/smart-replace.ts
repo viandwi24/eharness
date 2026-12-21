@@ -6,12 +6,19 @@
  * @see docs/specs/08-filesystem-plugin.md#4-editing-rules-from-the-predecessor-harness-proven-in-production
  */
 
-/** Which cascade level matched. */
-export type ReplaceStrategy = 'exact' | 'line-trimmed' | 'whitespace-normalized'
+/**
+ * Which level matched: the cascade levels, then the two last-resort fallbacks (the `old_string`
+ * carried the `read_file` line-number prefixes / curly quotes where the file has straight ones).
+ */
+export type ReplaceStrategy =
+  'exact' | 'line-trimmed' | 'whitespace-normalized' | 'line-prefix-stripped' | 'quote-normalized'
 
-/** Result of {@link smartReplace}. `error` is model-readable text without the `ERROR:` prefix. */
+/**
+ * Result of {@link smartReplace}. `error` is model-readable text without the `ERROR:` prefix.
+ * `note` is a short remark for the model when the match was not exact.
+ */
 export type SmartReplaceResult =
-  | { ok: true; content: string; count: number; strategy: ReplaceStrategy }
+  | { ok: true; content: string; count: number; strategy: ReplaceStrategy; note?: string }
   | { ok: false; error: string }
 
 /** A match as a half-open range `[start, end)` of the original content. */
@@ -108,27 +115,147 @@ function whitespaceRanges(content: string, needle: string): Range[] {
   }))
 }
 
-function apply(content: string, ranges: Range[], replacement: string): string {
-  let out = ''
-  let at = 0
-  for (const range of ranges) {
-    out += content.slice(at, range.start) + replacement
-    at = range.end
-  }
-  return out + content.slice(at)
-}
-
 const LEVELS: Array<[ReplaceStrategy, (content: string, needle: string) => Range[]]> = [
   ['exact', exactRanges],
   ['line-trimmed', lineTrimmedRanges],
   ['whitespace-normalized', whitespaceRanges],
 ]
 
+const leadingWs = (line: string): string => /^[ \t]*/.exec(line)?.[0] ?? ''
+
+function gcd(a: number, b: number): number {
+  return b === 0 ? a : gcd(b, a % b)
+}
+
+/** The indent unit (in spaces) of the space-only indentations given: their gcd, 2..8, else `fallback`. */
+function spaceUnit(indents: string[], fallback: number): number {
+  let unit = 0
+  for (const indent of indents) if (/^ +$/.test(indent)) unit = gcd(unit, indent.length)
+  return unit >= 2 && unit <= 8 ? unit : fallback
+}
+
+/**
+ * Adapt the indentation style of `newString` to the matched file text after a tolerant match: the
+ * file uses tabs but the model wrote spaces (or the reverse), so every line's leading whitespace is
+ * converted (the model's indent unit, 2..4 spaces, becomes one tab; a tab becomes the file's space
+ * unit). Indentation depth is never shifted: `newString` is taken as written otherwise. Returns
+ * `newString` unchanged when the styles agree.
+ */
+export function reindent(oldString: string, matched: string, newString: string): string {
+  const fileIndents = matched
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map(leadingWs)
+  const tabs = fileIndents.filter((w) => w.startsWith('\t')).length
+  const spaces = fileIndents.filter((w) => w.startsWith(' ')).length
+  if (tabs === spaces) return newString
+  const newLines = newString.replace(/\r\n/g, '\n').split('\n')
+  const modelIndents = [...oldString.replace(/\r\n/g, '\n').split('\n'), ...newLines]
+    .filter((line) => line.trim() !== '')
+    .map(leadingWs)
+  const modelUnit = Math.min(spaceUnit(modelIndents, 4), 4)
+  const fileUnit = spaceUnit(fileIndents, 4)
+  return newLines
+    .map((line) => {
+      const ws = leadingWs(line)
+      if (ws === '') return line
+      const body = line.slice(ws.length)
+      if (tabs > spaces && !ws.includes('\t')) {
+        const count = Math.floor(ws.length / modelUnit)
+        return '\t'.repeat(count) + ' '.repeat(ws.length - count * modelUnit) + body
+      }
+      if (spaces > tabs && ws.includes('\t')) return ws.replace(/\t/g, ' '.repeat(fileUnit)) + body
+      return line
+    })
+    .join('\n')
+}
+
+function apply(
+  content: string,
+  ranges: Range[],
+  replacement: string | ((range: Range) => string),
+): string {
+  let out = ''
+  let at = 0
+  for (const range of ranges) {
+    out +=
+      content.slice(at, range.start) +
+      (typeof replacement === 'string' ? replacement : replacement(range))
+    at = range.end
+  }
+  return out + content.slice(at)
+}
+
+/** Curly quotes as straight ones (same length, so match ranges carry over). */
+const straightQuotes = (text: string): string =>
+  text.replace(/[\u2018\u2019\u201A\u201B]/g, "'").replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+
+/** The `read_file` line prefixes: `   12\t` (eharness), `12\t` or `   12→`. */
+const LINE_PREFIX = /^ *\d+(?:\t|→)/
+
+/** `text` without read-output line prefixes, or `undefined` when its lines do not all carry one. */
+function stripLinePrefixes(text: string): string | undefined {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const filled = lines.filter((line) => line.trim() !== '')
+  if (filled.length === 0 || !filled.every((line) => LINE_PREFIX.test(line))) return undefined
+  return lines.map((line) => line.replace(LINE_PREFIX, '')).join('\n')
+}
+
+const NOT_FOUND =
+  'old_string was not found (compared exactly, per trimmed line and with whitespace collapsed); read the file again and copy the text exactly'
+
+/** Run the cascade; `undefined` when nothing matched. */
+function cascade(
+  content: string,
+  oldString: string,
+  newString: string,
+  replaceAll: boolean,
+): SmartReplaceResult | undefined {
+  for (const [strategy, find] of LEVELS) {
+    const ranges = find(content, oldString)
+    if (ranges.length === 0) continue
+    if (ranges.length > 1 && !replaceAll) {
+      return {
+        ok: false,
+        error: `old_string matches ${ranges.length} places; add surrounding lines to make it unique, or set replace_all to change every match`,
+      }
+    }
+    if (strategy === 'exact') {
+      return {
+        ok: true,
+        content: apply(content, ranges, newString),
+        count: ranges.length,
+        strategy,
+      }
+    }
+    let reindented = false
+    const out = apply(content, ranges, (range) => {
+      const adapted = reindent(oldString, content.slice(range.start, range.end), newString)
+      if (adapted !== newString) reindented = true
+      return adapted
+    })
+    return {
+      ok: true,
+      content: out,
+      count: ranges.length,
+      strategy,
+      note: `old_string matched only after ${strategy === 'line-trimmed' ? 'ignoring indentation and trailing whitespace' : 'collapsing whitespace'}${reindented ? "; new_string was re-indented to the file's tabs/spaces" : ''}`,
+    }
+  }
+  return undefined
+}
+
 /**
  * Replace `oldString` with `newString` in `content` using the cascade exact → line-trimmed
  * (whole lines compared with surrounding whitespace ignored) → whitespace-normalized (every
  * whitespace run counts as one space). The first level with a match decides; more than one
- * match at that level without `replaceAll` is an error. `newString` is inserted verbatim.
+ * match at that level without `replaceAll` is an error. An exact match inserts `newString`
+ * verbatim; after a tolerant match its indentation is converted to the file's style
+ * (tabs or spaces) and the result says which level matched. When nothing matches, two careful
+ * fallbacks run, each accepted only when it yields a unique match (or `replaceAll`): the
+ * `read_file` line-number prefixes stripped from `oldString`, and curly quotes read as straight
+ * ones. Line endings are not handled here: pass LF text (the file tools normalise).
  */
 export function smartReplace(
   content: string,
@@ -142,20 +269,41 @@ export function smartReplace(
   if (oldString === newString) {
     return { ok: false, error: 'old_string and new_string are identical; nothing to change' }
   }
-  for (const [strategy, find] of LEVELS) {
-    const ranges = find(content, oldString)
-    if (ranges.length === 0) continue
-    if (ranges.length > 1 && !replaceAll) {
+  const direct = cascade(content, oldString, newString, replaceAll)
+  if (direct !== undefined) return direct
+
+  // fallback 1: the model copied the line-number prefixes of the read output
+  let candidate = oldString
+  let candidateNew = newString
+  const stripped = stripLinePrefixes(oldString)
+  let prefixes = false
+  if (stripped !== undefined && stripped.trim() !== '') {
+    prefixes = true
+    candidate = stripped
+    candidateNew = stripLinePrefixes(newString) ?? newString
+    const found = cascade(content, candidate, candidateNew, replaceAll)
+    if (found?.ok === true) {
       return {
-        ok: false,
-        error: `old_string matches ${ranges.length} places; add surrounding lines to make it unique, or set replace_all to change every match`,
+        ...found,
+        strategy: 'line-prefix-stripped',
+        note: 'old_string carried read_file line-number prefixes; they were stripped (never include them)',
       }
     }
-    return { ok: true, content: apply(content, ranges, newString), count: ranges.length, strategy }
   }
-  return {
-    ok: false,
-    error:
-      'old_string was not found (compared exactly, per trimmed line and with whitespace collapsed); read the file again and copy the text exactly',
+  // fallback 2: curly vs straight quotes (a 1:1 character mapping, so ranges carry over)
+  const plainContent = straightQuotes(content)
+  const plainNeedle = straightQuotes(candidate)
+  if (plainContent !== content || plainNeedle !== candidate) {
+    const ranges = exactRanges(plainContent, plainNeedle)
+    if (ranges.length === 1 || (ranges.length > 1 && replaceAll)) {
+      return {
+        ok: true,
+        content: apply(content, ranges, candidateNew),
+        count: ranges.length,
+        strategy: 'quote-normalized',
+        note: `old_string matched after reading curly quotes as straight ones${prefixes ? ' and stripping line-number prefixes' : ''}; new_string was inserted as given`,
+      }
+    }
   }
+  return { ok: false, error: NOT_FOUND }
 }

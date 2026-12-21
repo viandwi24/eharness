@@ -13,7 +13,9 @@ Reading order for a new contributor (human or agent):
    from other frameworks.
 
 Using eharness (not contributing)? Start with the [README](../README.md), then
-[which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) (the 33 entry points in three groups with stability
+[which piece do I need?](guides/choosing.md) (tiers, maturity, what to build with what, agent options
+by group, models) and [build a coding agent](guides/build-a-coding-agent.md) (a 100-line terminal
+agent), then the website's [which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) (the 33 entry points in three groups with stability
 labels), then the [guides](guides/README.md) (index of every guide), beginning with
 [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/); for production read
 [production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/) and the
@@ -46,9 +48,9 @@ is needed and what breaks without it, pointing at real code.
 | 12 | [models-and-cost](specs/12-models-and-cost.md) | Model catalog (`models`, `modelsDevCatalog`, `lookupModel`), pricing, `computeCost`, `costUsd`, USD budgets, the cross-session `BudgetLedger` |
 | 13 | [todos-plugin](specs/13-todos-plugin.md) | `eharness/todos`: `todo_write`, `data-todos.list`, reminders, enforcement |
 | 14 | [memory-plugin](specs/14-memory-plugin.md) | `eharness/memory`: memory commands/tools, roots, pinned reminders, `onWrite`, app-supplied tool, `flushOnCompaction` |
-| 15 | [guard-plugin](specs/15-guard-plugin.md) | `eharness/guard`: LLM approval judge on the shared `createJudge` engine — tighten-only, restricted transcript, fast path, verdict cache, circuit breaker, fail closed |
-| 16 | [group-plugin](specs/16-group-plugin.md) | `eharness/group`: should-respond gating, pending history of gated-out messages, speaker metadata, bot-to-bot anti-loop |
-| 17 | [openapi-plugin](specs/17-openapi-plugin.md) | `eharness/openapi`: OpenAPI 3.x → tools — filters, base-URL fence, app-supplied auth, risk from method, `$ref` guard, error strings |
+| 15 | [guard-plugin](specs/15-guard-plugin.md) | Removed in 0.15 (ADR-0077) |
+| 16 | [group-plugin](specs/16-group-plugin.md) | Removed in 0.15 (ADR-0077) |
+| 17 | [openapi-plugin](specs/17-openapi-plugin.md) | Removed in 0.15 (ADR-0077) |
 | 18 | [permissions-plugin](specs/18-permissions-plugin.md) | `eharness/permissions`: `Tool(spec)` rules, modes (incl. Draft `auto` mode and classifier), shell command analysis, protected paths, plan mode, output filtering |
 | 19 | [shell-plugin](specs/19-shell-plugin.md) | `eharness/shell` (Node-only): `bash`, live output, background tasks (`bash_output`, `kill_shell`), `shellTasks`, local sandbox with OS isolation |
 | 20 | [subagent-plugin](specs/20-subagent-plugin.md) | `eharness/subagent`: the `agent` tool, child sessions, approvals inline / park / policy, background agents, `agent_output`, `agent_stop`, Draft agent messaging (`send_message`, names, resume) |
@@ -79,8 +81,9 @@ Specs carry a status line:
 - **Frozen** — public since a release; changes follow `engineering/api-stability.md`.
 
 Specs 01–11 are **Accepted (reviewed for 0.1.0)** and are updated with every release. Specs
-12–27 are **Draft**, labelled with the release that made them public: spec 12 and 13 (0.3), 14
-(0.4), 15–17 (0.5), 18–22 (0.7) and 23–27 (0.8); all stay open to changes under the 0.x rules.
+12–37 are **Draft**, labelled with the release that made them public: spec 12 and 13 (0.3), 14
+(0.4), 18–22 (0.7), 23–27 (0.8) and the later ones as each spec states (15–17 are stubs of
+removed modules); all stay open to changes under the 0.x rules.
 Individual sections of an Accepted spec can be marked **Draft** (spec 02 §3.3 deferred tools
 reminder, spec 03 §10 `<untrusted-content>` frame, spec 08 §13 project instructions); the list and
 the rule are in [api-stability](engineering/api-stability.md#draft-modules-and-sections). All

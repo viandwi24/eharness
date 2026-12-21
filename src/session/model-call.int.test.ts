@@ -65,7 +65,7 @@ describe('model.call hook', () => {
     const run = agent.session('s1').send('hi')
     const result = await run.result
     await settle()
-    expect(warnings).toEqual([])
+    expect(warnings.filter((w) => w.code !== 'W_DEFAULT_STORAGE')).toEqual([])
     expect(events).toHaveLength(2)
     const [a, b] = events as [ModelCallEvent, ModelCallEvent]
     expect(isUuidV7(a.id)).toBe(true)

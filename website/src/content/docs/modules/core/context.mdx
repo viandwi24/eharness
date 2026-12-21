@@ -65,7 +65,7 @@ Tool rules:
 
 ### Tool sources
 
-A `ToolSource` lists tools at runtime. MCP servers and the OpenAPI plugin are sources.
+A `ToolSource` lists tools at runtime. MCP servers are sources.
 
 ```ts
 import { defineToolSource } from 'eharness'
@@ -167,7 +167,7 @@ guard in [Agent and plugins](/modules/core/agent-and-plugins/).
 
 ## Untrusted content
 
-Text that comes from outside (web pages, MCP results, group messages, page context) should be framed
+Text that comes from outside (web pages, MCP results, chat messages, page context) should be framed
 as data. `untrustedContent(text, { source, url?, name? })` wraps it in an `<untrusted-content>` block
 and neutralises tags that could close the frame. `UNTRUSTED_CONTENT_INSTRUCTIONS` is the matching
 instruction text. `neutralizeTags(text, tags)` is the building block.

@@ -4,7 +4,7 @@ Status: **Draft (0.8)**. Module: `src/clock/*`. Builds on spec 01 (plugins) and 
 
 A `datetime` tool, a `sleep` tool (§1.1, ADR-0067) and pure zone arithmetic. Models get dates, weekdays and time differences wrong
 by hand. The module imports core only through `src/index.ts`, uses `Intl.DateTimeFormat` only (no
-date library, runtime-neutral, no Node-only code). Generalised from the team app.
+date library, runtime-neutral, no Node-only code). Generalised from an application-level implementation.
 
 ## 1. Plugin
 

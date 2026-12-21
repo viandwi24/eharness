@@ -35,6 +35,8 @@ export type {
   InjectOptions,
   KindData,
   KindName,
+  ListSessionsQuery,
+  ListSessionsResult,
   MessageAdapter,
   ParentInfo,
   PendingResponse,
@@ -55,6 +57,7 @@ export type {
   SessionUsage,
   StateAdapter,
   SteerDelivery,
+  StoredSessionSummary,
   StreamLogAdapter,
   StreamLogKey,
   StreamLogRead,
@@ -109,6 +112,10 @@ export {
   isHarnessError,
   type WarningCode,
 } from './errors.ts'
+// Low-level utilities (glob, rooted paths, private hosts, regex safety, `errorText`, `isRecord`,
+// `isUuidV7`). They are exported only because shipped modules may import core solely through this
+// file (CLAUDE.md rule 4, ADR-0008). Stable but not a primary API: see "Low-level utilities" in
+// docs/guides/reference.md.
 export {
   compileGitignorePattern,
   compileGlobRegExp,
@@ -134,6 +141,7 @@ export {
   GREP_SCAN_CHARS,
   isLiteralPattern,
   statelessPattern,
+  trimLinePattern,
   unsafePatternReason,
 } from './internal/regex-safety.ts'
 export { errorText, isRecord } from './internal/util.ts'
@@ -143,20 +151,15 @@ export {
   type Judge,
   type JudgeCacheEntry,
   type JudgeCall,
-  type JudgeCallRef,
   type JudgeContext,
-  type JudgeCoordinator,
   type JudgeLimits,
   type JudgeOptions,
   type JudgeOutcome,
-  type JudgeParticipant,
   type JudgeResult,
   type JudgeRole,
   type JudgeStore,
-  type JudgeTightenAnswer,
   JudgeUnavailableError,
   type JudgeVerdict,
-  judgeCoordinator,
 } from './judge/index.ts'
 export { isLongRunCheckpoint, LONG_RUN_CHECKPOINT_STOP } from './loop/long-run-stop.ts'
 export { type DataChunk, type DataPartDef, defineDataPart } from './messages/data-parts.ts'
@@ -245,6 +248,16 @@ export type {
   ThinkingLevel,
   TokenRates,
 } from './models/types.ts'
+export type {
+  DedupedWarningLogOptions,
+  Observer,
+  ObserverOptions,
+} from './observe/index.ts'
+export {
+  createDedupedWarningLog,
+  createObserver,
+  DEFAULT_WARNING_DEDUPE_WINDOW_MS,
+} from './observe/index.ts'
 export type { OutputSpec } from './output/types.ts'
 export { definePlugin } from './plugin/define-plugin.ts'
 export type {
@@ -312,6 +325,8 @@ export type {
   ToolSourceDef,
   ToolsInput,
 } from './registry/types.ts'
+export { type RetryDelayOptions, retryDelay, shouldRetry } from './retry.ts'
+export { pageSessions, sessionTitle } from './session/list-sessions.ts'
 export {
   defineSkill,
   defineSkillSource,

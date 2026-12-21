@@ -9,6 +9,8 @@ export const DEFAULT_TOOL_KINDS: Readonly<ToolKinds> = {
   glob: { kind: 'read', pathField: ['path', 'prefix'], defaultPath: '/', listing: 'paths' },
   edit_file: { kind: 'write', pathField: 'path' },
   write_file: { kind: 'write', pathField: 'path' },
+  // `path` is the source; the destination `to` is checked by the plugin's own path policy
+  move_file: { kind: 'write', pathField: 'path', pathFields: ['path', 'to'] },
   delete_file: { kind: 'write', pathField: 'path' },
   bash: { kind: 'shell', commandField: 'command' },
   bash_output: { kind: 'safe' },
@@ -130,6 +132,29 @@ export function virtualPathOf(
           .some((f) => (record as Record<string, unknown>)[f] !== undefined)
       : false
   return present ? undefined : spec.defaultPath
+}
+
+/**
+ * The calls to decide for `call`: one per path of `spec.pathFields` that is present (each with
+ * that path in the primary `pathField`), else the call itself.
+ */
+export function splitPathCalls(
+  call: PermissionCall,
+  spec: ToolKindSpec | undefined,
+): PermissionCall[] {
+  if (spec?.pathFields === undefined || typeof call.input !== 'object' || call.input === null) {
+    return [call]
+  }
+  const record = call.input as Record<string, unknown>
+  const values = spec.pathFields
+    .map((field) => record[field])
+    .filter((value): value is string => typeof value === 'string' && value !== '')
+  if (values.length < 2) return [call]
+  const primary =
+    typeof spec.pathField === 'string' ? spec.pathField : (spec.pathField?.[0] ?? 'path')
+  const rest = { ...record }
+  for (const field of spec.pathFields) delete rest[field]
+  return values.map((value) => ({ ...call, input: { ...rest, [primary]: value } }))
 }
 
 /** The shell command of a call, if the input has one. */

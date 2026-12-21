@@ -48,8 +48,7 @@ Guides walk through one task at a time. Start with the [Quick start](/quick-star
 |---|---|
 | [Approvals and interaction](/guides/agents/approvals-and-interaction/) | tool approval by policy or risk, audit hook, approval inbox, client tools, regenerate/edit, steer, queue, wake |
 | [Permissions](/guides/agents/permissions/) | `eharness/permissions`: rules, modes, plan mode, shell analysis, protected paths; autonomous, CLI and web/server setups |
-| [Approval guard](/guides/agents/guard/) | `guard()`: an LLM judge that can only tighten, the restricted transcript, cache, circuit breaker, cost |
-| [LLM judge: two modes](/guides/agents/llm-judge/) | the approval guard (`tighten`) vs permissions auto mode (`decide`): one shared engine, when to use which, combining them |
+| [LLM judge](/guides/agents/llm-judge/) | permissions auto mode (`decide`) on the shared `createJudge` engine, custom judges |
 | [Frontend tools and page context](/guides/agents/client-tools/) | request-declared client tools and page context: opt-in, validation, approval, timeouts, the cache cost |
 | [Ask the user](/guides/agents/ask/) | `ask()`: multiple-choice questions, answering through the pending state, non-interactive fallback |
 | [Web fetch and search](/guides/integrations/web/) | `webFetch()` safety rules and `webSearch()` provider recipes |
@@ -61,8 +60,6 @@ Guides walk through one task at a time. Start with the [Quick start](/quick-star
 |---|---|
 | [Todos](/guides/agents/todos/) | the `todos()` plugin: checklist tool, rendering, reminders, enforcement |
 | [Memory](/guides/agents/memory/) | the `memory()` plugin: per-user memory files, read-only roots, pinned files, audit, provider memory tools |
-| [OpenAPI tools](/guides/integrations/openapi-tools/) | `openApiSource()`: curate operations, base URL and auth, risk and approval, limits |
-| [Group chat](/guides/agents/group-chat/) | `group()`: answer only when addressed, history of missed messages, bot-to-bot loop limit |
 | [Subagents](/guides/agents/subagents/) | the `subagent()` plugin: child sessions, approvals inline / parked / by policy, background children, the manual pattern |
 | [Chunked work](/guides/agents/chunked-work/) | process thousands of items without filling the context: collector and ingest, code pre-filter, manifest and resume, findings per chunk, reduce, report |
 | [Code sandbox](/guides/integrations/code-sandbox/) | `eharness/code`: `run_python` over the virtual file system, incremental sync and compare-and-set write-back, drivers and isolation, packages, disposable sandboxes, connector, `sync: false` |

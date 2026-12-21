@@ -1,28 +1,33 @@
 // Sample guide - wrap a plugin per request, and wrap one tool. Shown on "Writing a plugin".
 import { tool } from 'ai'
-import type { LanguageModel } from 'ai'
-import { errorText, withToolExecute, wrapPlugin } from 'eharness'
-import { guard } from 'eharness/guard'
 import { z } from 'zod/v4'
+import { definePlugin, errorText, withToolExecute, wrapPlugin } from 'eharness'
 
-declare const defaultJudge: LanguageModel // yours: the default judge model
+// An inline plugin: its session phase adds a tool whose greeting comes from the plugin options.
+function greeter(options: { greeting: string }) {
+  return definePlugin({
+    name: 'greeter',
+    session: () => ({
+      tools: {
+        greet: tool({
+          description: 'Greet someone',
+          inputSchema: z.object({ name: z.string() }),
+          execute: async ({ name }) => `${options.greeting}, ${name}!`,
+        }),
+      },
+    }),
+  })
+}
 
-export const perRequestGuard = wrapPlugin(guard({ model: defaultJudge }), {
+export const perRequestGreeter = wrapPlugin(greeter({ greeting: 'Hello' }), {
   // per-request options: build the plugin from ctx.runtime and delegate to its session phase
   session: (ctx, next) =>
-    ctx.runtime.judge === undefined
+    ctx.runtime.greeting === undefined
       ? next()
-      : next.using(guard({ model: ctx.runtime.judge as LanguageModel })),
-  hooks: {
-    // combine with the inner answer yourself; never return 'approved' to stay tighten-only
-    'tool.approve': async (_ctx, _event, next) => {
-      const status = await next()
-      return status === 'approved' ? 'not-applicable' : status
-    },
-  },
+      : next.using(greeter({ greeting: String(ctx.runtime.greeting) })),
 })
-// register perRequestGuard in `plugins`; pass the judge per request:
-// session.send('...', { runtime: { judge } })
+// register perRequestGreeter in `plugins`; pass the option per request:
+// session.send('...', { runtime: { greeting: 'Hallo' } })
 
 const base = tool({
   description: 'Look up an order',

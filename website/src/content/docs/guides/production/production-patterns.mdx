@@ -7,8 +7,8 @@ sidebar:
 
 Patterns for running an eharness agent behind a real product: what goes into the prompt without
 being stored, long-term and episodic memory, events from background jobs, several server
-instances, poison items, long waits and webhooks, cross-session budgets, an LLM approval guard,
-browser tools, group bots, OpenAPI tools, scheduled check-ins, skills from a database, and the
+instances, poison items, long waits and webhooks, cross-session budgets,
+browser tools, scheduled check-ins, skills from a database, and the
 security decisions eharness leaves to the application. Every pattern uses public API only and links to its guide.
 
 Rule of thumb: **eharness runs turns; your application owns everything around them** — users and
@@ -21,10 +21,7 @@ permissions, schedules, job queues, databases, and which session a request may t
 - [Poison items and alerting](#poison-items-and-alerting)
 - [Long waits and webhooks](#long-waits-and-webhooks)
 - [Cross-session budgets](#cross-session-budgets)
-- [Guard in production](#guard-in-production)
 - [Browser tools and page context](#browser-tools-and-page-context)
-- [Group bots](#group-bots)
-- [OpenAPI tools](#openapi-tools)
 - [Scheduling and heartbeats](#scheduling-and-heartbeats)
 - [Skills from a database](#skills-from-a-database)
 - [Pipeline workers and tool-heavy agents](#pipeline-workers-and-tool-heavy-agents)
@@ -407,7 +404,7 @@ const { ok, scopes } = await postgresLedger.check([`user:${userId}`])
 - **Reserve before, commit after:** N sessions cannot overshoot by N steps, only by how far an
   estimate was off. A refused reservation stops the turn with `'cost-cap'` and `W_BUDGET`
   (`details.scope: 'ledger'`, `ledgerScope`) before the model is called.
-- **Nested usage counts:** the guard's judge, compaction and flush, `ctx.turn.addUsage`.
+- **Nested usage counts:** an LLM judge (permissions auto mode), compaction and flush, `ctx.turn.addUsage`.
 - **Policy is yours:** scope names are opaque strings. Hierarchy, monthly reset, price lists, soft
   limits and alerts belong in the adapter (see
   [`examples/postgres-budget-ledger.ts`](https://github.com/viandwi24/eharness/blob/main/examples/postgres-budget-ledger.ts)); run
@@ -416,50 +413,6 @@ const { ok, scopes } = await postgresLedger.check([`user:${userId}`])
 
 Guide: [models and cost → budgets across sessions](/guides/integrations/models-and-cost/#budgets-across-sessions).
 Contract: spec 12 §4.1; ADR-0029.
-
-## Guard in production
-
-`guard()` (`eharness/guard`) is a second model on the approval chain that can only
-**tighten**: deny a call with a reason the agent reads, or ask a person. Treat it as one layer
-after deterministic rules, not a replacement:
-
-```ts
-import { defineHarnessAgent } from 'eharness'
-import { guard } from 'eharness/guard'
-
-const agent = defineHarnessAgent({
-  model,
-  models,
-  approval: {
-    // deterministic rules first: destructive always asks a person, the guard reviews the rest
-    risk: { read: 'approved', write: 'approved', external: 'approved', destructive: 'user-approval' },
-  },
-  plugins: [
-    guard({
-      model: 'openai/gpt-5-mini', // cheap and fast; price it in `models` to see USD
-      policy: 'Emails go only to @acme.com addresses the user named. Never delete customer data.',
-      skipTools: ['search_docs'], // calls that never need review
-      timeoutMs: 10_000, // a slow judge escalates to a person
-    }),
-  ],
-})
-```
-
-- **Latency and cost:** one judge call per reviewed, uncached call, before the tool runs.
-  Verdicts are cached per session by tool and input; `respond()` continuations never re-judge.
-  Judge usage is charged to the turn, so budgets and the ledger see it.
-- **Fail closed:** an unavailable judge escalates to a person with `W_GUARD_UNAVAILABLE`; alert
-  when it appears often.
-- **Breaker:** three consecutive denials escalate the next one to a person (a stuck loop should
-  not burn judge calls); tune `maxConsecutiveDenials`.
-- **Audit:** `approval.decided` receives guard denials with `by: 'plugin:guard'`.
-- **Standing grants:** a person's session-wide `always` turns later guard *escalations* into
-  approvals (never a denial). Avoid `remember: 'session'` for tools you want reviewed every time.
-- **It is probabilistic.** Keep least-privilege credentials and sandboxes; do not rely on a judge
-  for anything you could forbid with a rule.
-
-Guide: [approval guard](/guides/agents/guard/). Contract: spec 15; ADR-0030. Runnable:
-[`examples/approval-guard.ts`](https://github.com/viandwi24/eharness/blob/main/examples/approval-guard.ts).
 
 ## Browser tools and page context
 
@@ -494,69 +447,6 @@ export async function POST(req: Request): Promise<Response> {
   secrets or instructions you rely on in it.
 
 Guide: [frontend tools and page context](/guides/agents/client-tools/). Contract: spec 11 §7.1; ADR-0028.
-
-## Group bots
-
-A bot in a group chat must not answer everything, must still know what it missed and must not
-loop with other bots. `eharness/group` decides per incoming message; your channel code
-supplies the facts:
-
-```ts
-import { defineHarnessAgent } from 'eharness'
-import { group, routeGroupMessage } from 'eharness/group'
-
-const groupPlugin = group({ botId, botName: 'Harness', maxBotTurns: { count: 3, windowMs: 60_000 } })
-const agent = defineHarnessAgent({ model, plugins: [groupPlugin] })
-
-export async function onChannelMessage(m: ChannelMessage): Promise<void> {
-  const session = agent.session(`telegram:${m.chatId}`, { acceptClientMetadata: true })
-  const result = await routeGroupMessage(groupPlugin, session, {
-    text: m.text,
-    author: { id: m.authorId, name: m.authorName, isBot: m.isBot },
-    mentionsBot: m.mentionsBot, // the channel adapter's facts
-    replyToBot: m.replyToBot,
-    chatId: m.chatId,
-    messageId: m.id,
-  })
-  if (result.responded) await sendToChannel(m.chatId, result.run)
-}
-```
-
-- **One session per chat**, with `acceptClientMetadata: true` so the speaker survives in storage
-  and the bot-to-bot limit can be derived from history (safe across instances).
-- **Missed messages** are stored as the `group.message` kind and handed, framed as data, to the
-  next answer exactly once (`historyLimit`).
-- **Relevance scoring, personas and "when to chime in"** stay yours (`shouldRespond`).
-- Pair with the [memory plugin](/guides/agents/memory/) for a rolling summary, and with
-  [`ifBusy: 'collect'`](/guides/production/multi-instance/) (the helper's default) for message bursts.
-
-Guide: [group chat](/guides/agents/group-chat/). Contract: spec 16; ADR-0031.
-
-## OpenAPI tools
-
-`openApiSource()` (`eharness/openapi`) turns an OpenAPI 3.x JSON document into tools. In
-production the rules are about **what you do not expose**:
-
-```ts
-import { defineHarnessAgent } from 'eharness'
-import { openApiSource } from 'eharness/openapi'
-
-const orders = openApiSource({ spec: specJson, name: 'orders', baseUrl: 'https://orders.example.com/v1', headers: (ctx) => ({ authorization: `Bearer ${String(ctx.runtime.apiToken)}` }), include: { tags: ['orders'] }, risk: (op) => (op.method === 'get' ? 'read' : 'external') })
-
-const agent = defineHarnessAgent({
-  model,
-  tools: [orders],
-  approval: { risk: { external: 'user-approval', destructive: 'user-approval' } },
-})
-```
-
-- **Curate:** a handful of well-described operations beat a mirror of the whole API.
-- **Credentials:** only through `headers()`, per call, from `ctx.runtime`; never in the spec.
-- **Risk and approval:** the default risk comes from the method; decide what a person confirms
-  with `approval.risk` or add the [guard](/guides/agents/guard/).
-- Failures return as error strings the model can fix; responses are capped.
-
-Guide: [OpenAPI tools](/guides/integrations/openapi-tools/). Contract: spec 17; ADR-0032.
 
 ## Scheduling and heartbeats
 
@@ -792,7 +682,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 - **Do:** offer "remember" only for low-risk tools; use `'once'` for destructive ones (risk
   `'destructive'`, spec 11 §3.2); call `session.clearGrants()` when the user's privileges change
   or another person takes over the session. A standing grant also answers
-  [guard](#guard-in-production) escalations (never a guard denial).
+  approval escalations of a plugin (never a denial).
 
 ### Logs and error texts
 
@@ -848,7 +738,7 @@ const agent = defineHarnessAgent({
 - Nothing the core awaits can hang a turn: hooks, model streams, MCP connects, tool-source listing
   and OAuth requests all have default time limits ([production checklist](/guides/production/production-checklist/#timeouts-and-bounds)).
 - Network defaults fail closed: `eharness/http` accepts only `data:` file URLs from clients,
-  `authorize` returning a non-object answers 401, OAuth refuses private hosts, OpenAPI and MCP
+  `authorize` returning a non-object answers 401, OAuth refuses private hosts, MCP
   results are framed as untrusted content, shell commands inherit only an env allow-list.
 - Nothing is persisted before the commit point of a turn: a failed lock or a rejected input leaves
   storage untouched.

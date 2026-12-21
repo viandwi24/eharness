@@ -44,7 +44,7 @@ const toItem = (row: InboxRow): InboxItem => {
 const DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000
 
 export function sqliteInbox(driver: SqlDriver, options: SqliteInboxOptions = {}): InboxAdapter {
-  const names = tables(options.prefix)
+  const names = tables(options.prefix, options.tableNames)
   const t = names.inbox
   const keys = names.inboxKeys
   const now = clock(options)

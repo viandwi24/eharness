@@ -34,7 +34,7 @@ export const DEFAULT_BUILTIN_ORDER: readonly string[] = [
   'planning',
   'web',
   'ask',
-  'team',
+  'agents',
 ]
 
 /** One tool as the rule compiler sees it. */

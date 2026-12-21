@@ -26,6 +26,12 @@ export {
   rewindFiles,
 } from './checkpoints.ts'
 export { classifyToolResult, type FileToolResultKind } from './classify.ts'
+export {
+  type EditFileEntry,
+  type EditFileInput,
+  type ParsedFileEdit,
+  parseEditInput,
+} from './edit-input.ts'
 export { type CompiledGlob, compileGlob } from './glob.ts'
 export { detectMediaType, looksBinary } from './media.ts'
 export { normalizePath } from './paths.ts'
@@ -47,7 +53,7 @@ export {
   projectInstructions,
 } from './project-instructions.ts'
 export { type FsSkillSourceOptions, fsSkillSource } from './skill-source.ts'
-export { GREP_SCAN_CHARS, splitLines, statelessPattern } from './text.ts'
+export { GREP_SCAN_CHARS, grepContent, splitLines, statelessPattern } from './text.ts'
 export { type FileMediaRef, isFileMediaRef } from './tools.ts'
 export type {
   BinaryFile,
@@ -56,11 +62,13 @@ export type {
   FileEntry,
   FileMeta,
   FilePolicy,
+  FileRange,
   FileSystem,
   FilesystemOptions,
   FileToolName,
   FileVersion,
   GrepHit,
+  GrepOptions,
   MoveResult,
   ToolMediaStore,
   ToolOutputStore,

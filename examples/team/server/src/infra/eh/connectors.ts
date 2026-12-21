@@ -405,7 +405,7 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
       )) as ConnectorView['fields'],
       capabilities: d.capabilities.map(capView),
       builtin: d.source === 'builtin',
-      leadOnly: d.id === 'team',
+      leadOnly: d.id === 'agents',
     }
     if (needsClient) {
       const found = await clientSource(d.id)
@@ -805,7 +805,7 @@ export function createConnectors(options: ConnectorsOptions): ConnectorsRuntime 
       if (d === undefined || !d.scopes.includes(r.scope)) continue
       if (r.scope === 'agent' && r.scopeId !== agent.id) continue
       if (r.scope === 'user') continue
-      if (d.id === 'team' && agent.role !== 'lead') continue
+      if (d.id === 'agents' && agent.role !== 'lead') continue
       const e = entries[r.id]
       const caps = capabilitiesOf(d, r)
       const resolved = resolveModes(caps, r, e)

@@ -22,12 +22,19 @@ import {
 import { basename, delimiter, dirname, join } from 'node:path'
 import { compileGlob } from '../glob.ts'
 import { detectMediaType } from '../media.ts'
-import { statelessPattern } from '../text.ts'
+import {
+  GREP_PATTERN_RULE,
+  grepContent,
+  statelessPattern,
+  trimLinePattern,
+  unsafePatternReason,
+} from '../text.ts'
 import type {
   BinaryFile,
   DeleteResult,
   FileEntry,
   FileMeta,
+  FileRange,
   FileSystem,
   GrepHit,
   MoveResult,
@@ -71,6 +78,7 @@ export interface DiskFsOptions {
   onGrepFallback?: (reason: string) => void
 }
 
+// a UTF-8 BOM is stripped on read (consumers never see it); `write` keeps an existing one
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true })
 
 /** The decoded text of `bytes`, or `null` for a binary file (a NUL byte or invalid UTF-8). */
@@ -127,11 +135,10 @@ async function which(name: string): Promise<string | null> {
  * A `FileSystem` over a real directory.
  *
  * `read` throws a readable `Error` for binary files (`binary file: <path> …`, use `readBytes`) and
- * for text files over `maxFileBytes` (`too large file: <path> (text files up to 2 MB only)`); the
+ * for whole-file reads of text files over `maxFileBytes` (`too large file: <path> (text files up to 2 MB only)`; use `readRange`); the
  * filesystem plugin turns adapter exceptions into `ERROR:` strings. `readBytes` / `writeBytes`
  * handle binary files up to `maxBinaryBytes`. Paths outside the root (including symlink escapes)
- * throw `path outside the workspace: <path>`. `list`, `glob` and `stat` skip hidden and oversized
- * files and show binary files (`binary: true`); `grep` skips binary files.
+ * throw `path outside the workspace: <path>`. `list`, `glob` and `stat` skip hidden files, show large text files (`large: true`) and show binary files (`binary: true`); `grep` skips binary files.
  *
  * @param options See {@link DiskFsOptions} (`root` is the real absolute directory that becomes the virtual `/`).
  * @example
@@ -176,6 +183,16 @@ export function diskFs(options: DiskFsOptions): FileSystem {
     }
   }
 
+  /** Whether the existing file at `real` starts with a UTF-8 BOM. */
+  const hasBom = async (real: string): Promise<boolean> => {
+    try {
+      const bytes = await guard.readContained(real)
+      return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+    } catch {
+      return false
+    }
+  }
+
   const atomicWrite = async (real: string, content: string | Uint8Array): Promise<void> => {
     await mkdir(dirname(real), { recursive: true })
     const temp = join(dirname(real), `.${basename(real)}.${crypto.randomUUID().slice(0, 8)}.tmp`)
@@ -196,8 +213,8 @@ export function diskFs(options: DiskFsOptions): FileSystem {
   }
 
   /**
-   * Metadata of a regular file, `null` for anything else, for a text file over `maxFileBytes` and
-   * for a file over `maxBinaryBytes` (cached by mtime/inode).
+   * Metadata of a regular file, `null` for anything else and for a file over `maxBinaryBytes`
+   * (cached by mtime/inode). A text file over `maxFileBytes` stays visible, marked `large`.
    */
   const metaOf = async (real: string, path: string): Promise<FileMeta | null> => {
     let info: BigIntStats
@@ -209,16 +226,14 @@ export function diskFs(options: DiskFsOptions): FileSystem {
     if (!info.isFile() || info.size > BigInt(maxBinary)) return null
     const cached = metaCache.get(real)
     const updatedAt = Number(info.mtimeMs)
-    const build = (v: { size: number; version: string; binary: boolean }): FileMeta | null =>
-      !v.binary && v.size > maxBytes
-        ? null // text over the text limit
-        : {
-            path,
-            version: v.version,
-            size: v.size,
-            updatedAt,
-            ...(v.binary ? { binary: true } : {}),
-          }
+    const build = (v: { size: number; version: string; binary: boolean }): FileMeta => ({
+      path,
+      version: v.version,
+      size: v.size,
+      updatedAt,
+      ...(v.binary ? { binary: true } : {}),
+      ...(!v.binary && v.size > maxBytes ? { large: true } : {}),
+    })
     if (cached && cached.mtimeNs === info.mtimeNs && cached.ino === info.ino) return build(cached)
     try {
       const bytes = await guard.readContained(real)
@@ -285,17 +300,30 @@ export function diskFs(options: DiskFsOptions): FileSystem {
     return metas(files)
   }
 
-  const grepJs = async (pattern: RegExp, prefix: string, maxHits: number): Promise<GrepHit[]> => {
-    const re = statelessPattern(pattern)
+  const grepJs = async (
+    pattern: RegExp,
+    prefix: string,
+    maxHits: number,
+    perFile: number,
+    glob: string | undefined,
+  ): Promise<GrepHit[]> => {
+    // the in-process engine backtracks: refuse the shapes that can freeze the event loop
+    // (a leading/trailing `.*` does not change which lines match, but it couples)
+    const trimmed = trimLinePattern(pattern.source)
+    const unsafe = unsafePatternReason(trimmed)
+    if (unsafe !== undefined) throw new Error(`invalid pattern: ${unsafe}. ${GREP_PATTERN_RULE}`)
+    const re = statelessPattern(
+      trimmed === pattern.source ? pattern : new RegExp(trimmed, pattern.flags),
+    )
+    const filter = glob === undefined ? undefined : compileGlob(glob)
     const hits: GrepHit[] = []
     for (const meta of await list(prefix)) {
       if (meta.binary) continue
+      if (filter?.ok === true && !filter.test(meta.path.slice(prefix.length))) continue
       const file = await fs.read(meta.path).catch(() => null)
       if (!file) continue
-      const lines = file.content.split('\n')
-      for (let i = 0; i < lines.length; i++) {
-        const text = (lines[i] ?? '').replace(/\r$/, '')
-        if (re.test(text)) hits.push({ path: meta.path, line: i + 1, text })
+      for (const hit of grepContent(meta.path, file.content, re, perFile)) {
+        hits.push(hit)
         if (hits.length >= maxHits) return hits
       }
     }
@@ -307,6 +335,8 @@ export function diskFs(options: DiskFsOptions): FileSystem {
     pattern: RegExp,
     prefix: string,
     maxHits: number,
+    perFile: number,
+    glob: string | undefined,
   ): Promise<GrepHit[] | string> => {
     const realRoot = await guard.resolve('/')
     const realDir = await guard.resolve(trimDir(dirOf(prefix)))
@@ -318,16 +348,21 @@ export function diskFs(options: DiskFsOptions): FileSystem {
       '--hidden',
       '--no-ignore',
       '--no-messages',
+      '--crlf',
       '--max-filesize',
       String(maxBytes),
-      '--glob',
-      '!.git',
-      '--glob',
-      '!node_modules',
     ]
     if (pattern.flags.includes('i')) args.push('--ignore-case')
-    // a file can contribute at most `maxHits` hits to the final answer
-    if (Number.isFinite(maxHits)) args.push('--max-count', String(Math.max(1, maxHits)))
+    // a file can contribute at most `maxHits` (or `maxPerFile`) hits to the final answer
+    const perFileCap = Math.min(maxHits, perFile)
+    if (Number.isFinite(perFileCap)) args.push('--max-count', String(Math.max(1, perFileCap)))
+    // the glob is relative to the searched directory; rg anchors a leading `/` at its cwd (the root)
+    if (glob !== undefined) {
+      const dir = trimDir(dirOf(prefix))
+      args.push('--glob', `${dir === '/' ? '' : dir}/${glob}`)
+    }
+    // exclusions last: with rg the later glob wins, so a positive glob cannot re-include them
+    args.push('--glob', '!.git', '--glob', '!node_modules')
     args.push('-e', pattern.source, '--', realDir)
     const output = await new Promise<{ code: number | null; stdout: string; reason?: string }>(
       (done, fail) => {
@@ -431,6 +466,85 @@ export function diskFs(options: DiskFsOptions): FileSystem {
       }
     },
 
+    async readRange(path, range): Promise<FileRange | null> {
+      const real = await guard.resolve(path)
+      let info: Awaited<ReturnType<typeof stat>>
+      try {
+        info = await stat(real)
+      } catch (error) {
+        if (isMissing(error)) return null
+        throw error
+      }
+      if (info.isDirectory()) return null
+      if (!info.isFile()) throw new Error(binaryMessage(path))
+      if (info.size > maxBinary) throw new Error(tooLargeMessage(path))
+      const meta = await metaOf(real, path)
+      if (meta === null) return null
+      if (meta.binary === true) throw new Error(binaryMessage(path))
+      const offset = Math.max(1, Math.floor(range.offset))
+      const limit = Math.max(1, Math.floor(range.limit))
+      const handle = await guard.openContained(real)
+      try {
+        const decoder = new TextDecoder('utf-8')
+        const buffer = new Uint8Array(64 * 1024)
+        const lines: string[] = []
+        let line = 1 // number of the line being assembled
+        let pending = ''
+        let hasMore = false
+        let done = false
+        const take = (text: string): void => {
+          if (line >= offset && line < offset + limit) lines.push(text)
+        }
+        while (!done) {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+          pending +=
+            bytesRead === 0
+              ? decoder.decode()
+              : decoder.decode(buffer.subarray(0, bytesRead), { stream: true })
+          for (let nl = pending.indexOf('\n'); nl !== -1; nl = pending.indexOf('\n')) {
+            const text = pending.slice(0, nl)
+            pending = pending.slice(nl + 1)
+            if (line >= offset + limit) {
+              hasMore = true // a line after the window exists
+              done = true
+              break
+            }
+            take(text)
+            line++
+          }
+          // a very long line that is not in the window need not be kept
+          if (!done && (line < offset || line >= offset + limit) && pending.length > 1 << 20) {
+            pending = pending.slice(-1)
+          }
+          if (bytesRead === 0) break
+        }
+        let totalLines: number | undefined
+        if (!done) {
+          // end of file: `pending` is the last line (empty when the file ends with a line break)
+          if (pending !== '') {
+            if (line >= offset + limit) hasMore = true
+            else {
+              take(pending)
+              totalLines = line
+            }
+          } else totalLines = line - 1
+        }
+        const startLine = offset
+        return {
+          path,
+          version: meta.version,
+          size: meta.size,
+          content: lines.join('\n'),
+          startLine,
+          endLine: startLine + lines.length - 1,
+          hasMore,
+          ...(totalLines === undefined ? {} : { totalLines }),
+        }
+      } finally {
+        await handle.close()
+      }
+    },
+
     async readBytes(path): Promise<BinaryFile | null> {
       const real = await guard.resolve(path)
       let info: Awaited<ReturnType<typeof stat>>
@@ -492,8 +606,11 @@ export function diskFs(options: DiskFsOptions): FileSystem {
             ? { ok: false, reason: 'conflict' }
             : { ok: false, reason: 'conflict', currentVersion: current }
         }
-        await atomicWrite(real, content)
-        return { ok: true, version: await contentVersion(content) }
+        // keep a BOM the file had; content never carries one on read, so versions ignore it
+        const bare = content.startsWith('\uFEFF') ? content.slice(1) : content
+        const keep = current !== null && (await hasBom(real))
+        await atomicWrite(real, keep || bare !== content ? `\uFEFF${bare}` : content)
+        return { ok: true, version: await contentVersion(bare) }
       })
     },
 
@@ -521,18 +638,25 @@ export function diskFs(options: DiskFsOptions): FileSystem {
     async grep(pattern, options = {}): Promise<GrepHit[]> {
       const prefix = options.prefix ?? '/'
       const maxHits = options.maxHits ?? Number.POSITIVE_INFINITY
+      const perFile = options.maxPerFile ?? Number.POSITIVE_INFINITY
+      const glob = options.glob
       // flags other than `i` change the match semantics in ways rg cannot reproduce
       if (opts.grep !== 'js' && pattern.flags.replace(/[gyi]/g, '') === '') {
         const rg = await which('rg')
         if (rg) {
-          const hits = await grepRg(rg, pattern, prefix, maxHits).catch(
+          const hits = await grepRg(rg, pattern, prefix, maxHits, perFile, glob).catch(
             (error: unknown) => `ripgrep failed: ${error instanceof Error ? error.message : error}`,
           )
           if (typeof hits !== 'string') return hits
           opts.onGrepFallback?.(hits)
         }
       }
-      return grepJs(pattern, prefix, maxHits)
+      return grepJs(pattern, prefix, maxHits, perFile, glob)
+    },
+
+    async grepEngine(): Promise<'linear' | 'backtracking'> {
+      if (opts.grep === 'js') return 'backtracking'
+      return (await which('rg')) ? 'linear' : 'backtracking'
     },
 
     async glob(pattern, options): Promise<FileMeta[]> {
@@ -550,7 +674,11 @@ export function diskFs(options: DiskFsOptions): FileSystem {
       checkWritable(from)
       checkWritable(to)
       const realFrom = await guard.resolve(from)
-      const realTo = await guard.resolve(to)
+      let realTo = await guard.resolve(to)
+      // a case-only rename: the real path of `to` is the canonical name of `from`, keep the new case
+      if (realFrom === realTo && from !== to && from.toLowerCase() === to.toLowerCase()) {
+        realTo = join(dirname(realFrom), basename(to))
+      }
       const [first, second] = realFrom < realTo ? [realFrom, realTo] : [realTo, realFrom]
       const moveLocked = async (): Promise<MoveResult> => {
         const current = await currentVersion(realFrom)
@@ -558,8 +686,13 @@ export function diskFs(options: DiskFsOptions): FileSystem {
         if (options.ifVersion !== undefined && current !== options.ifVersion) {
           return { ok: false, reason: 'conflict', currentVersion: current }
         }
-        if (realFrom === realTo || (await currentVersion(realTo)) !== null) {
-          return { ok: false, reason: 'exists' }
+        if (realFrom === realTo) return { ok: false, reason: 'exists' }
+        if ((await currentVersion(realTo)) !== null) {
+          // a case-only rename on a case-insensitive file system: `to` is the same file
+          const [a, b] = await Promise.all([stat(realFrom), stat(realTo)])
+          const same = a.ino !== 0 && a.ino === b.ino && a.dev === b.dev
+          if (!same && options.overwrite !== true) return { ok: false, reason: 'exists' }
+          if (!same) metaCache.delete(realTo)
         }
         await mkdir(dirname(realTo), { recursive: true })
         await rename(realFrom, realTo)

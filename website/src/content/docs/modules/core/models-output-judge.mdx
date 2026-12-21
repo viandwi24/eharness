@@ -175,7 +175,7 @@ How it behaves:
 
 ## LLM judge engine
 
-`createJudge` is the shared engine behind permissions auto mode and the guard. It asks a small model
+`createJudge` is the shared engine behind permissions auto mode. It asks a small model
 for a verdict on one tool call and fails closed. It is experimental.
 
 ```ts
@@ -224,21 +224,15 @@ decides. `'decide'` approves, so an allow replaces asking a person.
 | `truncated` | the call was too long to review, so it was not judged (fail closed) |
 | `breaker`, `denials` | the circuit breaker fired, and consecutive denials before this call |
 | `maxCallChars` | the review window |
-| `tighten` | set when judged together with `ctx.alongside` |
 
 `JudgeContext` fields: `transcript` (user messages and earlier tool calls only), `abortSignal`, `store`
 (cache and breaker state, default memory), `observeModel` (for example `ctx.observeModel`),
-`onUsage`, `alongside` and `precomputed`. When no usable verdict arrives (provider error, timeout,
+and `onUsage`. When no usable verdict arrives (provider error, timeout,
 abort, an unreadable answer), `judge()` throws `JudgeUnavailableError` with `kind: 'unavailable'` or
 `'unreadable'` and `code: 'EH_PROVIDER'`. Callers fail closed.
 
 Other members: `judge.limits`, `judge.role`, `cachedVerdict(call, store?)`, `key(call)`,
-`resetBreaker(store?)` and `combinable(participant)`.
-
-**One call, two reviews.** A `decide` judge and a `tighten` judge that share a model and view limits
-can answer both questions in one call. A tighten judge registers a `JudgeParticipant` with
-`judgeCoordinator(scope)` (`register`, `participants`, `put`, `take`), and the decide judge passes it
-as `alongside`. The coordinator is experimental.
+and `resetBreaker(store?)`.
 
 ## Model call observation
 
@@ -276,13 +270,13 @@ const logCalls = definePlugin({
 
 - One event per `doStream` or `doGenerate`. AI SDK retries are separate events.
 - The hook fires after the call ended, in plugin order, and is not awaited, so it never delays chunks. A throwing listener is `W_HOOK_FAILED` and has no other effect.
-- The core observes steps, the compaction summariser, the flush and the guard judge. Wrap your own models with `ctx.observeModel(model, { kind? })`. Code without a session uses `observeModel(model, report)`.
+- The core observes steps, the compaction summariser and the flush. Wrap your own models with `ctx.observeModel(model, { kind? })`. Code without a session uses `observeModel(model, report)`.
 - Without a listener nothing is wrapped. These events do not charge budgets.
 - Bodies can be hundreds of KB per call, since the prompt repeats every step. The core keeps none of it. You decide retention.
 
 ## Related
 
 - [Models and cost](/guides/integrations/models-and-cost/), [Structured output](/guides/agents/structured-output/), [LLM judge](/guides/agents/llm-judge/)
-- [Guard](/guides/agents/guard/), [Permissions](/guides/agents/permissions/)
+- [Permissions](/guides/agents/permissions/)
 - [Observability](/guides/production/observability/)
 - API: [`createJudge`](/api/eharness/functions/createjudge/), [`OutputSpec`](/api/eharness/interfaces/outputspec/), [`ModelInfo`](/api/eharness/interfaces/modelinfo/), [`BudgetConfig`](/api/eharness/interfaces/budgetconfig/), [`BudgetLedger`](/api/eharness/interfaces/budgetledger/), [`observeModel`](/api/eharness/functions/observemodel/)

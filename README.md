@@ -34,7 +34,7 @@ minor release.
   guard, fixed compaction, USD budgets, risk-based approvals, steering, crash recovery, locks and a
   Stop button that reaches the instance running the turn.
 - **Product building blocks, all optional.** Filesystem, shell, permissions, subagents, memory,
-  todos, an LLM approval guard, OpenAPI tools, providers, connectors, an activity feed, an HTTP
+  todos, providers, connectors, an activity feed, an HTTP
   module and a browser client.
 
 How it compares:
@@ -227,7 +227,7 @@ await session.respond({
 
 With `useChat`, approvals need no server code: `handleChatRequest` calls `respond()`. Guides:
 [approvals and interaction](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/),
-[permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/), [approval guard](https://viandwi24.github.io/eharness/guides/agents/guard/).
+[permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/).
 
 ### Long turns, cost and budgets
 
@@ -277,7 +277,7 @@ await session.abort() // stops the turn even when another instance runs it
 Guides: [writing a storage adapter](https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/),
 [several instances](https://viandwi24.github.io/eharness/guides/production/multi-instance/),
 [production patterns](https://viandwi24.github.io/eharness/guides/production/production-patterns/). More snippets (external waits, browser
-tools, guard, ledger, memory, background events) are in
+tools, ledger, memory, background events) are in
 [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/).
 
 ## Entry points
@@ -296,9 +296,6 @@ subpaths import `node:` built-ins; everything else is runtime-neutral.
 | `eharness/mcp` | Accepted | `mcpServerSource()`, `remoteMcpSource()`, `listRemoteMcpTools()`, `bearerAuthProvider()` (optional peer `@ai-sdk/mcp`) |
 | `eharness/todos` | Draft | `todos()` plugin (`todo_write`, `data-todos.list`), `latestTodos()`, `renderTodos()`, `openTodos()` |
 | `eharness/memory` | Draft | `memory()` plugin: memory files under app-chosen roots, pinned files, pre-compaction flush |
-| `eharness/guard` | Draft | `guard()`: an LLM approval judge that can only tighten (deny or ask a person) |
-| `eharness/group` | Draft | `group()` and `routeGroupMessage()`: should-respond gating, pending history, anti-loop |
-| `eharness/openapi` | Draft | `openApiSource()`: OpenAPI 3.0 / 3.1 JSON as tools |
 | `eharness/permissions` | Draft | `permissions()`, `createPermissionEngine()`: rules, modes, plan mode, shell command analysis |
 | `eharness/subagent` | Draft | `subagent()` (`agent` tool; approvals inline / park / policy), `subagentChild()`, `pendingSubagentApprovals()`, `reconcileSubagentWaits()`, `reconcileBackgroundChildren()` |
 | `eharness/ask` | Draft | `ask()` (`ask_user_question`), `pendingQuestions()`, `answerOutput()` |
@@ -340,7 +337,7 @@ need `DATABASE_URL` and skip otherwise) and the two apps, `team/` and `coder/`.
 | [`next-route.ts`](examples/next-route.ts) | Next.js routes and a `useChat` client (not runnable alone) |
 | [`next-route.demo.ts`](examples/next-route.demo.ts) | the offline demo of `next-route.ts`: `bun examples/next-route.demo.ts` (approvals, resume) |
 | [`structured-output.ts`](examples/structured-output.ts) | a typed, validated final answer with `send(…, { output })`: tool mode and native mode |
-| [`wrap-plugin.ts`](examples/wrap-plugin.ts) | `wrapPlugin()`: per-request configuration of `guard()` (judge per request, trusted requests, decision log) |
+| [`wrap-plugin.ts`](examples/wrap-plugin.ts) | `wrapPlugin()`: per-request configuration of a plugin (options per request, trusted requests, decision log) |
 | [`plugin-authoring.ts`](examples/plugin-authoring.ts) | a plugin with a service, tool, data part, hooks and state |
 | [`long-running.ts`](examples/long-running.ts) | the progress guard (`'stuck'`) and the wrap-up step (`'max-steps'`) |
 | [`context-prune.ts`](examples/context-prune.ts) | view-only pruning of old tool outputs (`compaction.prune`) and the thrash stop (`'context-thrash'`) |
@@ -354,9 +351,6 @@ need `DATABASE_URL` and skip otherwise) and the two apps, `team/` and `coder/`.
 | [`remote-abort.ts`](examples/remote-abort.ts) | `abort()` from another instance through the state (`setIf`) |
 | [`external-wait.ts`](examples/external-wait.ts) | a build tool parks the turn; a webhook in another instance resolves it; a timeout through the inbox |
 | [`client-tools.ts`](examples/client-tools.ts) | request-declared client tools and page context, validation, timeouts |
-| [`approval-guard.ts`](examples/approval-guard.ts) | an LLM judge denies a prompt-injected exfiltration and escalates an odd call |
-| [`group-chat.ts`](examples/group-chat.ts) | two humans and another bot in one chat: mention gating, missed history, loop limit |
-| [`openapi-tools.ts`](examples/openapi-tools.ts) | an OpenAPI document as tools: curation, base URL, auth header, risk from the method |
 | [`subagent-tool.ts`](examples/subagent-tool.ts) | a tool that runs a child session, streams its progress, reports usage |
 | [`json-file-storage.ts`](examples/json-file-storage.ts) | `MessageAdapter` + `StateAdapter` on JSON files |
 | [`postgres-storage.ts`](examples/postgres-storage.ts) | Postgres adapters + advisory-lock `SessionLock`. Needs `DATABASE_URL` (skips otherwise). |
@@ -370,14 +364,16 @@ need `DATABASE_URL` and skip otherwise) and the two apps, `team/` and `coder/`.
 
 Start with [which module do I need?](https://viandwi24.github.io/eharness/guides/agents/start-here/) (the 33 entry points in three groups,
 with stability labels), then [getting started](https://viandwi24.github.io/eharness/guides/agents/getting-started/) and the
-[guide index](docs/guides/README.md) (every guide, one line each). Often needed:
+[guide index](docs/guides/README.md) (every guide, one line each). For a tiered map of the modules,
+the agent options by group and the model setup, read [which piece do I need?](docs/guides/choosing.md);
+for a first real agent, [build a coding agent](docs/guides/build-a-coding-agent.md). Often needed:
 
 - Build: [instructions, tools and MCP](https://viandwi24.github.io/eharness/guides/agents/tools-and-mcp/) ·
   [writing a plugin](https://viandwi24.github.io/eharness/guides/agents/writing-a-plugin/) ·
   [writing a storage adapter](https://viandwi24.github.io/eharness/guides/production/writing-a-storage-adapter/) ·
   [skills](https://viandwi24.github.io/eharness/guides/agents/skills/) · [filesystem](https://viandwi24.github.io/eharness/guides/integrations/filesystem/)
 - Interactive and safe: [approvals and interaction](https://viandwi24.github.io/eharness/guides/agents/approvals-and-interaction/) ·
-  [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/) · [approval guard](https://viandwi24.github.io/eharness/guides/agents/guard/) ·
+  [permissions](https://viandwi24.github.io/eharness/guides/agents/permissions/) ·
   [LLM judge](https://viandwi24.github.io/eharness/guides/agents/llm-judge/)
 - Long-running and scaled: [long-running turns](https://viandwi24.github.io/eharness/guides/agents/long-running-turns/) ·
   [models and cost](https://viandwi24.github.io/eharness/guides/integrations/models-and-cost/) ·

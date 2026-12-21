@@ -9,6 +9,11 @@ export interface MessageAdapterConformanceOptions {
    * has it.
    */
   requireLastId?: boolean
+  /**
+   * Require the optional `listSessions` to be implemented. Default false: its cases run only when
+   * the adapter has it.
+   */
+  requireListSessions?: boolean
 }
 
 function message(
@@ -327,6 +332,65 @@ export function messageAdapterConformance(
           idsOf(await adapter.load({ sessionId, fromId: sorted[1] as string })),
           sorted.slice(1),
           'load({ fromId })',
+        )
+      },
+    },
+    {
+      name: 'listSessions (optional) lists sessions newest first with title, count, search and paging',
+      run: async () => {
+        const adapter = await factory()
+        if (adapter.listSessions === undefined) {
+          assertTrue(
+            options.requireListSessions !== true,
+            'listSessions is required but not implemented',
+          )
+          return
+        }
+        const ns = uniqueSessionId('list')
+        const [a, b, c] = [`${ns}:a`, `${ns}:b`, `${ns}:c`]
+        const [m1, m2, m3, m4] = ids(4) as [string, string, string, string]
+        await adapter.save(a, [message(m1, '  Fix   the\nlogin bug  '), message(m2, 'second')])
+        await new Promise((r) => setTimeout(r, 5))
+        await adapter.save(b, [message(m3, 'Plan the release')])
+        await new Promise((r) => setTimeout(r, 5))
+        await adapter.save(c, [message(m4, 'x'.repeat(200))])
+        const all = await adapter.listSessions({ idPrefix: ns })
+        assertJsonEqual(
+          all.sessions.map((s) => s.id),
+          [c, b, a],
+          'newest first',
+        )
+        const sa = all.sessions[2]
+        assertTrue(sa?.messageCount === 2, 'messageCount')
+        assertTrue(sa?.title === 'Fix the login bug', `title: ${String(sa?.title)}`)
+        assertTrue((all.sessions[0]?.title ?? '').length <= 80, 'title is truncated')
+        assertTrue(
+          (sa?.createdAt ?? 0) > 0 && (sa?.updatedAt ?? 0) >= (sa?.createdAt ?? 0),
+          'createdAt <= updatedAt',
+        )
+        const p1 = await adapter.listSessions({ idPrefix: ns, limit: 2 })
+        assertJsonEqual(
+          p1.sessions.map((s) => s.id),
+          [c, b],
+          'page 1',
+        )
+        assertTrue(p1.nextCursor !== undefined, 'nextCursor on a partial page')
+        const p2 = await adapter.listSessions({
+          idPrefix: ns,
+          limit: 2,
+          ...(p1.nextCursor === undefined ? {} : { cursor: p1.nextCursor }),
+        })
+        assertJsonEqual(
+          p2.sessions.map((s) => s.id),
+          [a],
+          'page 2',
+        )
+        assertTrue(p2.nextCursor === undefined, 'no nextCursor on the last page')
+        const found = await adapter.listSessions({ idPrefix: ns, search: 'RELEASE' })
+        assertJsonEqual(
+          found.sessions.map((s) => s.id),
+          [b],
+          'search is case-insensitive on the title',
         )
       },
     },

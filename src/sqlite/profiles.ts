@@ -57,7 +57,7 @@ export function sqliteProfileStore(
   driver: SqlDriver,
   options: SqliteProfileStoreOptions = {},
 ): ProfileStore {
-  const t = tables(options.prefix).profiles
+  const t = tables(options.prefix, options.tableNames).profiles
   const rows = (): Row[] => driver.query<Row>(`SELECT * FROM ${t} ORDER BY rowid`)
 
   // change detection for other processes: `data_version` moves only on commits of OTHER connections
@@ -148,11 +148,12 @@ export function sqliteSealedProfileStore(
   driver: SqlDriver,
   options: SqliteSealedProfileStoreOptions,
 ): SealedProfileStore {
-  const { prefix, now, onChange, pollMs, ...sealing } = options
+  const { prefix, tableNames, now, onChange, pollMs, ...sealing } = options
   return sealedProfileStore({
     ...sealing,
     inner: sqliteProfileStore(driver, {
       ...(prefix === undefined ? {} : { prefix }),
+      ...(tableNames === undefined ? {} : { tableNames }),
       ...(now === undefined ? {} : { now }),
       ...(onChange === undefined ? {} : { onChange }),
       ...(pollMs === undefined ? {} : { pollMs }),

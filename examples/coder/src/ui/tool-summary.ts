@@ -237,6 +237,7 @@ const NON_MCP = new Set([
   'list_files',
   'edit_file',
   'write_file',
+  'move_file',
   'delete_file',
 ])
 

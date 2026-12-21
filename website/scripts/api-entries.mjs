@@ -9,7 +9,7 @@ export const root = resolve(here, '../..')
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
 
 /** Subpaths deprecated by ADR-0062: shown, but marked. */
-export const deprecated = new Set(['eharness/guard', 'eharness/openapi', 'eharness/group'])
+export const deprecated = new Set([])
 
 /** @returns {{ name: string, file: string }[]} sorted so `eharness` comes first. */
 export function apiEntries() {

@@ -3,12 +3,12 @@
 /** Description of the `bash` tool (`{toolName}` is not substituted: the tool keeps its own name). */
 export const BASH_DESCRIPTION = `Run a shell command in the project root and return its combined output and exit code.
 
-- Commands run in the project root with your user's privileges; use relative paths. Each call is a fresh shell: \`cd\` and exported variables do not persist.
+- Commands run with your user's privileges; use relative paths. Optional \`workdir\` (relative to the project root, must stay inside it) sets the directory for one call. Exported variables do not persist between calls.
 - Prefer dedicated file tools for reading, listing, searching and editing files when you have them; use the shell for builds, tests, git, package managers and other commands.
 - Quote paths that contain spaces. Chain dependent commands with && (or ; when failures do not matter).
 - No interactive commands (editors, pagers, prompts waiting for input): stdin is closed.
 - Long output is truncated to the first and last part. A non-zero exit code is reported, not an error.
-- Default timeout {defaultTimeoutSeconds} s, at most {maxTimeoutSeconds} s (timeoutMs); a timed-out command is killed. Set \`description\` to a 5-10 word summary of what the command does.`
+- Default timeout {defaultTimeoutSeconds} s, at most {maxTimeoutSeconds} s (timeoutMs); a timed-out command is killed and its partial output returned. Set \`description\` to a 5-10 word summary of what the command does.`
 
 /** Appended to the description when background tasks are enabled. */
 export const BACKGROUND_NOTE = `
@@ -34,3 +34,9 @@ export const SANDBOX_OFF_NOTE = "Commands run without an OS sandbox, with your u
 
 /** Start of the result of a foreground command the user moved to the background. */
 export const BACKGROUNDED_PREFIX = 'Command moved to the background as task'
+
+/** Appended to the `bash` description when the working directory persists between calls. */
+export const CWD_PERSIST_NOTE =
+  '\n\nThe working directory persists between calls: a `cd` carries to the next call (the result shows `cwd` when it is not the project root). Leaving the project root resets it.'
+export const CWD_FRESH_NOTE =
+  '\n\nEach call starts in the project root (or `workdir`); `cd` does not persist.'

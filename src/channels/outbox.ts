@@ -61,7 +61,7 @@ export interface BreakerOptions {
 /**
  * Flood-storm detection: `count` rate limits ({@link RetryAfter}) within `windowMs` open the
  * breaker for the longest retry-after seen in the window (at least the breaker cooldown).
- * Generalised from the team app's governor.
+ * Generalised from an application-level governor.
  */
 export interface FloodStormOptions {
   /** `RetryAfter`s within the window that make a storm. Default 5; `0` disables detection. A function gets the storm key. */

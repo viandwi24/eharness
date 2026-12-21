@@ -113,29 +113,24 @@ function wrapHooks(
  * Wrap a plugin: a new plugin with the same name (or `overrides.name`), data parts, kinds,
  * services (`provides` / `requires`), version and contributions, whose setup phase, session phase
  * and hooks you can intercept. The way to add per-request configuration to a shipped plugin
- * (`guard`, `memory`, `todos`, `filesystem`) without reading its internals.
+ * (`memory`, `todos`, `filesystem`) without reading its internals.
  *
  * Without overrides the wrapper delegates everything. Wrapping works on any plugin, including an
  * already wrapped one, and the result goes through the same boot validation as any plugin (names,
  * services, ordering). Hook order is unchanged: an override wraps the inner hook where it was
  * registered. For `tool.approve`, the wrapper decides how to combine its answer with the inner
- * one; to keep the guarantee that a plugin can only tighten, never return `'approved'`.
+ * one; never return `'approved'` if the inner plugin must only be able to tighten.
  *
  * @example
  * ```ts
  * import { wrapPlugin } from 'eharness'
- * import { guard } from 'eharness/guard'
  *
- * // the judge model comes from the request (`send(..., { runtime: { judge } })`)
- * const guard = wrapPlugin(guard({ model: defaultJudge }), {
+ * // the greeting comes from the request (`send(..., { runtime: { greeting } })`)
+ * const wrapped = wrapPlugin(greeter({ greeting: 'Hello' }), {
  *   session: (ctx, next) =>
- *     ctx.runtime.judge === undefined
+ *     ctx.runtime.greeting === undefined
  *       ? next()
- *       : next.using(guard({ model: ctx.runtime.judge as LanguageModel })),
- *   hooks: {
- *     // skip review entirely for trusted requests
- *     'tool.approve': (ctx, e, next) => (ctx.runtime.trusted === true ? undefined : next()),
- *   },
+ *       : next.using(greeter({ greeting: String(ctx.runtime.greeting) })),
  * })
  * ```
  * @throws {TypeError} when a hook override is not a function.

@@ -231,22 +231,18 @@ Run it with `bun examples/plugin-authoring.ts`. [Full file](https://github.com/v
 
 ## Wrapping a plugin
 
-`wrapPlugin` configures a shipped plugin per request without touching its internals. Here the guard judge is chosen per request, trusted requests skip review, and every decision is logged. A wrapper can only tighten approval, never loosen it.
+`wrapPlugin` configures a plugin per request without touching its internals. Here a recipient policy takes its allowed domain at construction, trusted requests skip the review, and every decision is logged. A wrapper can only tighten approval, never loosen it.
 
 ```ts title="examples/wrap-plugin.ts"
-const guarded = wrapPlugin(guard({ model: defaultJudge }), {
-  // per-request options: build the guard from the request and delegate to its session phase
-  session: (ctx, next) =>
-    ctx.runtime.judge === undefined
-      ? next()
-      : next.using(guard({ model: ctx.runtime.judge as typeof strictJudge })),
+const guarded = wrapPlugin(recipientPolicy({ domain: 'acme.example' }), {
+  // per-request options: build the policy from the request and delegate to its setup phase
   hooks: {
     'tool.approve': async (ctx, e, next) => {
       // trusted requests skip the review; the wrapper never returns 'approved' (tighten-only)
       if (ctx.runtime.trusted === true) return 'not-applicable'
       const status = await next()
       console.log(
-        `guard on ${e.toolName}: ${typeof status === 'string' ? status : (status?.type ?? 'none')}`,
+        `policy on ${e.toolName}: ${typeof status === 'string' ? status : (status?.type ?? 'none')}`,
       )
       return status === 'approved' ? 'not-applicable' : status
     },
@@ -334,4 +330,4 @@ Run it with `bun examples/subagent-tool.ts`. [Full file](https://github.com/vian
 
 - [Quick start](/quick-start/) and [Core concepts](/core-concepts/).
 - Guides: [Writing a plugin](/guides/agents/writing-a-plugin/), [Structured output](/guides/agents/structured-output/), [Subagents](/guides/agents/subagents/).
-- Modules: [core](/modules/core/), [filesystem](/modules/filesystem/), [subagent](/modules/subagent/), [guard](/modules/guard/).
+- Modules: [core](/modules/core/), [filesystem](/modules/filesystem/), [subagent](/modules/subagent/).

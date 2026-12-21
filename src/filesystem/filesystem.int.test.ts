@@ -415,9 +415,9 @@ describe('read_file windows, list_files and grep', () => {
       expect(out[5]).toBe('/a.md:1: TODO one')
       expect(out[6]).toContain('Inline flag groups are only accepted at the very start')
       const capped = (out[4] as string).split('\n')
-      expect(capped).toHaveLength(51)
+      // 60 hits fit the default page of 250: no footer
+      expect(capped).toHaveLength(60)
       expect(capped[0]).toBe('/many.md:1: hit 0')
-      expect(capped[50]).toBe('(Stopped at 50 matches; narrow the pattern or the prefix.)')
     }
   })
 })
@@ -450,9 +450,11 @@ describe('grep: catastrophic patterns (ReDoS)', () => {
       const result = await agent.session('s').send('go').result
       expect(performance.now() - started).toBeLessThan(1_000)
       const out = outputs(result) as string[]
-      expect(out[0]).toBe(`ERROR: invalid pattern: a quantified group. ${GREP_PATTERN_RULE}`)
+      expect(out[0]).toBe(
+        `ERROR: invalid pattern: a quantifier inside a repeated group (nested quantifiers). ${GREP_PATTERN_RULE}`,
+      )
       expect(out[1]).toBe(
-        `ERROR: invalid pattern: more than one variable-width quantifier. ${GREP_PATTERN_RULE}`,
+        `ERROR: invalid pattern: a quantifier inside a repeated group (nested quantifiers). ${GREP_PATTERN_RULE}`,
       )
       expect(out[2]).toBe(
         `ERROR: invalid pattern: backreferences are not supported. ${GREP_PATTERN_RULE}`,
@@ -520,7 +522,7 @@ describe('grep fast path', () => {
   })
 
   test('falls back to list + read when hidden hits use up the adapter budget', async () => {
-    const hidden = Array.from({ length: 600 }, () => 'needle').join('\n')
+    const hidden = Array.from({ length: 2500 }, () => 'needle').join('\n')
     const { fs, counts } = spied({ '/a/hidden.md': hidden, '/z.md': 'needle' })
     const { agent } = setup(steps(call('grep', { pattern: 'needle' })), {
       fs,

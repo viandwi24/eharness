@@ -381,7 +381,7 @@ page block, snapshot / screenshot by `autoSnapshot` and `screenshots.auto`). `br
 `kind: 'scroll'` still works; `ACT_DESCRIPTION` points the model to `browser_scroll`.
 
 `browser_request_human` is an `externalTool()` (spec 11 §4.2): `start` takes the lease, switches
-the controller to `human` (§7) and calls `requestHuman` (the team app creates a `takeover`
+the controller to `human` (§7) and calls `requestHuman` (an application can create a `takeover`
 handoff, spec 32); its `WaitStart` is returned with `payload.kind: 'browser-takeover'` and
 `payload.profileId` added. The turn parks. When no browser can be leased the wait resolves at once
 with the refusal text. The app resolves the wait when the person hands back; `formatHandBack(state)` gives the

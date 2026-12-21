@@ -16,7 +16,7 @@ type Entry = {
   [key: string]: unknown
 }
 
-const deprecated = new Set(['eharness/guard', 'eharness/openapi', 'eharness/group'])
+const deprecated = new Set<string>()
 
 function containsCurrent(entry: Entry): boolean {
   if (entry.type === 'link') return entry.isCurrent === true

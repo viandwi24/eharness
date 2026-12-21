@@ -349,7 +349,7 @@ harnessLanguageModel({
 - **Guard.** `guard` runs before anything starts; a string is the whole answer of the call (text
   part, finish `stop`, no CLI run). Applications use it for access rules such as a personal login
   that only its owner may use (§8).
-- The model keeps no state: the application decides where the handle lives (the team app uses
+- The model keeps no state: the application decides where the handle lives (an application may use
   the session state of a plugin and builds the model in a `step.prepare` hook, per session).
 - Helpers: `renderHarnessPrompt`, `describeHarnessToolCall`, `isHarnessLanguageModel`.
 

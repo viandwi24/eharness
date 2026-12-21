@@ -26,18 +26,17 @@ Module-level verdicts first, then per-subpath exceptions.
 | `eharness/activity`, `eharness/http`, `eharness/client`, `eharness/client/react` | Experimental, closest to stable | wire shapes are the contract; settle after one app release cycle |
 | `eharness/scheduler`, `identity`, `channels`, `handoff`, `limits`, `clock` | Experimental | Draft (0.9); only the ports/stores are candidates for early promotion |
 | `eharness/browser`, `eharness/browser/node` | Experimental | Draft, fast-moving; `browser/node` is Node-only |
-| `eharness/guard`, `eharness/group`, `eharness/openapi` | Remove or adopt | Deprecated (ADR-0062); removed at 1.0 unless a product adopts them |
 
 ## Core (`eharness`, 74 runtime names)
 
 | Class | Names |
 |---|---|
 | Stable | `defineHarnessAgent`, `definePlugin`, `wrapPlugin`, `defineDataPart`, `defineMessageKind`, `createKindMessage`, `isKindMessage`, `defineSkill`, `defineSkillSource`, `defineToolSource`, `parseSkillMarkdown`, `validateSkillPath`, `externalTool`, `HarnessError`, `isHarnessError`, `HarnessToolError`, `handleChatRequest`, `uuidv7`, `version`, `lookupModel`, `computeCost`, `estimateStepCostUsd`, stored-text constants (`INTERRUPTED_*`, `DENIED_NEW_INPUT`, `NOT_EXECUTED_NEW_INPUT`, `WAIT_TIMED_OUT`, `WAIT_CANCELLED_NEW_INPUT`, `CLIENT_TOOL_TIMED_OUT`, `TOOL_OUTPUT_TRUNCATED`, `TOOL_OUTPUT_PRUNED`, `FINAL_ANSWER_RECORDED`, `FLUSH_APPROVAL_DENIED`) |
-| Experimental | `createJudge`, `judgeCoordinator`, `JudgeUnavailableError`, `DEFAULT_JUDGE_MAX_CALL_CHARS` (spec 15, ADR-0060); `observeModel`; `handleResumeRequest`; `modelsDevCatalog`, `openRouterCatalog`; `untrustedContent`, `UNTRUSTED_CONTENT_INSTRUCTIONS`, `neutralizeTags` (spec 03 §10 Draft); `toolTraits`, `withToolFields`, `withToolExecute`; `isLongRunCheckpoint`, `LONG_RUN_CHECKPOINT_STOP`; `messageToChunks`; `stripLeakedToolMarkup` |
+| Experimental | `createJudge`, `JudgeUnavailableError`, `DEFAULT_JUDGE_MAX_CALL_CHARS` (spec 18 §12, ADR-0060); `observeModel`; `handleResumeRequest`; `modelsDevCatalog`, `openRouterCatalog`; `untrustedContent`, `UNTRUSTED_CONTENT_INSTRUCTIONS`, `neutralizeTags` (spec 03 §10 Draft); `toolTraits`, `withToolFields`, `withToolExecute`; `isLongRunCheckpoint`, `LONG_RUN_CHECKPOINT_STOP`; `messageToChunks`; `stripLeakedToolMarkup` |
 | Internal-candidate | see below |
 
 Likely accidental in core (path/glob/regex helpers and generic utilities that exist for
-`filesystem`, `permissions` and `guard` through the "core only via `src/index.ts`" rule, ADR-0008):
+`filesystem` and `permissions` through the "core only via `src/index.ts`" rule, ADR-0008):
 `collapseSegments`, `foldSegment`, `normalizeRootedPath`, `MAX_ROOTED_PATH_LENGTH`,
 `compileGitignorePattern`, `compileGlobRegExp`, `expandBraces`, `escapeRegExp`, `isLiteralPattern`,
 `statelessPattern`, `unsafePatternReason`, `GLOB_MAX_BRACE_ALTERNATIVES`, `GLOB_MAX_DOUBLE_STARS`,
@@ -78,7 +77,7 @@ exported"), but plugins may import core only through `src/index.ts`, so it needs
 
 1. Decide the internal-helper mechanism, then move the core and subpath candidates above out of
    `package.json#exports` surface in one 0.x minor (changeset: `**BREAKING:**`).
-2. Remove or adopt `guard`, `group`, `openapi` (ADR-0062).
+2. ~~Remove or adopt `guard`, `group`, `openapi`~~ Done: removed in 0.15 (ADR-0077).
 3. Promote modules one at a time after an app release cycle; each promotion changes its row in
    api-stability.md and drops `@experimental` from its main symbols.
 4. Re-run this classification from a fresh `bun scripts/exports-snapshot.ts` and add the type-only

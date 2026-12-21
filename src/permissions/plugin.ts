@@ -13,7 +13,6 @@ import {
   definePlugin,
   type HarnessContext,
   type HarnessPlugin,
-  judgeCoordinator,
 } from '../index.ts'
 import type { DecideOptions, PermissionEngine } from './engine.ts'
 import type { ListingFormat, PermissionMode } from './types.ts'
@@ -138,8 +137,6 @@ export function permissions(options: PermissionsOptions): HarnessPlugin<'permiss
             transcript: e.transcript,
             session: ctx.session.id,
           }
-          // the guard of this session (if any) may share the classifier's model call (spec 15 §7)
-          options.coordinator = judgeCoordinator(ctx.signal)
           options.risk = e.risk ?? 'unknown'
           if (own !== undefined) options.mode = own
           if (turn?.abortSignal !== undefined) options.abortSignal = turn.abortSignal
