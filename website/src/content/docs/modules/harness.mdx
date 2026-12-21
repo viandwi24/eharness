@@ -134,7 +134,7 @@ A profile is a configured runtime: a `ConfigProfile` with `kind: 'harness'`
 | `personal`, `ownerId` | A person's own login (see below). |
 | `extraArgs` | Validated: only `--flag[=value]` of unreserved long flags. |
 
-`cli-login` and `system` profiles are `personal` by default. The profile id matches
+`cli-login`, `system` and `oauth-token` profiles are `personal` by default (a stored profile without the flag counts as personal for those logins). The profile id matches
 `[A-Za-z0-9][A-Za-z0-9_-]{0,47}`.
 
 Helpers: `harnessProfileSchema` (zod, with `ehMeta` form hints),

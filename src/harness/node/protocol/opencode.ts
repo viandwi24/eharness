@@ -182,6 +182,9 @@ export function opencodeProtocol(): HarnessProtocol {
   return {
     runtime: 'opencode',
     mcpEnv(input, mcp) {
+      // OpenCode 2 shape: servers under `mcp.servers` (the old `mcp.<name>` form is deprecated, see
+      // https://opencode.ai/docs/mcp-servers/ and https://opencode.ai/config.json); the per-server
+      // `timeout.execution` is in ms
       const config = {
         mcp: {
           servers: {

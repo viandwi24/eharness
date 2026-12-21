@@ -127,7 +127,9 @@ interface HarnessProfileSettings {
 ```
 
 `harnessProfileSchema` (zod) validates them, with `ehMeta` for forms (`formSpec`, spec 23 §2);
-secrets are `apiKey`, `oauthToken`. `cli-login` and `system` profiles are `personal` by default.
+secrets are `apiKey`, `oauthToken`. `cli-login`, `system` and `oauth-token` profiles are `personal` by default. The
+worker also treats a profile stored without the flag (older profiles) as personal for those logins; an
+explicit `personal: false` stays.
 
 `createHarnessManager(options)`:
 
@@ -232,8 +234,7 @@ a run is ignored. Stderr is kept for error messages and does not count as progre
 timeout.
 
 Implementation notes (P65): the plugin name is `harness` (plugin names cannot contain a dot);
-`sandbox` defaults to `'none'`; `personal` is stored explicitly (default `true` for `cli-login` and
-`system`); the profile `id` is `[A-Za-z0-9][A-Za-z0-9_-]{0,47}`; the `antigravity` definition is
+`sandbox` defaults to `'none'`; `personal` is stored explicitly (default `true` for `cli-login`, `system` and `oauth-token`); the profile `id` is `[A-Za-z0-9][A-Za-z0-9_-]{0,47}`; the `antigravity` definition is
 `system-only` (`version: 'system'`) and its environment names are placeholders until P66 verifies
 them. The worker lists its tools through a per-turn tool source, so enabling or disabling a profile
 takes effect at the next turn. A failed run (`finish.reason: 'error'`), a run that timed out and an interrupted run are tool texts
@@ -290,7 +291,7 @@ interface HarnessWorkerOptions {
 - Runs of one profile in one session are serialised (they share one handle); a waiting run that is
   aborted never starts. Tools are listed in profile-id order and name collisions get `_2`, `_3`
   in that order, so the list does not depend on the order the store returns profiles in.
-- Personal profiles: when `profile.settings.personal` and the turn's principal is not allowed by
+- Personal profiles: when the profile is personal (`settings.personal`, or no flag on a `cli-login`, `system` or `oauth-token` login) and the turn's principal is not allowed by
   `allowPersonal`, the tool returns `Error: this runtime uses a personal login and is only
   available to its owner.` and starts nothing. The tool list is the same for every caller (cache
   prefix); the check is at execution time.
@@ -323,7 +324,7 @@ harnessLanguageModel({
   `unsupported` warning (`feature: 'tools'`, once) and the CLI runs with its own tools in `cwd`.
   The CLI's own tool use is shown as reasoning lines (`▸ Read notes.md`, `  ✗ Bash failed`).
 - **Prompt.** `system` messages and the conversation are rendered into the CLI's single prompt. A
-  runtime with `capabilities.systemPrompt` (Claude Code: `--append-system-prompt`) takes the
+  runtime with `capabilities.systemPrompt` (Claude Code: `--append-system-prompt-file`, a 0600 file in the profile dir named by the hash of its content, never argv: a long prompt would hit the per-argument limit and argv is visible in `ps`) takes the
   instructions and the bridge note in its system prompt instead (`HarnessRunInput.instructions`),
   so the persona outweighs the CLI's own defaults and holds for the whole run; the others get
   `<instructions>` in the message. With a resume handle (`session.get()`, same `cwd`, same version
@@ -374,26 +375,39 @@ private one; `closeAll()` kills what is parked) and `liveTtlMs?: number` (defaul
    stays alive, parked in the live-run registry under `profileId + sessionKey`. The next `doStream`
    of that key finds the tool results in its messages by `toolCallId` and answers the pending
    requests: text as text, images as MCP image content, a failed result (`error-*` outputs or text
-   starting `ERROR:`) as `isError`. The same process keeps streaming.
+   starting `ERROR:`) as `isError`. The same process keeps streaming. Results are matched only against
+   the calls that were announced (handed to the loop). A call that reaches the bridge after the step
+   parked (a late parallel call) is not announced yet: it never makes the run start over; it is
+   announced as a `tool-call` right after the announced ones are answered, as the next step. A call
+   aborted inside the 50 ms window does not park the run (nothing is registered).
 3. **Starting over.** When the messages carry no result for the waiting calls (regenerate, edit,
    a new turn), when the process died, when the TTL ran out or the call was aborted, the live run is
    killed and the resume handle cleared; the next run starts from a transcript that renders the tool
    calls and results as text. The timers of the driver (idle, wall) pause while a call waits (an
-   approval can take hours); only the TTL bounds a parked run. Limits: one live run per session key;
+   approval can take hours): parked time does not count against the wall budget and the idle clock
+   restarts when the park ends; only the TTL bounds a parked run. The CLI's own MCP tool-call
+   timeout is raised for the same reason: `MCP_TOOL_TIMEOUT` (Claude Code), `tool_timeout_sec`
+   (Codex) and the server's `timeout.execution` (OpenCode) are 24 hours, so a long approval is not
+   cancelled by the CLI's client. Limits: one live run per session key;
    a parked run is lost with the process (the next turn starts from the transcript).
 4. **The CLI's own tools** (`cliTools`, profile setting): `'none'` (default when bridged), `'read'`
    (read-only built-ins), `'all'` (default when not bridged). A bridged run replaces
    Claude Code's `--safe-mode` (it also disables `--mcp-config`) by `--setting-sources ""`,
    `--disable-slash-commands` and `--strict-mcp-config`. A warning is raised only when the profile
    asked for a restriction the runtime cannot enforce.
-5. **Instructions** reach the CLI as before; a bridge note tells it that the app's tools are the MCP
+5. **The bridge token and `cliTools: 'all'`.** The bearer token is in the environment of the CLI
+   process (`EH_MCP_TOKEN`), so commands the CLI runs inherit it. With `cliTools: 'all'` a command
+   the model runs could call the bridge directly, past the runtime's permissions; the model warns
+   once (`other` warning) when it bridges with `cliTools: 'all'` or with a runtime that cannot turn
+   its shell off (Codex). Use `'none'` or `'read'` to rule it out.
+6. **Instructions** reach the CLI as before; a bridge note tells it that the app's tools are the MCP
    server `eh` and that files live in the app, not on disk.
 
 | Runtime | Bridge | `cliTools` control | How |
 |---|---|---|---|
 | Claude Code | yes | yes | `--mcp-config` (type `http`, `Authorization: Bearer ${EH_MCP_TOKEN}`), `--strict-mcp-config`, `--tools=` / read-only list, `--allowedTools mcp__eh` ([MCP docs](https://code.claude.com/docs/en/mcp), [CLI reference](https://code.claude.com/docs/en/cli-reference)) |
 | Codex | yes | no | `-c mcp_servers.eh.url=…`, `bearer_token_env_var`, `default_tools_approval_mode="approve"` ([MCP docs](https://learn.chatgpt.com/docs/extend/mcp)); no flag removes the shell tool, so a bridged run is pinned to the read-only sandbox |
-| OpenCode | yes | yes | config `mcp.servers.eh` (remote, header `Bearer {env:EH_MCP_TOKEN}`) and a `permission` map through `OPENCODE_CONFIG_CONTENT` ([config schema](https://opencode.ai/config.json)) |
+| OpenCode | yes | yes | config `mcp.servers.eh` (remote, header `Bearer {env:EH_MCP_TOKEN}`, `timeout.execution`; the OpenCode 2 shape, the old `mcp.<name>` form is deprecated) and a `permission` map through `OPENCODE_CONFIG_CONTENT` ([config schema](https://opencode.ai/config.json), [MCP servers](https://opencode.ai/docs/mcp-servers/)) |
 | Antigravity | no | no | `agy mcp add` writes a persistent config; no per-run server is documented, so tools are ignored with the warning |
 
 Rejected: replaying the CLI's own tool calls as AI SDK tool calls (the CLI already executed them),
@@ -496,11 +510,14 @@ binary (its first token, or the second after an interpreter such as `node`; neve
 wrapper is the recorded binary when it is an absolute path. `PATH` also holds the binary's dir and the dir of the
 running Node/Bun (for `#!/usr/bin/env node` shims). `sandbox: 'os'` reuses the wrapper of
 `eharness/shell` and fails the run when no OS sandbox exists; it may write the profile dir, the work
-folder and `homeWritable` (relative folders under the user's home, created when missing if their
-parent exists, else left out: for a host login, whose config dir is not redirected, the CLI's session
+folder and `homeWritable` (relative folders under the user's home, created (0700) when missing if their
+parent exists, else left out; made only after the sandbox probe succeeded: for a host login, whose config dir is not redirected, the CLI's session
 store, e.g. `~/.claude/projects`, without which every `--resume` fails with "No conversation found";
 and for Claude Code `~/Library/Keychains`, where macOS keeps its login: a token refresh that cannot
-write there makes macOS show a "Keychain Not Found" dialog).
+write there makes macOS show a "Keychain Not Found" dialog). The keychain folder is writable only
+when the CLI's own shell and edit tools are off (`cliTools` `none` or `read`); with `cliTools: 'all'`
+(the default when not bridged) it is left out, because a command the model runs could tamper with
+the login, and macOS may then show the keychain dialog on a token refresh.
 Stdout is read line by line (JSONL; a line over 16 MB is dropped); stderr is kept (last 8 KB,
 redacted) for error messages. Config files are written without following symlinks: every path
 component below the profile dir is `lstat`-checked (a symlink fails the run), a file goes to a temp
@@ -510,7 +527,7 @@ name and is renamed over the target, and an existing profile dir is restricted t
 
 `claudeCodeDriver()`, `codexDriver()`, `antigravityDriver()`, `opencodeDriver()`. Each builds the argument list from
 the profile (§7), parses its CLI's JSON lines into `HarnessEvent`s, enforces `timeoutMs` and
-`idleTimeoutMs` (stdout lines reset the idle timer, stderr does not), and maps exit codes to
+`idleTimeoutMs` (stdout lines reset the idle timer, stderr does not; both budgets count only time the run is not parked on a tool result of the app), and maps exit codes to
 `finish`. Unknown event types are skipped. A run that was interrupted and did not complete by
 itself finishes `interrupted`, whatever the dying CLI printed.
 

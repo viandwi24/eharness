@@ -298,7 +298,13 @@ continue the tool loop (regenerate, edit, a new message) or a run that waited lo
 `liveTtlMs` (default 10 minutes) is killed and the next run starts from a transcript.
 
 The profile setting `cliTools` decides what the CLI may use besides your tools: `none` (default
-when bridged), `read` or `all`.
+when bridged), `read` or `all`. With `all` the CLI's shell inherits the bridge token and could
+call your tools directly, past their approvals; you get a one-time warning. With `all` on a host
+login on macOS the keychain folder is not writable for the CLI, so a token refresh may show a
+keychain dialog.
+
+While a call waits for an approval, the profile's `timeoutMs` and `idleTimeoutMs` clocks stand still;
+only `liveTtlMs` bounds the wait.
 
 | Runtime | Bridge | `cliTools` control |
 |---|---|---|

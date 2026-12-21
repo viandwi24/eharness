@@ -225,6 +225,22 @@ export const isPersonalAuth = (method: string): boolean =>
   method === 'cli-login' || method === 'system'
 
 /**
+ * Does a profile belong to its owner? `personal: true`, or no flag at all on a login that is a
+ * person's (CLI login, system, OAuth token): profiles stored before the flag existed lack it. An
+ * explicit `personal: false` is the owner's choice and stays.
+ */
+export function isPersonalProfile(
+  settings: Pick<HarnessProfileSettings, 'personal' | 'authMethod'>,
+): boolean {
+  if (settings.personal !== undefined) return settings.personal
+  return (
+    settings.authMethod === 'cli-login' ||
+    settings.authMethod === 'system' ||
+    settings.authMethod === 'oauth-token'
+  )
+}
+
+/**
  * Parse and complete settings: defaults applied, `personal` made explicit. Throws
  * `EH_CONFIG_INVALID` (`details.reason: 'settings-invalid'`); the message never holds a secret.
  */
@@ -233,7 +249,7 @@ export function parseHarnessSettings(
   name = 'harness profile settings',
 ): HarnessProfileSettings {
   const parsed = validateSettings(harnessProfileSchema, raw, name) as HarnessProfileSettings
-  return { ...parsed, personal: parsed.personal ?? isPersonalAuth(parsed.authMethod) }
+  return { ...parsed, personal: isPersonalProfile(parsed) }
 }
 
 /** The secret settings of a profile. */

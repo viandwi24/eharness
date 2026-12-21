@@ -205,6 +205,75 @@ describe('tool bridge (spec 37 §5.6)', () => {
     expect(seen[1]?.content[0]?.text).toBe('ERROR: file not found')
   })
 
+  test('a late parallel call does not kill the parked run; it becomes the next step', async () => {
+    const seen: McpAnswer[] = []
+    const { driver, inputs, state } = bridgeDriver(async function* ({ call }) {
+      yield { type: 'session', id: 'ext-1' }
+      // B arrives after the call window of step 1 has closed
+      const b = new Promise<McpAnswer>((resolve) =>
+        setTimeout(() => void call('b', {}).then(resolve), 200),
+      )
+      const a = await call('a', {})
+      const bAnswer = await b
+      seen.push(a, bAnswer)
+      yield text('done')
+    })
+    const { manager, session } = await setup(driver)
+    const model = harnessLanguageModel({
+      manager,
+      profileId: 'cc',
+      cwd: '/w',
+      session,
+      sessionKey: 'late',
+      liveRuns: createHarnessLiveRuns(),
+    })
+    const result = streamText({
+      model,
+      prompt: 'go',
+      stopWhen: stepCountIs(6),
+      tools: {
+        a: tool({ description: 'a', inputSchema: z.object({}), execute: async () => 'ra' }),
+        b: tool({ description: 'b', inputSchema: z.object({}), execute: async () => 'rb' }),
+      },
+    })
+    await result.consumeStream()
+    expect(await result.text).toBe('done')
+    expect(inputs).toHaveLength(1)
+    expect(state.interrupts).toBe(0)
+    expect(seen.map((r) => r.content[0]?.text)).toEqual(['ra', 'rb'])
+    const names = (await result.steps).flatMap((st) => st.toolCalls.map((c) => c.toolName))
+    expect(names).toEqual(['a', 'b'])
+  })
+
+  test('a call aborted inside the call window does not park the run', async () => {
+    const { driver } = bridgeDriver(async function* ({ call }) {
+      yield { type: 'session', id: 'ext-1' }
+      await call('a', {})
+      yield text('x')
+    })
+    const { manager, session } = await setup(driver)
+    const live = createHarnessLiveRuns()
+    const abort = new AbortController()
+    const model = harnessLanguageModel({
+      manager,
+      profileId: 'cc',
+      cwd: '/w',
+      session,
+      sessionKey: 'win',
+      liveRuns: live,
+    })
+    const r = streamText({
+      model,
+      prompt: 'go',
+      abortSignal: abort.signal,
+      tools: { a: tool({ description: 'a', inputSchema: z.object({}) }) },
+    })
+    // the call lands almost at once; abort while the window is still open
+    setTimeout(() => abort.abort(), 15)
+    await Promise.resolve(r.consumeStream()).catch(() => undefined)
+    expect(live.size).toBe(0)
+  })
+
   test('a call that does not bring the results kills the live run and starts over', async () => {
     let n = 0
     const { driver, inputs, state } = bridgeDriver(async function* ({ call }) {
@@ -318,5 +387,62 @@ describe('tool bridge (spec 37 §5.6)', () => {
       expect(JSON.stringify(warnings)).toContain('tools')
     }
     expect(inputs.every((i) => i.mcp === undefined)).toBe(true)
+  })
+
+  test('bridging with the runtime shell on warns once about the bridge token', async () => {
+    const { driver } = bridgeDriver(async function* () {
+      yield { type: 'session', id: 'e' }
+      yield text('hi')
+    })
+    const { manager, session } = await setup(driver)
+    await manager.put({
+      id: 'open',
+      runtime: 'claude-code',
+      settings: {
+        version: '2.1.339',
+        authMethod: 'api-key',
+        apiKey: 'sk-test-0123456789',
+        cliTools: 'all',
+      },
+    })
+    const tools = {
+      a: tool({ description: 'a', inputSchema: z.object({}), execute: async () => 'x' }),
+    }
+    const model = harnessLanguageModel({
+      manager,
+      profileId: 'open',
+      cwd: '/w',
+      session,
+      sessionKey: 'warn',
+      liveRuns: createHarnessLiveRuns(),
+    })
+    const first = streamText({ model, prompt: 'go', tools })
+    await first.consumeStream()
+    expect(JSON.stringify((await first.warnings) ?? [])).toContain('bridge token')
+    const second = streamText({ model, prompt: 'go again', tools })
+    await second.consumeStream()
+    expect(JSON.stringify((await second.warnings) ?? [])).not.toContain('bridge token')
+    // the default when bridged is no shell: nothing to warn about
+    await manager.put({
+      id: 'quiet',
+      runtime: 'claude-code',
+      settings: {
+        version: '2.1.339',
+        authMethod: 'api-key',
+        apiKey: 'sk-test-0123456789',
+        cliTools: 'none',
+      },
+    })
+    const quiet = harnessLanguageModel({
+      manager,
+      profileId: 'quiet',
+      cwd: '/w',
+      session,
+      sessionKey: 'warn2',
+      liveRuns: createHarnessLiveRuns(),
+    })
+    const third = streamText({ model: quiet, prompt: 'go', tools })
+    await third.consumeStream()
+    expect(JSON.stringify((await third.warnings) ?? [])).not.toContain('bridge token')
   })
 })

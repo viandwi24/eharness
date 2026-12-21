@@ -284,6 +284,21 @@ describe('harnessWorker: personal profiles', () => {
     expect((model.calls[0]?.tools ?? []).map((t) => t.name)).toContain('delegate_to_work')
   })
 
+  test('an OAuth-token profile is personal even when it was stored without the flag', async () => {
+    const { agent, driver, model } = await setup({
+      steps: [call({ task: 'x' }), { text: 'ok' }],
+      settings: {
+        authMethod: 'oauth-token',
+        oauthToken: 'oauth-token-0123456789',
+        apiKey: undefined,
+        ownerId: 'ana',
+      },
+    })
+    await agent.session('p5').send('go', { principal: { id: 'bob' } }).result
+    expect(resultsOf(model.prompts[1])[0]).toBe(denied)
+    expect(driver.inputs).toHaveLength(0)
+  })
+
   test('allowPersonal can open it to others', async () => {
     const { agent, driver } = await setup({
       steps: [call({ task: 'x' }), { text: 'ok' }],

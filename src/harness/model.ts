@@ -482,6 +482,7 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
   // the tools warning is said once per model: a host that always passes its tools would log it
   // on every step otherwise
   let warnedTools = false
+  let warnedBridgeToken = false
 
   async function doStream(call: CallOptions): Promise<StreamResult> {
     if (options.unbound !== undefined) {
@@ -608,6 +609,21 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
           } else if (bridging && providerTools > 0) {
             warnOnce('Provider-defined tools cannot be bridged to the runtime and are ignored.')
           }
+          if (
+            bridging &&
+            !warnedBridgeToken &&
+            // `cliTools` defaults to none when bridged; a runtime that cannot restrict its shell
+            // (Codex) always has one
+            (profile.settings.cliTools === 'all' ||
+              manager.runtime(profile.definitionId)?.capabilities.cliTools !== true)
+          ) {
+            warnedBridgeToken = true
+            warnings.push({
+              type: 'other',
+              message:
+                "The runtime's own shell is on (cliTools all) while the app's tools are bridged: a command it runs inherits the bridge token and could call the bridge directly, past the runtime's own permissions. Set cliTools to none or read to prevent it.",
+            })
+          }
           out({ type: 'stream-start', warnings })
 
           // --- a live run that waits for these results, or a fresh one ---------------------
@@ -615,7 +631,12 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
           const parked = key === undefined ? undefined : live.get(key)
           if (parked !== undefined && key !== undefined) {
             const { results, reminder: rem } = toolResultsOf(call.prompt)
-            const waiting = parked.bridge?.waitingIds() ?? []
+            // only calls that were handed to the loop can have a result; a call that arrived
+            // after the step parked (a late parallel call) was never announced: it is answered
+            // by the model in the step this call starts, not by this prompt
+            const waiting = (parked.bridge?.waitingIds() ?? []).filter((id) =>
+              parked.announced.has(id),
+            )
             if (
               parked.profileId === profileId &&
               waiting.length > 0 &&
@@ -770,6 +791,7 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
 
           // --- read the CLI until it ends or asks for a bridged tool -----------------------
           let outcome: 'calls' | 'end' = 'end'
+          let taken: ReturnType<ToolBridge['take']> = []
           for (;;) {
             lr.nextEvent ??= lr.iterator.next()
             const winner: IteratorResult<HarnessEvent> | 'calls' =
@@ -781,6 +803,13 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
                   ])
             if (winner === 'calls') {
               await new Promise<void>((resolve) => setTimeout(resolve, CALL_WINDOW_MS))
+              if (lr.stopped || call.abortSignal?.aborted === true) {
+                // aborted inside the window: the run is dead, do not park it
+                break
+              }
+              taken = lr.bridge?.take() ?? []
+              // the CLI cancelled the call inside the window: keep reading
+              if (taken.length === 0) continue
               outcome = 'calls'
               break
             }
@@ -844,7 +873,7 @@ export function harnessLanguageModel(options: HarnessLanguageModelOptions): Harn
           if (outcome === 'calls' && lr.bridge !== undefined) {
             // the CLI waits: hand its calls to the loop, keep the process for the results
             closeAll()
-            for (const c of lr.bridge.take()) {
+            for (const c of taken) {
               lr.announced.add(c.id)
               out({
                 type: 'tool-call',

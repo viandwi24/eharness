@@ -18,6 +18,7 @@ import {
   uuidv7,
 } from '../index.ts'
 import { createHarnessCollector } from './events.ts'
+import { isPersonalProfile } from './profiles.ts'
 import {
   cutCodePoints,
   delegateDescription,
@@ -182,7 +183,7 @@ export function harnessWorker(options: HarnessWorkerOptions): HarnessPlugin<'har
           const settings = live.settings
           // personal logins belong to their owner; the tool list is the same for everyone.
           // Only `true` allows: a callback that throws or answers anything else denies.
-          if (settings.personal === true) {
+          if (isPersonalProfile(settings)) {
             let allowed = false
             try {
               allowed =

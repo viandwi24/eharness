@@ -496,7 +496,15 @@ export function builtinHarnessRuntimes(): HarnessRuntimeDefinition[] {
       // cannot be resumed ("No conversation found") and every follow-up starts over. On macOS the
       // login itself lives in the keychain: a token refresh that cannot write it makes macOS show
       // a "Keychain Not Found" dialog (the folder is skipped where it does not exist)
-      homeWritable: (s) => (usesOwnDir(s) ? [] : ['.claude/projects', 'Library/Keychains']),
+      // The keychain folder only when the CLI's own shell and edit tools are off (`cliTools` none
+      // or read): with `all`, a command the model runs could tamper with the login, so there macOS
+      // may show the dialog on a token refresh instead.
+      homeWritable: (s) =>
+        usesOwnDir(s)
+          ? []
+          : s.cliTools === 'none' || s.cliTools === 'read'
+            ? ['.claude/projects', 'Library/Keychains']
+            : ['.claude/projects'],
       validate: gatewayProblems,
       configFiles: (s): HarnessConfigFile[] =>
         usesOwnDir(s)

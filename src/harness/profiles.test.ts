@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { formSpec } from '../providers/index.ts'
 import {
   harnessProfileSchema,
+  isPersonalProfile,
   parseHarnessSettings,
   publicHarnessProfile,
   scrubHarnessSecrets,
@@ -87,5 +88,16 @@ describe('harness profile settings', () => {
     expect(JSON.stringify(pub)).not.toContain('sk-test-0123456789')
     expect((pub.settings.apiKey as { set: boolean }).set).toBe(true)
     expect(scrubHarnessSecrets('boom sk-test-0123456789 end', settings)).toBe('boom *** end')
+  })
+})
+
+describe('isPersonalProfile', () => {
+  test("the flag, or a login that is a person's (profiles stored before the flag lack it)", () => {
+    expect(isPersonalProfile({ authMethod: 'api-key' })).toBe(false)
+    expect(isPersonalProfile({ authMethod: 'api-key', personal: true })).toBe(true)
+    expect(isPersonalProfile({ authMethod: 'system', personal: false })).toBe(false)
+    for (const authMethod of ['cli-login', 'system', 'oauth-token'] as const) {
+      expect(isPersonalProfile({ authMethod })).toBe(true)
+    }
   })
 })

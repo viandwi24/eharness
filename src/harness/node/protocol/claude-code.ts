@@ -4,6 +4,8 @@
  * stdin (a prompt starting with `-` can never be read as a flag, and it stays out of `ps`).
  */
 
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
 import { addHarnessUsage } from '../../events.ts'
 import { CLAUDE_RESERVED } from '../../runtimes.ts'
 import type { HarnessEvent, HarnessMcpEndpoint } from '../../types.ts'
@@ -263,6 +265,15 @@ function createClaudeParser(): HarnessLineParser {
   }
 }
 
+/** MCP tool-call timeout given to the CLI when the app's tools are bridged (24 hours). */
+export const MCP_TOOL_TIMEOUT_MS = 86_400_000
+
+/** Profile-relative path of an instructions file: named by its content, so runs never collide. */
+function instructionsPath(instructions: string): string {
+  const hash = createHash('sha256').update(instructions).digest('hex').slice(0, 24)
+  return join('.eh-run', `instructions-${hash}.md`)
+}
+
 /** The protocol of Claude Code (`claude -p --output-format stream-json`). */
 export function claudeCodeProtocol(): HarnessProtocol {
   return {
@@ -303,7 +314,11 @@ export function claudeCodeProtocol(): HarnessProtocol {
         args.push(`--resume=${input.resumeId}`)
       }
       if (input.instructions !== undefined && input.instructions !== '') {
-        args.push(`--append-system-prompt=${input.instructions}`)
+        // a file, not argv: a long prompt would hit the per-argument limit (E2BIG) and argv is
+        // visible in `ps`. The file lives in the 0600 profile dir (see `runFiles`).
+        args.push(
+          `--append-system-prompt-file=${join(input.profileDir, instructionsPath(input.instructions))}`,
+        )
       }
       if (s.model !== undefined && s.model !== '') args.push(`--model=${s.model}`)
       if (s.maxUsdPerRun !== undefined) args.push(`--max-budget-usd=${s.maxUsdPerRun}`)
@@ -334,6 +349,12 @@ export function claudeCodeProtocol(): HarnessProtocol {
       args.push(...checkExtraArgs(s.extraArgs, CLAUDE_RESERVED))
       return args
     },
+    runFiles: (input) =>
+      input.instructions === undefined || input.instructions === ''
+        ? []
+        : [{ path: instructionsPath(input.instructions), content: input.instructions }],
+    // an approval of the app can take hours: the CLI's own MCP tool-call timeout must outlive it
+    mcpEnv: () => ({ MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) }),
     stdin: (input) => input.prompt,
     createParser: createClaudeParser,
     authStatus: {

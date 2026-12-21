@@ -37,7 +37,7 @@ Replaying the CLI's own tool calls as AI SDK calls (already executed); a new CLI
 ## Addendum (parity pass)
 
 Instructions of a runtime agent go in the CLI's system prompt where the CLI has a flag (Claude Code:
-`--append-system-prompt`), and the resume handle keeps a fingerprint of them: changed instructions,
+`--append-system-prompt-file`, a 0600 file in the profile dir), and the resume handle keeps a fingerprint of them: changed instructions,
 regenerate and edit start a new CLI session from the transcript instead of resuming one that holds
 the old persona or answer. A host login inside the OS sandbox may write its session store (a narrow
 `homeWritable` folder), otherwise no session is saved and every resume fails. The web-origin marker

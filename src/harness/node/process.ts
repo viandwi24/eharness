@@ -325,19 +325,6 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
   }
   let argv = [binaryPath, ...options.args]
   if (options.sandbox === 'os') {
-    // the session store of a host login (see `homeWritable`): made when missing, as the CLI would,
-    // but only inside a folder that exists (no `~/Library/Keychains` on Linux); a folder that is
-    // still missing is left out of the sandbox, which cannot bind a missing path
-    const homeWritable: string[] = []
-    for (const dir of homeDirs(options.homeWritable)) {
-      try {
-        if (!(await isDir(dirname(dir)))) continue
-        await mkdir(dir, { recursive: true })
-        if (await isDir(dir)) homeWritable.push(dir)
-      } catch {
-        // the CLI then runs without it, as before
-      }
-    }
     // a working sandbox, not only an installed tool: bubblewrap inside most containers cannot
     // create user namespaces and would fail every run with its own cryptic message
     const detected = await osSandbox()
@@ -345,6 +332,20 @@ export async function spawnHarnessProcess(options: HarnessProcessOptions): Promi
       return failedProcess(
         `The OS sandbox does not work on this host (${detected.reason ?? 'not available'}). Set the profile's sandbox to none, or run the server where the sandbox works.`,
       )
+    }
+    // the session store of a host login (see `homeWritable`): made when missing (0700), as the CLI
+    // would, but only after the sandbox works and only inside a folder that exists (no
+    // `~/Library/Keychains` on Linux); a folder that is still missing is left out of the sandbox,
+    // which cannot bind a missing path
+    const homeWritable: string[] = []
+    for (const dir of homeDirs(options.homeWritable)) {
+      try {
+        if (!(await isDir(dirname(dir)))) continue
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        if (await isDir(dir)) homeWritable.push(dir)
+      } catch {
+        // the CLI then runs without it, as before
+      }
     }
     argv = wrapCommand(argv.map(shQuote).join(' '), {
       root: options.cwd,

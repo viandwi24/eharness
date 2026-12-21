@@ -237,6 +237,30 @@ describe('createCliDriver', () => {
     expect(result.finish.message).toContain('Timed out')
   })
 
+  test('the wall and idle clocks stand still while the run is parked on a tool result', async () => {
+    const cli = await doubleCli()
+    let parked = true
+    const started = Date.now()
+    setTimeout(() => {
+      parked = false
+    }, 900)
+    const mcp = {
+      name: 'eh',
+      tools: [],
+      handle: async (): Promise<Response> => new Response(null, { status: 202 }),
+      pending: (): number => (parked ? 1 : 0),
+    }
+    const run = createCliDriver(doubleProtocol()).start(
+      await inputFor(cli, 'hang', { mcp }, { timeoutMs: 400, idleTimeoutMs: 20_000 }),
+    )
+    await drain(run.events)
+    const result = await run.result
+    expect(result.finish.reason).toBe('timeout')
+    expect(result.finish.message).toContain('Timed out')
+    // 400ms of budget + 900ms parked: it did not die while parked
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1200)
+  })
+
   test('idle timeout fires when nothing arrives', async () => {
     const cli = await doubleCli()
     const run = createCliDriver(doubleProtocol()).start(

@@ -159,25 +159,42 @@ export function createCliDriver(
         }
       }
 
-      let wallTimer: ReturnType<typeof setTimeout> | undefined
-      let idleTimer: ReturnType<typeof setTimeout> | undefined
-      const expire = (kind: 'wall' | 'idle'): void => {
-        if (finished || timedOut !== undefined) return
-        // the CLI waits for a tool result of the app (an approval can take hours): not idle
-        if ((input.mcp?.pending() ?? 0) > 0) {
-          const again = setTimeout(() => expire(kind), 1000)
-          if (kind === 'wall') wallTimer = again
-          else idleTimer = again
-          return
-        }
-        timedOut = kind
-        void proc?.kill()
-      }
+      // The wall and idle budgets count only time the CLI is not parked: while it waits for a
+      // tool result of the app (an approval can take hours) both clocks stand still, and the idle
+      // clock restarts when the park ends. One ticker keeps the sums (spec 37 §6).
+      let ticker: ReturnType<typeof setInterval> | undefined
+      let wallElapsed = 0
+      let idleElapsed = 0
       const touch = (): void => {
-        if (idleTimer !== undefined) clearTimeout(idleTimer)
-        if (input.settings.idleTimeoutMs > 0) {
-          idleTimer = setTimeout(() => expire('idle'), input.settings.idleTimeoutMs)
-        }
+        idleElapsed = 0
+      }
+      const startClocks = (): void => {
+        const wall = input.settings.timeoutMs
+        const idle = input.settings.idleTimeoutMs
+        const limits = [wall, idle].filter((n) => n > 0)
+        if (limits.length === 0) return
+        const tickMs = Math.min(1000, Math.max(10, Math.floor(Math.min(...limits) / 10)))
+        let last = Date.now()
+        ticker = setInterval(() => {
+          const now = Date.now()
+          const dt = now - last
+          last = now
+          if (finished || timedOut !== undefined) return
+          if ((input.mcp?.pending() ?? 0) > 0) {
+            idleElapsed = 0
+            return
+          }
+          wallElapsed += dt
+          idleElapsed += dt
+          if (wall > 0 && wallElapsed >= wall) {
+            timedOut = 'wall'
+            void proc?.kill()
+          } else if (idle > 0 && idleElapsed >= idle) {
+            timedOut = 'idle'
+            void proc?.kill()
+          }
+        }, tickMs)
+        ;(ticker as { unref?: () => void }).unref?.()
       }
       const stop = async (): Promise<void> => {
         interrupted = true
@@ -260,7 +277,7 @@ export function createCliDriver(
                 ...(input.runsDir === undefined
                   ? {}
                   : { runsDir: input.runsDir, runId: randomUUID() }),
-                configFiles: input.configFiles,
+                configFiles: [...input.configFiles, ...(protocol.runFiles?.(input) ?? [])],
                 ...(input.homeWritable === undefined || input.homeWritable.length === 0
                   ? {}
                   : { homeWritable: input.homeWritable }),
@@ -291,10 +308,7 @@ export function createCliDriver(
                 // the idle timer
               })
               if (interrupted) void proc.kill()
-              if (input.settings.timeoutMs > 0) {
-                wallTimer = setTimeout(() => expire('wall'), input.settings.timeoutMs)
-              }
-              touch()
+              startClocks()
               const done = await proc.exited
               exit = done
               spawnError = done.spawnError
@@ -303,8 +317,7 @@ export function createCliDriver(
         } catch (error) {
           spawnError = errorText(error)
         } finally {
-          if (wallTimer !== undefined) clearTimeout(wallTimer)
-          if (idleTimer !== undefined) clearTimeout(idleTimer)
+          if (ticker !== undefined) clearInterval(ticker)
           await listener?.close().catch(() => undefined)
         }
         let endFinish: FinishEvent | undefined

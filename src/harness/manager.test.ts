@@ -54,10 +54,20 @@ describe('harness manager: sessions of a host login', () => {
     })
     await manager.put(put({ id: 'host', settings: { version: 'system', authMethod: 'system' } }))
     await manager.put(put({ id: 'own' }))
+    await manager.put(
+      put({
+        id: 'hostless',
+        settings: { version: 'system', authMethod: 'system', cliTools: 'none' },
+      }),
+    )
     await manager.run('host', { prompt: 'a', cwd: '/tmp/w' }).result
     await manager.run('own', { prompt: 'a', cwd: '/tmp/w' }).result
-    expect(driver.inputs[0]?.homeWritable).toEqual(['.claude/projects', 'Library/Keychains'])
+    await manager.run('hostless', { prompt: 'a', cwd: '/tmp/w' }).result
+    // the CLI's own shell is on (cliTools all): the keychain stays out of reach of its commands
+    expect(driver.inputs[0]?.homeWritable).toEqual(['.claude/projects'])
     expect(driver.inputs[1]?.homeWritable).toEqual([])
+    // shell and edit tools off: the login may refresh its token in the keychain
+    expect(driver.inputs[2]?.homeWritable).toEqual(['.claude/projects', 'Library/Keychains'])
   })
 
   test('instructions reach only runtimes that take a system prompt', async () => {

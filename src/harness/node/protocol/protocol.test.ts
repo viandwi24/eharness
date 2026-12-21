@@ -266,9 +266,20 @@ describe('claude-code args', () => {
   })
   test('instructions go in the system prompt, not in the prompt; extraArgs cannot replace them', () => {
     const args = p.args(input({ instructions: 'You are Nova. Reply in the language of the user.' }))
-    expect(args).toContain(
-      '--append-system-prompt=You are Nova. Reply in the language of the user.',
+    const flag = args.find((a) => a.startsWith('--append-system-prompt-file='))
+    expect(flag).toBeDefined()
+    // the text is in a file of the profile dir, never in argv
+    expect(args.join(' ')).not.toContain('You are Nova')
+    const files = p.runFiles?.(
+      input({ instructions: 'You are Nova. Reply in the language of the user.' }),
     )
+    expect(files).toHaveLength(1)
+    expect(files?.[0]?.content).toBe('You are Nova. Reply in the language of the user.')
+    expect(flag).toBe(`--append-system-prompt-file=${join('/p', files?.[0]?.path as string)}`)
+    // a long prompt is no argv problem
+    const long = 'x'.repeat(300_000)
+    expect(p.args(input({ instructions: long })).every((a) => a.length < 1000)).toBe(true)
+    expect(p.runFiles?.(input({}))).toEqual([])
     expect(p.args(input({}))).not.toContainEqual(expect.stringContaining('--append-system-prompt'))
     expect(() => p.args(input({}, { extraArgs: ['--system-prompt=evil'] }))).toThrow()
     expect(() => p.args(input({}, { extraArgs: ['--append-system-prompt', 'x'] }))).toThrow()
@@ -909,6 +920,19 @@ describe('bridge arguments (spec 37 §5.6)', () => {
     expect(all).toContain('--allowedTools=mcp__eh')
     // without a bridge nothing changes
     expect(claudeCodeProtocol().args(input())).toContain('--safe-mode')
+  })
+
+  test('every runtime lifts the CLI MCP tool-call timeout above an approval (L7)', () => {
+    const env = claudeCodeProtocol().mcpEnv?.(input(), mcp)
+    expect(Number(env?.MCP_TOOL_TIMEOUT)).toBeGreaterThanOrEqual(600_000)
+    const codex = codexProtocol().args(input({}, { cliTools: 'none' }), mcp)
+    const sec = codex.find((a) => a.startsWith('mcp_servers.eh.tool_timeout_sec='))
+    expect(Number(sec?.split('=')[1])).toBeGreaterThanOrEqual(600)
+    const oc = JSON.parse(
+      opencodeProtocol().mcpEnv?.(input({}, { model: 'a/b' }), mcp)
+        .OPENCODE_CONFIG_CONTENT as string,
+    )
+    expect(oc.mcp.servers.eh.timeout.execution).toBeGreaterThanOrEqual(600_000)
   })
 
   test('codex: the server through -c overrides, token by variable name, read-only sandbox', () => {
