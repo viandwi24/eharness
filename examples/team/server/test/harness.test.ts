@@ -1,7 +1,7 @@
 /**
  * Agent runtimes (plan P67): the routes with a fake installer and drivers (secrets sealed at rest
  * and never returned, keep-secret edits, install jobs, check, test run, login session with a fake
- * CLI), the owner-only guard of personal logins and the model-call row of a run. Nothing is
+ * CLI), the access rule of runtime profiles and the model-call row of a run. Nothing is
  * installed and no real CLI runs.
  */
 import { Database } from 'bun:sqlite'
@@ -22,7 +22,7 @@ import { fakeHarnessDriver, scriptedModel } from 'eharness/testing'
 import { createFakeCli, type FakeCli } from '../../../../src/harness/node/fake-cli.ts'
 import { scriptedModelConfig } from '../src/infra/eh/provider.ts'
 import { harnessConnector } from '../src/infra/harness/connector.ts'
-import { bookRun, ownerSession, setWebTurn } from '../src/infra/harness/hook.ts'
+import { bookRun, runtimeAllowed, setWebTurn } from '../src/infra/harness/hook.ts'
 import { createHarnessService } from '../src/infra/harness/index.ts'
 import { compose, type Server } from '../src/main.ts'
 
@@ -525,119 +525,47 @@ describe('login session', () => {
   })
 })
 
-describe('personal logins are for the owner, directly', () => {
-  type G = {
-    web?: boolean
-    role?: string
-    forwarded?: boolean
-    node?: 'direct' | 'group'
-    bound?: boolean
-  }
+describe('a personal login is a provider like any other', () => {
+  type G = { web?: boolean; role?: string; node?: 'direct' | 'group' }
   const gateway = (o: G) =>
     ({
       webTurn: () => o.web === true,
-      requesterOf: async () =>
-        o.role === undefined ? undefined : { role: o.role, forwarded: o.forwarded },
-      conversationOf: () =>
-        o.bound === true || o.node !== undefined
-          ? { node: { kind: o.node ?? 'direct' } }
-          : undefined,
-      unresolvedChatTurn: () => false,
+      requesterOf: async () => (o.role === undefined ? undefined : { role: o.role }),
+      conversationOf: () => (o.node === undefined ? undefined : { node: { kind: o.node } }),
     }) as never
 
-  const webIn = (sessionId: string, on = true) => setWebTurn(sessionId, on)
   afterEach(() => {
-    for (const id of ['chat:a:t', 'dm:a', 'chat:a:t:agent:x', 'api:a:r', 'channel:c:n'])
-      webIn(id, false)
+    for (const id of ['chat:a:t', 'channel:c:n']) setWebTurn(id, false)
   })
 
-  test('the owner in the web app (a turn the web chat route marked, no chat bound)', async () => {
-    webIn('chat:a:t')
-    webIn('dm:a')
-    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(true)
-    expect(await ownerSession(gateway({}), 'dm:a')).toBe(true)
-    expect(await ownerSession(undefined, 'chat:a:t')).toBe(true)
-  })
-
-  test('a programmatic send (script, API, reminder) into a web thread is not the owner', async () => {
-    // no marker: the "send without keys" shape alone proves nothing
-    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(false)
-    expect(await ownerSession(undefined, 'dm:a')).toBe(false)
-    // and the marker is per turn: cleared, the same thread woken again is refused
-    webIn('chat:a:t')
-    webIn('chat:a:t', false)
-    expect(await ownerSession(gateway({}), 'chat:a:t')).toBe(false)
-    // never for chat-bound sessions or other session kinds, marker or not (children: see C2)
-    webIn('chat:a:t')
-    webIn('api:a:r')
-    expect(await ownerSession(gateway({ node: 'group' }), 'chat:a:t')).toBe(false)
-    expect(await ownerSession(gateway({}), 'api:a:r')).toBe(false)
-  })
-
-  test('the owner in a 1:1 chat DM, not forwarded', async () => {
-    expect(await ownerSession(gateway({ role: 'owner', node: 'direct' }), 'channel:c:n')).toBe(true)
-  })
-
-  test('not an admin, a member, a guest or an unknown requester', async () => {
-    for (const role of ['admin', 'member', 'guest', 'stranger']) {
-      expect(await ownerSession(gateway({ role, node: 'direct' }), 'channel:c:n')).toBe(false)
+  test('under the default (everyone) any requester and any run is served, in a group too', async () => {
+    for (const role of ['owner', 'admin', 'member', 'guest']) {
+      expect(
+        await runtimeAllowed('everyone', gateway({ role, node: 'group' }), 'channel:c:n'),
+      ).toBe(true)
     }
-    expect(await ownerSession(gateway({ node: 'direct' }), 'channel:c:n')).toBe(false)
+    for (const id of ['api:a:r', 'task:t1:1', 'routine:r1', 'chat:a:t']) {
+      expect(await runtimeAllowed('everyone', gateway({}), id)).toBe(true)
+    }
+    expect(await runtimeAllowed('everyone', undefined, 'dm:a')).toBe(true)
   })
 
-  test('not a group chat and not a forwarded message, even for the owner', async () => {
-    expect(await ownerSession(gateway({ role: 'owner', node: 'group' }), 'channel:c:n')).toBe(false)
+  test('with owner or staff the same rule as any profile applies', async () => {
     expect(
-      await ownerSession(
-        gateway({ role: 'owner', node: 'direct', forwarded: true }),
-        'channel:c:n',
-      ),
+      await runtimeAllowed('owner', gateway({ role: 'member', node: 'group' }), 'channel:c:n'),
     ).toBe(false)
-  })
-
-  test('a web flag does not count in a chat-bound session (I1)', async () => {
-    webIn('channel:c:n')
-    expect(await ownerSession(gateway({ web: true, node: 'group' }), 'channel:c:n')).toBe(false)
-    expect(await ownerSession(gateway({ web: true, node: 'direct' }), 'channel:c:n')).toBe(false)
-    // the owner rule still applies there
     expect(
-      await ownerSession(gateway({ web: true, role: 'owner', node: 'direct' }), 'channel:c:n'),
+      await runtimeAllowed('owner', gateway({ role: 'owner', node: 'group' }), 'channel:c:n'),
     ).toBe(true)
-  })
-
-  test('denied by default: api runs, script wakes, reminders, unknown ids, no gateway', async () => {
-    expect(await ownerSession(gateway({}), 'api:agent-1:run-1')).toBe(false)
-    expect(await ownerSession(gateway({}), 'chat:agent-1:thread-1')).toBe(false) // woken by a script
-    expect(await ownerSession(gateway({}), 'dm:agent-1')).toBe(false) // a reminder-like wake
-    expect(await ownerSession(gateway({}), 'who-knows')).toBe(false)
-    expect(await ownerSession(gateway({}), 'routine:r1')).toBe(false)
-    expect(await ownerSession(gateway({}), 'task:t1')).toBe(false)
-    expect(await ownerSession(gateway({}), 'heartbeat:a')).toBe(false)
-    expect(await ownerSession(gateway({}), 'program:p:1')).toBe(false)
-    expect(await ownerSession(gateway({}), 'rehearsal:p:1')).toBe(false)
-    expect(await ownerSession(undefined, 'dm:agent-1')).toBe(false)
-  })
-
-  test('children, workers and sub-agents follow the turn that started them (C2)', async () => {
-    const children = (root: string): string[] => [`${root}:agent:call1`, `${root}:worker:w1`]
-    // the owner's web turn: its delegated children count as the owner
-    webIn('chat:a:t')
-    for (const id of children('chat:a:t')) expect(await ownerSession(gateway({}), id)).toBe(true)
-    webIn('chat:a:t', false)
-    // the same thread without the marker (script, reminder, background after the turn): refused
-    for (const id of children('chat:a:t')) expect(await ownerSession(gateway({}), id)).toBe(false)
-    // the owner's 1:1 chat DM: children count; a group, a member or a forwarded message: refused
-    const ownerDm = gateway({ role: 'owner', node: 'direct' })
-    for (const id of children('channel:c:n')) expect(await ownerSession(ownerDm, id)).toBe(true)
-    for (const g of [
-      gateway({ role: 'owner', node: 'group' }),
-      gateway({ role: 'member', node: 'direct' }),
-      gateway({ role: 'owner', node: 'direct', forwarded: true }),
-    ]) {
-      for (const id of children('channel:c:n')) expect(await ownerSession(g, id)).toBe(false)
-    }
-    // a child id whose parent cannot be derived is refused
-    expect(await ownerSession(gateway({ web: true }), 'dm:a:something')).toBe(false)
+    expect(
+      await runtimeAllowed('staff', gateway({ role: 'admin', node: 'group' }), 'channel:c:n'),
+    ).toBe(true)
+    expect(
+      await runtimeAllowed('staff', gateway({ role: 'member', node: 'group' }), 'channel:c:n'),
+    ).toBe(false)
+    expect(await runtimeAllowed('staff', gateway({}), 'api:a:r')).toBe(false)
+    setWebTurn('chat:a:t', true)
+    expect(await runtimeAllowed('owner', gateway({}), 'chat:a:t')).toBe(true)
   })
 })
 

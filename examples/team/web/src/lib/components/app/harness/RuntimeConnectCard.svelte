@@ -11,7 +11,7 @@
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu/index.js';
 	import { Spinner } from '#lib/components/ui/spinner/index.js';
 	import { toast } from '#lib/components/ui/sonner/index.js';
-	import { brandOf, canLogin, conflictText, deriveStatus, isPersonalProfile, jobProgress, primaryAction, testLine, type CheckState, type HarnessOverview, type HarnessProfile, type HarnessRuntime, type HarnessTest } from '#lib/harness/model.js';
+	import { brandOf, canLogin, conflictText, deriveStatus, jobProgress, primaryAction, testLine, type CheckState, type HarnessOverview, type HarnessProfile, type HarnessRuntime, type HarnessTest } from '#lib/harness/model.js';
 
 	/**
 	 * One runtime as a card: what it is, one status line per account and one primary button.
@@ -192,7 +192,6 @@
 				<div class="h-full bg-brand transition-[width]" style="width:{status.progress}%"></div>
 			</div>
 		{/if}
-		{#if p && isPersonalProfile(p)}<p class="text-xs text-muted-foreground" data-testid="personal-note">Answers only you (personal login)</p>{/if}
 		{#if p && !p.enabled}<Badge variant="outline" class="self-start">Disabled</Badge>{/if}
 		{#if t && t !== 'busy'}
 			{#if 'error' in t}

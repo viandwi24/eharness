@@ -12,7 +12,7 @@
 	import { providersStore } from '#lib/providers/store.svelte.js';
 	import { effectiveModel, effectiveModelText, type ModelPick } from '#lib/providers/effective.js';
 	import CliModelSelect from '#lib/components/app/harness/CliModelSelect.svelte';
-	import { isPersonalProfile, PERSONAL_PICK_BADGE, RUNTIME_MODEL_HELP, type HarnessProfile, type HarnessRuntime } from '#lib/harness/model.js';
+	import { RUNTIME_MODEL_HELP, type HarnessProfile, type HarnessRuntime } from '#lib/harness/model.js';
 
 	/**
 	 * Pick a provider profile, then a model of it: a searchable list (`GET
@@ -171,7 +171,6 @@
 
 	{#if pickedRuntime}
 		<p class="text-xs text-muted-foreground" data-testid="runtime-model-help">{RUNTIME_MODEL_HELP(pickedRuntime.runtime, pickedRuntime.label)}</p>
-		{#if isPersonalProfile(pickedRuntime)}<div><Badge variant="warning" data-testid="runtime-personal-badge">{PERSONAL_PICK_BADGE}</Badge></div>{/if}
 		{#if pickedDef}
 			{#key pickedRuntime.id}
 				<CliModelSelect models={pickedDef.models} bind:value={modelId} required={pickedDef.defaultModel !== undefined} {disabled} />

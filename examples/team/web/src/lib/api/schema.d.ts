@@ -23667,7 +23667,7 @@ export interface components {
              */
             chatFilesFor: "staff" | "members" | "everyone";
             /**
-             * @description Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. Personal CLI logins stay owner-only whatever this says. Default `staff`.
+             * @description Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. A CLI login counts like any other profile. Default `everyone`.
              * @enum {string}
              */
             runtimeAgentsFor: "owner" | "staff" | "everyone";
@@ -25406,7 +25406,7 @@ export interface components {
             /** @description Empty: the id is the label. */
             label?: string;
             enabled?: boolean;
-            /** @description Settings by the form fields. A CLI login or system profile is always personal (owner only); `ownerId` is ignored. */
+            /** @description Settings by the form fields. A CLI login or system profile is always flagged personal; `ownerId` is ignored. */
             settings: {
                 [key: string]: unknown;
             };

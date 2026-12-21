@@ -209,7 +209,7 @@ export const SettingsSchema = z
     }),
     runtimeAgentsFor: z.enum(RUNTIME_AGENTS_FOR).openapi({
       description:
-        'Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. Personal CLI logins stay owner-only whatever this says. Default `staff`.',
+        'Who may use an agent that runs on a runtime profile (a CLI with its own shell and file tools, outside the approvals of this app): `owner` = owner only, `staff` = plus admins, `everyone` = any requester. A CLI login counts like any other profile. Default `everyone`.',
     }),
     tasksRetentionDays: z.number().int().min(0).openapi({
       description: 'Finished tasks kept this many days; 0 = keep. Default 90.',

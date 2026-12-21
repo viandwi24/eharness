@@ -42,13 +42,13 @@
 	<Card.Content>
 		<label class="flex flex-col gap-1.5 text-sm">
 			<span class="font-medium">People who can use runtime agents</span>
-			<NativeSelect value={who ?? 'staff'} disabled={who === null || busy} onchange={(e) => void change((e.currentTarget as HTMLSelectElement).value as Who)} aria-label="People who can use runtime agents" class="max-w-80">
+			<NativeSelect value={who ?? 'everyone'} disabled={who === null || busy} onchange={(e) => void change((e.currentTarget as HTMLSelectElement).value as Who)} aria-label="People who can use runtime agents" class="max-w-80">
 				<NativeSelectOption value="owner">Owner only</NativeSelectOption>
 				<NativeSelectOption value="staff">Owner and admins</NativeSelectOption>
 				<NativeSelectOption value="everyone">Everyone</NativeSelectOption>
 			</NativeSelect>
 			<span class="text-xs text-muted-foreground">
-				Runtime agents run on a CLI that uses this app's tools, with the same approvals and permissions. The CLI's own tools (shell, files) are off unless the runtime's settings turn them on.
+				Runtime agents run on a CLI that uses this app's tools, with the same approvals and permissions. The CLI's own tools (shell, files) are off unless the runtime's settings turn them on. Default: everyone, like any model provider.
 			</span>
 		</label>
 	</Card.Content>

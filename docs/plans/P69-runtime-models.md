@@ -76,7 +76,7 @@ for pinned versions (a host binary is updated on the host).
 
 - [x] An agent whose model profile is a runtime answers through the CLI (fake driver), resumes its
       CLI session on the next turn and sends only the new user text
-- [x] A personal login answers only the owner; others get a plain refusal, nothing runs
+- [x] ~~A personal login answers only the owner~~ superseded: a personal login follows `runtimeAgentsFor` like any profile
 - [x] Targeted gates green (`bun test src/harness`, team harness tests, typecheck, biome on touched
       paths, `check:imports`, exports snapshot)
 - [x] Changeset updated
@@ -190,3 +190,15 @@ answer has `source`. S10 a run starting in a work folder touches it.
   the creator on the task would let owner-created tasks run.
 - A session folder of an id that was only character-replaced keeps its old plain name if it exists
   (resume by folder); two such ids that collided before still share that one folder.
+
+## Decision: no owner-only rule for personal logins in the example app
+
+The team example no longer treats a personal runtime profile specially: the model path and the
+worker tool's `allowPersonal` both use `runtimeAllowed`, governed by `runtimeAgentsFor`, whose
+default is now `everyone` (runtime agents serve every requester and every run, like provider
+models; `owner` and `staff` still work). `ownerSession`, the owner grants of delegated children and
+the report-wake window were removed; the web-origin marker stays because `runtimeAllowed` (owner
+and staff) and the browser download guard read it. The library's `personal` flag and
+`allowPersonal` hook are unchanged. Sections above that describe the owner rule ("Delegation under
+personal logins", S2, owner-grant open questions) are historical. Choosing this default and the
+terms question of serving others through a personal plan are the owner's call.

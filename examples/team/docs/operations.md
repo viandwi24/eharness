@@ -67,11 +67,10 @@ old `Settings?section=runtimes` address opens the same page.
      agent access to it. The agent keeps its own model and gets a `delegate_to_<profile>` tool to
      hand a task over.
 
-An agent whose model is a runtime profile with a **personal login** (`cli-login`, `oauth-token`,
-`system`) answers only the owner (the web app, or the owner's own 1:1 chat that is not forwarded);
-anyone else, and any child, worker or scheduled run of that agent, gets "This agent runs on a
-personal Claude Code login and only answers the owner." and nothing runs. A profile with an API
-key answers everyone. Runs are logged as `harness` calls (cost as the CLI reports it).
+An agent whose model is a runtime profile answers like an agent on a provider model: a **personal
+login** (`cli-login`, `oauth-token`, `system`) has no special rule. Who may use it is Settings >
+Limits > **Runtime agents** (`runtimeAgentsFor`), default **everyone** (see below). Runs are logged
+as `harness` calls (cost as the CLI reports it).
 
 - **Install and pin.** Claude Code and Codex are installed from npm, and OpenCode from its GitHub
   releases (the archive is checked against the release's sha256 digest, unpacked with the host's
@@ -101,27 +100,16 @@ key answers everyone. Runs are logged as `harness` calls (cost as the CLI report
   `read-only` and `edit` runs have its Code Mode `execute` and the automation tools denied; `read-only`
   still reads the web (as Claude Code's `WebFetch` does), which a prompt-injected agent could use to
   send out what it has read.
-- **Personal logins are for the owner.** `cli-login` and `system` profiles are personal. A personal
-  plan is licensed to the person who signed in: the vendors' terms do not allow serving other people
-  through one person's plan. The app therefore refuses a personal profile unless the turn is the
-  owner's, directly: a web turn of the owner (in a session that has no chat conversation bound), or
-  a chat turn whose requester has the `owner` role, is not a forwarded message and sits in a 1:1
-  DM. A child, worker or sub-agent counts as the owner when the turn that started it was the
-  owner's (the grant is written when the child starts, so a background job keeps serving the owner
-  after that turn ended, also after a restart), and the report wake of such a child into the owner's
-  web thread counts as the owner's turn (only while the process that saw the child finish is
-  running: a report delivered after a restart is refused with the plain message); a child started
-  by anything else is refused. Everything
-  else is refused, with a plain message the agent can read: chat members, admins, guests, group
-  chats, forwarded messages, API runs, script wakes, reminders and alarms, routines, tasks,
-  heartbeats, programs, rehearsals, and children of any of those. The check denies by default
-  (`ownerSession` in `infra/harness/hook.ts`). Profiles saved before the `personal` flag existed
-  count as personal by their login method. Saving a
-  `cli-login` or `system` profile always stores `personal: true` (turning it off is refused,
-  `PROFILE_INVALID`); `ownerId` is not an input (the app has one owner, it is stored as `owner`).
-  For anyone else, use an API key profile.
-- **Who may use a non-personal (API key) runtime agent** follows Settings > Limits > Runtime agents
-  (`runtimeAgentsFor`). A turn with a requester is judged by that requester's role (a reminder or
+- **Personal logins are served like any other profile.** `cli-login` and `system` profiles are
+  flagged `personal` (the library flag; saving one always stores `personal: true`, turning it off is
+  `PROFILE_INVALID`), but the app applies no owner-only rule: the model path and the worker tool
+  (`allowPersonal`) both use `runtimeAllowed` (`infra/harness/hook.ts`). A personal plan is licensed
+  to the person who signed in and vendor terms may not allow serving other people through it: that is
+  the owner's call, and the owner can narrow it with `runtimeAgentsFor`. `ownerId` is not an input
+  (the app has one owner, it is stored as `owner`). Profiles saved before the flag existed count as
+  personal by their login method.
+- **Who may use a runtime agent** (any profile) follows Settings > Limits > Runtime agents
+  (`runtimeAgentsFor`: owner, owner and admins, or everyone; default **everyone**, so runtime agents serve all requesters and all runs, like provider models). With `owner` or `staff`: a turn with a requester is judged by that requester's role (a reminder or
   report wake carries the original requester, the gateway restores it). A run with no requester is
   allowed only when its trigger can be set up by the owner alone: a heartbeat, a routine, a program
   or its rehearsal (created in the owner-only web app), and their children. A task (an agent's

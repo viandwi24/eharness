@@ -5,10 +5,9 @@
  * - `withRuntimeModels` makes the model port aware of those profiles (`resolve`, `effective`);
  * - the model of a pick is a placeholder that refuses every call: the real model is bound to the
  *   session in a `step.prepare` hook (`runtimeModelPlugin`), which is where the resume handle
- *   (session state), the working folder and the owner check of personal logins live.
+ *   (session state), the working folder and the access check of runtime profiles live.
  *
- * A personal login (CLI login, system, token) answers the owner only (`ownerSession`, the same rule
- * as the delegation tool). Any other requester gets a plain answer saying so; nothing runs.
+ * A personal login (CLI login, system, token) is a provider like any other: `runtimeAllowed` decides.
  */
 import type { LanguageModel } from 'ai'
 import { definePlugin, type HarnessContext, type HarnessPlugin } from 'eharness'
@@ -21,13 +20,7 @@ import {
 import type { RuntimeAgentsFor } from '../../domain/settings.ts'
 import type { ChannelGateway } from '../channels/index.ts'
 import type { ModelConfig } from '../eh/provider.ts'
-import {
-  isDelegatedSession,
-  isWebTurn,
-  ownerSession,
-  parentSessionOf,
-  webOriginHooks,
-} from './hook.ts'
+import { runtimeAllowed, webOriginHooks } from './hook.ts'
 import { type HarnessService, isPersonal, type RuntimeProfileInfo } from './index.ts'
 
 export type { RuntimeProfileInfo }
@@ -64,47 +57,18 @@ export interface RuntimeModels {
 export interface RuntimeModelsDeps {
   service: Pick<HarnessService, 'manager' | 'workDir' | 'hold' | 'knownProfiles' | 'profileRev'>
   channels: () => ChannelGateway | undefined
-  /** Settings `runtimeAgentsFor`, read on every call. Absent = `staff`. */
+  /** Settings `runtimeAgentsFor`, read on every call. Absent = `everyone`. */
   runtimeAgentsFor?: () => RuntimeAgentsFor
   /** How long a run parked on a tool call (an approval) stays alive; default of the library (10 min). */
   liveTtlMs?: number
 }
 
 /** A person's own plan: a CLI login, the host's login, or a token of a plan (stored profiles may lack the flag). */
-export { isPersonal }
-
-const personalRefusal = (label: string): string =>
-  `This agent runs on a personal ${label} login and only answers the owner.`
+export { isPersonal, runtimeAllowed }
 
 const RUNTIME_LIMIT_TEXT: Record<Exclude<RuntimeAgentsFor, 'everyone'>, string> = {
   owner: 'the owner',
   staff: 'the owner and admins',
-}
-
-/**
- * May this session's requester use a non-personal runtime profile? `everyone` lets anyone. Else
- * the web app (turn marked by the web chat route) is the owner; a chat turn follows the role of
- * its requester; a child session follows its parent (a web parent = owner, a chat parent = its
- * requester). A session with no requester is refused, except a run only the owner can have set
- * up: a heartbeat, a routine, a program or its rehearsal (they are created in the owner-only web
- * app). A task (an agent's `create_task` can be asked for by a chat member), a script wake, an API
- * run and anything else unattributable stay refused. A report or reminder wake that carries its
- * original requester is judged by that requester (the gateway restores it).
- */
-const OWNER_SET_UP = /^(?:heartbeat|routine|program|rehearsal):/
-
-export async function runtimeAllowed(
-  setting: RuntimeAgentsFor,
-  gw: ChannelGateway | undefined,
-  sessionId: string,
-): Promise<boolean> {
-  if (setting === 'everyone') return true
-  const root = isDelegatedSession(sessionId) ? parentSessionOf(sessionId) : sessionId
-  if (isWebTurn(root) && gw?.conversationOf(root) === undefined) return true
-  const requester = await gw?.requesterOf(sessionId).catch(() => undefined)
-  if (requester === undefined) return OWNER_SET_UP.test(root)
-  if (requester.role === 'owner') return true
-  return setting === 'staff' && requester.role === 'admin'
 }
 
 export function createRuntimeModels(deps: RuntimeModelsDeps): RuntimeModels {
@@ -165,20 +129,14 @@ export function createRuntimeModels(deps: RuntimeModelsDeps): RuntimeModels {
         guard: async () => {
           const live = await service.manager.get(profileId)
           if (live === undefined) return undefined
-          if (isPersonal(live.settings)) {
-            if (await ownerSession(deps.channels(), sessionId)) return undefined
-            return personalRefusal(
-              service.manager.runtime(live.definitionId)?.label ?? live.definitionId,
-            )
-          }
-          const setting = deps.runtimeAgentsFor?.() ?? 'staff'
+          const setting = deps.runtimeAgentsFor?.() ?? 'everyone'
           if (await runtimeAllowed(setting, deps.channels(), sessionId)) return undefined
           return `Runtime agents are limited to ${RUNTIME_LIMIT_TEXT[setting as 'owner' | 'staff']} in this workspace. Ask an admin to change it in Settings > Limits.`
         },
       })
     },
     plugin(agentId, profileId, cliModel): HarnessPlugin {
-      const webOrigin = webOriginHooks({ channels: deps.channels })
+      const webOrigin = webOriginHooks()
       return definePlugin({
         name: 'runtime-model',
         setup: () => ({

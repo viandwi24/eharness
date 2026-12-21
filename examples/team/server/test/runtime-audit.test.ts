@@ -1,6 +1,5 @@
 /**
- * Audit fixes of the agent runtimes (plan P69, "Audit 2"): the owner rule for delegated sessions
- * and their report wakes, one id space for runtime and provider profiles, legacy profiles without
+ * Audit fixes of the agent runtimes (plan P69, "Audit 2"): one id space for runtime and provider profiles, legacy profiles without
  * the personal flag, unique and touched work folders, an idempotent Connect, the sandbox probe
  * cache, and who may use a non-personal runtime agent without a requester. No real CLI runs.
  */
@@ -8,18 +7,10 @@ import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { mkdtempSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import type { HarnessContext } from 'eharness'
 import type { HarnessInstaller } from 'eharness/harness/node'
 import { inMemoryProfileStore } from 'eharness/providers'
 import { scriptedModel } from 'eharness/testing'
 import { scriptedModelConfig } from '../src/infra/eh/provider.ts'
-import {
-  isOwnerGranted,
-  ownerSession,
-  setOwnerGrant,
-  setWebTurn,
-  webOriginHooks,
-} from '../src/infra/harness/hook.ts'
 import { createHarnessService, isPersonal } from '../src/infra/harness/index.ts'
 import { runtimeAllowed } from '../src/infra/harness/model.ts'
 import { compose } from '../src/main.ts'
@@ -66,122 +57,6 @@ function service(
   closers.push(() => s.close())
   return { s, root }
 }
-
-// --- S1/S2: delegated sessions under a personal login -----------------------------------------
-
-describe('personal logins: delegated sessions and their reports', () => {
-  type G = { role?: string; node?: 'direct' | 'group'; forwarded?: boolean }
-  const gateway = (o: G = {}) =>
-    ({
-      requesterOf: async () =>
-        o.role === undefined ? undefined : { role: o.role, forwarded: o.forwarded },
-      conversationOf: () => (o.node === undefined ? undefined : { node: { kind: o.node } }),
-    }) as never
-  const ctxOf = (id: string, kind: string, state: Map<string, unknown>, extra = {}) =>
-    ({
-      session: { id },
-      turn: { kind, id: `turn-${id}-${kind}` },
-      state: {
-        get: (k: string) => state.get(k),
-        set: (k: string, v: unknown) => void state.set(k, v),
-      },
-      ...extra,
-    }) as unknown as HarnessContext
-  const web = { runtime: { origin: 'web' } }
-  const ids = [
-    'chat:a:t',
-    'chat:a:t:agent:c1',
-    'chat:a:t:worker:w1',
-    'chat:a:s',
-    'chat:a:s:agent:c2',
-  ]
-  afterEach(() => {
-    for (const id of ids) {
-      setWebTurn(id, false)
-      setOwnerGrant(id, false)
-    }
-  })
-
-  test('allowed chain: the owner’s web turn starts a child; a grant is written at its start', async () => {
-    const hooks = webOriginHooks({ channels: () => gateway() })
-    const parentState = new Map<string, unknown>()
-    await hooks['turn.start'](ctxOf('chat:a:t', 'send', parentState, web))
-    const childState = new Map<string, unknown>()
-    await hooks['turn.start'](ctxOf('chat:a:t:agent:c1', 'send', childState))
-    expect(isOwnerGranted('chat:a:t:agent:c1')).toBe(true)
-    expect(childState.get('owner-grant')).toBe(true)
-    expect(await ownerSession(gateway(), 'chat:a:t:agent:c1')).toBe(true)
-  })
-
-  test('a background child keeps serving the owner after the parent turn ended', async () => {
-    const hooks = webOriginHooks({ channels: () => gateway() })
-    await hooks['turn.start'](ctxOf('chat:a:t', 'send', new Map(), web))
-    await hooks['turn.start'](ctxOf('chat:a:t:worker:w1', 'send', new Map()))
-    hooks['turn.end'](ctxOf('chat:a:t', 'send', new Map()), { stop: 'complete' })
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(false)
-    expect(await ownerSession(gateway(), 'chat:a:t:worker:w1')).toBe(true)
-    // after a restart the memory is gone; the child's own state brings the grant back
-    const state = new Map<string, unknown>([['owner-grant', true]])
-    setOwnerGrant('chat:a:t:worker:w1', false)
-    expect(await ownerSession(gateway(), 'chat:a:t:worker:w1')).toBe(false)
-    await hooks['turn.start'](ctxOf('chat:a:t:worker:w1', 'send', state))
-    expect(await ownerSession(gateway(), 'chat:a:t:worker:w1')).toBe(true)
-  })
-
-  test('the report wake of a granted child into the owner’s thread is the owner’s turn', async () => {
-    const hooks = webOriginHooks({ channels: () => gateway() })
-    await hooks['turn.start'](ctxOf('chat:a:t', 'send', new Map(), web))
-    await hooks['turn.start'](ctxOf('chat:a:t:agent:c1', 'send', new Map()))
-    hooks['turn.end'](ctxOf('chat:a:t', 'send', new Map()), { stop: 'complete' })
-    // the child finishes; its report wakes the thread
-    hooks['turn.end'](ctxOf('chat:a:t:agent:c1', 'send', new Map()), { stop: 'complete' })
-    await hooks['turn.start'](ctxOf('chat:a:t', 'wake', new Map()))
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(true)
-    // the same hook of a second plugin in the same turn keeps the decision
-    await hooks['turn.start'](ctxOf('chat:a:t', 'wake', new Map()))
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(true)
-    hooks['turn.end'](ctxOf('chat:a:t', 'wake', new Map()), { stop: 'complete' })
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(false)
-    // one finish wakes once: another wake with no new report is refused
-    await hooks['turn.start'](ctxOf('chat:a:t', 'wake', new Map()))
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(false)
-  })
-
-  test('refused: a script thread, a group, a member and a wake with no granted child', async () => {
-    // a script/API/reminder turn (no web marker) never grants
-    const hooks = webOriginHooks({ channels: () => gateway() })
-    await hooks['turn.start'](ctxOf('chat:a:s', 'send', new Map()))
-    await hooks['turn.start'](ctxOf('chat:a:s:agent:c2', 'send', new Map()))
-    expect(isOwnerGranted('chat:a:s:agent:c2')).toBe(false)
-    hooks['turn.end'](ctxOf('chat:a:s:agent:c2', 'send', new Map()), { stop: 'complete' })
-    await hooks['turn.start'](ctxOf('chat:a:s', 'wake', new Map()))
-    expect(await ownerSession(gateway(), 'chat:a:s')).toBe(false)
-    // a group or a member turn never grants
-    for (const g of [
-      gateway({ role: 'owner', node: 'group' }),
-      gateway({ role: 'member', node: 'direct' }),
-      gateway({ role: 'owner', node: 'direct', forwarded: true }),
-    ]) {
-      const h = webOriginHooks({ channels: () => g })
-      await h['turn.start'](ctxOf('channel:c:n:agent:k', 'send', new Map()))
-      expect(isOwnerGranted('channel:c:n:agent:k')).toBe(false)
-    }
-    // a wake of a thread whose own web turn is not the owner's stays refused
-    await hooks['turn.start'](ctxOf('chat:a:t', 'wake', new Map()))
-    expect(await ownerSession(gateway(), 'chat:a:t')).toBe(false)
-  })
-
-  test('the owner’s 1:1 DM grants its child; the child outlives the DM turn', async () => {
-    const owner = gateway({ role: 'owner', node: 'direct' })
-    const hooks = webOriginHooks({ channels: () => owner })
-    await hooks['turn.start'](ctxOf('channel:c:n:agent:k1', 'send', new Map()))
-    expect(isOwnerGranted('channel:c:n:agent:k1')).toBe(true)
-    expect(
-      await ownerSession(gateway({ role: 'member', node: 'direct' }), 'channel:c:n:agent:k1'),
-    ).toBe(true)
-    setOwnerGrant('channel:c:n:agent:k1', false)
-  })
-})
 
 // --- S3: one id space -------------------------------------------------------------------------
 

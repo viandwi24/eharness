@@ -116,7 +116,7 @@ export interface RuntimeProfileInfo {
   runtime: string
   label: string
   enabled: boolean
-  /** A personal login: only the owner may use it. */
+  /** A personal login (a CLI sign-in or token of a plan); served like any other runtime profile. */
   personal: boolean
   /** The model setting of the profile (`provider/model` for OpenCode), when set. */
   model?: string
@@ -552,10 +552,10 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
   }
 
   /**
-   * Personal logins (CLI login, system) are always `personal: true` and used by the owner only
-   * (`infra/harness/hook.ts`): `personal: false` is refused. `ownerId` is not an input: the app has
-   * one owner, so it is stored as the fixed value `owner` (the library default check is replaced by
-   * our own `allowPersonal`, which never reads it).
+   * Personal logins (CLI login, system) are always `personal: true` (the library flag):
+   * `personal: false` is refused. Who may use them is `runtimeAgentsFor`, like any profile
+   * (`infra/harness/hook.ts`). `ownerId` is not an input: it is stored as the fixed value `owner`
+   * (the library default check is replaced by our own `allowPersonal`, which never reads it).
    */
   function normaliseSettings(
     settings: Record<string, unknown>,
@@ -569,7 +569,7 @@ export function createHarnessService(options: HarnessServiceOptions): HarnessSer
     ) {
       if (out.personal === false) {
         throw invalid(
-          'A CLI login, token or system profile is personal: only the owner can use it, so "personal" cannot be turned off.',
+          'A CLI login, token or system profile is personal (your own plan), so "personal" cannot be turned off.',
           'PROFILE_INVALID',
         )
       }

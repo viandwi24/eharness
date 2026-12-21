@@ -1266,7 +1266,7 @@ export function createAgentFactory(deps: AgentFactoryDeps): AgentFactory {
             }),
           ]),
       // the positive marker of a turn of the web chat route (who is at the keyboard), for guards
-      webOriginPlugin(deps.channels === undefined ? {} : { channels: deps.channels }),
+      webOriginPlugin(),
       // one clock for the team: the `datetime` tool reads the team timezone at every call
       clock({
         timezone: () => currentSettings().timezone,

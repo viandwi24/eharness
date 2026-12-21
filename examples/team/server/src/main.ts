@@ -1493,6 +1493,7 @@ export function compose(config: ServerConfig): Server {
   connectors.hooks.harness = createHarnessHook({
     service: harnessService,
     channels: () => channelGateway,
+    runtimeAgentsFor: () => settings.get().runtimeAgentsFor,
     record: (call, info) => activityLog.record(call, info),
   })
   const offBrowserEvents = browserService.manager.on((e) => {

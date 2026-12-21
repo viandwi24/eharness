@@ -18,9 +18,6 @@ export const DRIVER_OFF_TEXT =
 
 export const SYSTEM_ONLY_TEXT = 'Installed by its official installer; the app uses the binary found on this host and cannot pin a version.';
 
-export const PERSONAL_NOTE =
-	'Uses your own login. Only you (web, or chats where you are the owner) can use it; vendor terms do not allow serving other people through a personal plan. Use an API key for shared agents.';
-
 /** A profile that runs on a person's own login (CLI login, the host's login or a token of their plan). */
 export function isPersonalAuth(authMethod: unknown): boolean {
 	return authMethod === 'cli-login' || authMethod === 'system';
@@ -35,8 +32,6 @@ export function isPersonalProfile(p: Pick<HarnessProfile, 'settings'>): boolean 
 export const RUNTIME_MODEL_HELP = (_runtime: string, label: string): string =>
 	`Runs on ${label} with this app's tools.`;
 
-/** Badge of a personal-login runtime profile in the agent's model picker. */
-export const PERSONAL_PICK_BADGE = 'Answers only you (personal login)';
 
 /** Profiles that can start a login flow. */
 export const canLogin = (p: Pick<HarnessProfile, 'settings'>): boolean => isPersonalAuth(p.settings.authMethod);

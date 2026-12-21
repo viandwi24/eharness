@@ -37,16 +37,34 @@
 		for (const url of Object.values(blobs)) URL.revokeObjectURL(url);
 	});
 
+	/** Where a click opens the file: a library file in Files, a web link as itself; inline data has no page. */
+	function openHref(url: string): string | undefined {
+		const path = libraryPathOf(url);
+		if (path !== undefined) return `/files?path=${encodeURIComponent(path)}`;
+		return /^https?:\/\//i.test(url) ? url : undefined;
+	}
+
 	const shownUrl = (url: string): string | undefined => (libraryPathOf(url) === undefined ? url : blobs[url]);
 </script>
 
 <div use:inView={() => (seen = true)}>
 <Attachments variant="inline">
 	{#each views as f (f.key)}
-		<Attachment data={{ type: 'file', id: f.key, url: shownUrl(f.url) ?? '', mediaType: f.mediaType, filename: f.filename }}>
-			<AttachmentPreview />
-			<AttachmentInfo />
-		</Attachment>
+		{@const href = openHref(f.url)}
+		{#if href}
+			<!-- a file handed over in the chat opens where it lives (Files, or its own link) -->
+			<a {href} target={libraryPathOf(f.url) === undefined ? '_blank' : undefined} rel="noopener noreferrer" class="rounded-lg transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none" title="Open {f.filename ?? 'file'}" data-testid="file-open">
+				<Attachment data={{ type: 'file', id: f.key, url: shownUrl(f.url) ?? '', mediaType: f.mediaType, filename: f.filename }}>
+					<AttachmentPreview />
+					<AttachmentInfo />
+				</Attachment>
+			</a>
+		{:else}
+			<Attachment data={{ type: 'file', id: f.key, url: shownUrl(f.url) ?? '', mediaType: f.mediaType, filename: f.filename }}>
+				<AttachmentPreview />
+				<AttachmentInfo />
+			</Attachment>
+		{/if}
 	{/each}
 </Attachments>
 </div>

@@ -150,7 +150,7 @@ export interface WorkspaceSettings {
   /**
    * Who may use an agent whose model is a runtime profile (a CLI with its own shell and file
    * tools, outside this app's approvals): `owner` = the owner only, `staff` = plus admins,
-   * `everyone` = any requester. Personal CLI logins always stay owner-only. Default `staff`.
+   * `everyone` = any requester (a CLI login is a provider like any other). Default `everyone`.
    */
   runtimeAgentsFor: RuntimeAgentsFor
   /** The team's name, given to agents in chats ("You are <agent>, the assistant of <team>"); null = none. */
@@ -235,7 +235,7 @@ export const SETTINGS_BUILTIN = {
   scriptsChatApproval: true,
   builtinSkills: true,
   chatFilesFor: 'members',
-  runtimeAgentsFor: 'staff',
+  runtimeAgentsFor: 'everyone',
   teamName: null,
   worksRoot: WORKS_ROOT_DEFAULT,
   companyRoot: null,

@@ -161,7 +161,7 @@ export const HarnessProfileCreateSchema = z
     enabled: z.boolean().optional(),
     settings: SecretOrValue.openapi({
       description:
-        'Settings by the form fields. A CLI login or system profile is always personal (owner only); `ownerId` is ignored.',
+        'Settings by the form fields. A CLI login or system profile is always flagged personal; `ownerId` is ignored.',
     }),
   })
   .openapi('HarnessProfileCreate')

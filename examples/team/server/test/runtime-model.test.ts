@@ -163,7 +163,7 @@ describe('runtime profile as the model of an agent', () => {
     expect(JSON.stringify(logs.json)).toContain('harness:claude-code')
   })
 
-  test('a personal login answers only the owner: a refusal text, nothing runs', async () => {
+  test('a personal login is served like any profile; with owner-only it is refused, nothing runs', async () => {
     const driver = fakeHarnessDriver()
     const service = createHarnessService({
       config: { driver: 'local', root: mkdtempSync(join(tmpdir(), 'team-rt-')) },
@@ -206,7 +206,7 @@ describe('runtime profile as the model of an agent', () => {
         permissionMode: 'edit',
       },
     } as never)
-    // no gateway: nobody is the owner
+    // default (everyone): a personal login answers like a provider model
     const runtimes = createRuntimeModels({ service, channels: () => undefined })
     const state = new Map<string, unknown>()
     const ctx = {
@@ -221,9 +221,22 @@ describe('runtime profile as the model of an agent', () => {
         doGenerate(o: unknown): Promise<{ content: Array<{ text?: string }> }>
       }
     const options = { prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }] }
-    const refused = await modelOf('mine').doGenerate(options)
-    expect(refused?.content[0]?.text).toContain('only answers the owner')
-    expect(driver.inputs.length).toBe(0)
+    const served = await modelOf('mine').doGenerate(options)
+    expect(served?.content.some((c) => c.text?.includes('done: hello'))).toBe(true)
+    expect(driver.inputs.length).toBe(1)
+    // owner-only, no owner in sight: the same refusal as any runtime profile
+    const closed = createRuntimeModels({
+      service,
+      channels: () => undefined,
+      runtimeAgentsFor: () => 'owner',
+    })
+    const refused = await (
+      closed.bind('a1', 'mine', ctx) as unknown as {
+        doGenerate(o: unknown): Promise<{ content: Array<{ text?: string }> }>
+      }
+    ).doGenerate(options)
+    expect(refused?.content[0]?.text).toContain('limited to the owner')
+    expect(driver.inputs.length).toBe(1)
     // an api-key profile answers anyone once the setting says everyone
     const open = createRuntimeModels({
       service,
@@ -236,7 +249,7 @@ describe('runtime profile as the model of an agent', () => {
       }
     ).doGenerate(options)
     expect(answered?.content.some((c) => c.text?.includes('done: hello'))).toBe(true)
-    expect(driver.inputs.length).toBe(1)
+    expect(driver.inputs.length).toBe(2)
   })
 
   test('who may use a runtime agent follows the setting and the requester role', async () => {
@@ -270,9 +283,9 @@ describe('runtime profile as the model of an agent', () => {
     expect(await runtimeAllowed('staff', gw('admin'), 'channel:c:n:agent:k1')).toBe(true)
   })
 
-  test('the settings value is validated and defaults to staff', async () => {
+  test('the settings value is validated and defaults to everyone', async () => {
     const { server } = boot()
-    expect((await send(server, 'GET', '/settings')).json.runtimeAgentsFor).toBe('staff')
+    expect((await send(server, 'GET', '/settings')).json.runtimeAgentsFor).toBe('everyone')
     const patched = await send(server, 'PATCH', '/settings', { runtimeAgentsFor: 'owner' })
     expect(patched.status).toBe(200)
     expect(patched.json.runtimeAgentsFor).toBe('owner')
